@@ -46,6 +46,8 @@ source_plan_sha256 = "b7fbff6c750fcdd9c682d76cf0c05ad8b6ed2fc51ad4fd6610694a3055
 spatial_nodes_per_period = 288
 coordinate_frame_sha256 = "9a6032e3325a0e305674c45816cf1eabb5dc0cb63b71e213e1faa7df722c2676"
 local_diagonal_frames_sha256 = "da82a5fc5c549f0e95f2f5e4f349e87bed0a15d1eebccf0ee4f0ce62196fd6be"
+# Post-submission analytical reader correction. The frozen operator and thresholds are unchanged.
+validated_windows_diagonal_frames_sha256 = "b1914091ecabfb19636a18ee2278db0aa2897dac695d04a3c91a13bfd9cdd712"
 local_coherent_frames_sha256 = "bb165f5c46e29dcc8e315990d85488d924d6297eb8798d777c6211576fba41e6"
 retained_rank = 30
 radial_nodes = 17

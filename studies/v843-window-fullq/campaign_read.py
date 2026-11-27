@@ -117,6 +117,24 @@ def q_hdf5(item, fields):
             rule = item.measurement["quadrature"]
             np.testing.assert_allclose(h5["angular_nodes_rad"][:], rule["angles_rad"], atol=0, rtol=0)
             np.testing.assert_allclose(h5["angular_weights_normalized"][:], rule["normalized_weights"], atol=0, rtol=0)
+            raw = h5["test_fields_local_Q_real"]
+            imag = h5["test_fields_local_Q_imag"]
+            require(raw.shape == imag.shape == (2, 17, 30, 30), "Wrong Q test-field shape")
+            amplitude = 1.0 + 0.5 * np.cos(np.linspace(0.0, math.pi, 30))
+            expected_diagonal = ((1.0 + k[:, None]/k[-1]) * (amplitude/amplitude.sum()))
+            expected = np.zeros((17, 30, 30))
+            indices = np.arange(30)
+            expected[:, indices, indices] = expected_diagonal
+            diagonal = raw[0]
+            require(np.count_nonzero(imag[0]) == 0, "Imaginary diagonal test field")
+            defect = np.linalg.norm(diagonal - expected)/np.linalg.norm(expected)
+            require(defect <= PROTOCOL["q"]["algebra_relative"], "Diagonal field changed")
+            for i, name in enumerate(("diagonal", "coherent")):
+                words = np.empty((*raw[i].shape, 2), dtype="<f8")
+                words[..., 0], words[..., 1] = raw[i], imag[i]
+                require(hashlib.sha256(words.tobytes()).hexdigest()
+                        == item.measurement["input"][f"local_{name}_frames_sha256"],
+                        "Serialized Q test field differs from recorded identity")
             counts = h5["kernel_evaluations_by_pair"][:]
             require(counts.shape == (17, 17) and np.all(counts == len(rule["angles_rad"])),
                     "Wrong Q HDF5 kernel budget")
@@ -155,9 +173,18 @@ def q_outcome(item, *, verify_hdf5=False):
     protocol = PROTOCOL["q"]
     frozen_inputs = {"frozen_plan_sha256": protocol["source_plan_sha256"],
                      "historical_basis_sha256": protocol["source_basis_sha256"],
-                     **{key: protocol[key] for key in ("coordinate_frame_sha256", "local_diagonal_frames_sha256",
-                                                         "local_coherent_frames_sha256")}}
+                     **{key: protocol[key] for key in ("coordinate_frame_sha256", "local_coherent_frames_sha256")}}
     require(all(result["input"][key] == want for key, want in frozen_inputs.items()), "Wrong frozen Q inputs")
+    runtime_kernel = result["runtime"].get("kernel", result["runtime"].get("operating_system"))
+    linux_diagonal = protocol["local_diagonal_frames_sha256"]
+    windows_diagonal = protocol["validated_windows_diagonal_frames_sha256"]
+    diagonal = result["input"]["local_diagonal_frames_sha256"]
+    if runtime_kernel in ("NT", "Windows", "WINDOWS"):
+        require(diagonal in {windows_diagonal, linux_diagonal}, "Unverified Windows diagonal-field realization")
+    elif runtime_kernel in ("Linux", "LINUX"):
+        require(diagonal == linux_diagonal, "Linux diagonal input differs from preflight")
+    else:
+        require(diagonal == linux_diagonal, "Unverified diagonal-field realization")
     if receipt["case_id"] == "Q_REF":
         require(result["schema"] == "v843-fullq-reference/1", "Wrong Q reference schema")
         require(result["references_h5_sha256"] == receipt["artifacts"]["references.h5"],
