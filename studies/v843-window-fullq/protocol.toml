@@ -1,0 +1,61 @@
+schema = "v843-window-fullq-protocol/1"
+base_commit = "afc8f9d68fed7c09ffcbd1f7606c6ce546e3db81"
+handoff_sha256 = "94b10c7ab7d66426b30206527903f3b234eaf3a52700f8200a171eba9599325a"
+runner_manifest_sha256 = "0f682678bee9c0284ee4c6de0da17deb6add8a4e608561823afe4bb4afc45474"
+julia_version = "1.13.4"
+core_commit = "0eba158d21148e0cb3f8c4dae31195aad1f2a43d"
+core_tree_sha1 = "8f9346f56da1ec40c58f4707035c2349bb31968f"
+case_inventory_sha256 = "86e8d7f9750ff1f1db7795165592317a4edfcb12de3cd01d3a4e59df04298a5d"
+
+[point]
+period_nm = 36.16
+field_kV_cm = 21.0
+period_drop_eV = 0.075936
+temperature_K = 50.0
+illumination = "dark"
+hartree_eV = 0.0
+
+[h]
+anchor_sha256 = "638f726e860c6b3ad0ef75a8545a7b840f9acacc335d3b5e0c1a009eddf02d80"
+periods = [11, 13, 15, 19]
+main_periods = [11, 15]
+ranks = [11, 14]
+spatial_nodes_per_period = [288, 384]
+radial_nodes = 17
+primary_k_nm_inv = 0.4875
+anchor_rank = 11
+min_squared_anchor_overlap = 0.90
+old_algebra_relative = 1e-10
+physical_scale_eV = 0.075936
+contrast_resolution = "abs(delta_288-delta_384) + independent coordinate-action discrepancies in the four contributing operators, with an algebraic roundoff floor"
+clipping_resolution = "abs(delta_288-delta_384) + old_algebra_relative in clipped probability per anchor column"
+positive_contrast = "consistent signs on both grids and abs(delta_288) strictly greater than resolution"
+localization_control = "common LL neighbor discrepancy must exceed its matched clean-shift discrepancy at stable overlap, by the frozen spatial/action resolution"
+probe_sigma_density_nm = 2.0
+probe_eta_eV = 0.0005
+probe_energy_min_eV = -0.06
+probe_energy_max_eV = 0.12
+probe_energy_nodes = [241, 481]
+
+[q]
+angle_inventory_sha256 = "fe7435616d087f6dc51cf24d6a57aeb3731f3f6f77b85a4c5c4d4a89c9258b17"
+source_commit = "082de5a9c78a5251c222e2b2e9576dfff853f1a8"
+source_protocol_sha256 = "10c9afcee7df57ba03815f8b4fb11f9fbe257cb41f4c80167b66bd256a4031d5"
+source_basis_sha256 = "230bb2c2e2728c318999807f3c2c3ea068aa508ca89eb5ba133bc46cba8a0d22"
+source_plan_sha256 = "b7fbff6c750fcdd9c682d76cf0c05ad8b6ed2fc51ad4fd6610694a30553f3825"
+spatial_nodes_per_period = 288
+coordinate_frame_sha256 = "9a6032e3325a0e305674c45816cf1eabb5dc0cb63b71e213e1faa7df722c2676"
+local_diagonal_frames_sha256 = "da82a5fc5c549f0e95f2f5e4f349e87bed0a15d1eebccf0ee4f0ce62196fd6be"
+local_coherent_frames_sha256 = "bb165f5c46e29dcc8e315990d85488d924d6297eb8798d777c6211576fba41e6"
+retained_rank = 30
+radial_nodes = 17
+energy_nodes = 239
+angular_nodes = [64, 128, 256, 512, 1024]
+required_angular_nodes = [128, 512]
+sector_half_width_pi_divisors = [32, 64]
+reference_angular_nodes = [1024, 2048, 4096]
+weighted_action_limit = 0.01
+worst_pair_limit = 0.01
+reference_refinement_limit = 0.005
+algebra_relative = 1e-10
+algebra_floor = 1e-14

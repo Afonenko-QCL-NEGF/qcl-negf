@@ -1,0 +1,5 @@
+schema = "v843-fullq-case/1"
+id = "Q_U64"
+rule = "uniform"
+nodes = 64
+sector_half_width_pi_divisor = 0

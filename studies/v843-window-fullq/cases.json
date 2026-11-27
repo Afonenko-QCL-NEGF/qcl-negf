@@ -1,0 +1,549 @@
+{
+  "cases": [
+    {
+      "id": "H_B11_R11_Z288",
+      "family": "H",
+      "args": [
+        "11",
+        "11",
+        "288",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 100,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B11_R11_Z384",
+      "family": "H",
+      "args": [
+        "11",
+        "11",
+        "384",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B11_R14_Z288",
+      "family": "H",
+      "args": [
+        "11",
+        "14",
+        "288",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 100,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B11_R14_Z384",
+      "family": "H",
+      "args": [
+        "11",
+        "14",
+        "384",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B13_R11_Z288",
+      "family": "H",
+      "args": [
+        "13",
+        "11",
+        "288",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B13_R11_Z384",
+      "family": "H",
+      "args": [
+        "13",
+        "11",
+        "384",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B13_R14_Z288",
+      "family": "H",
+      "args": [
+        "13",
+        "14",
+        "288",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B13_R14_Z384",
+      "family": "H",
+      "args": [
+        "13",
+        "14",
+        "384",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B15_R11_Z288",
+      "family": "H",
+      "args": [
+        "15",
+        "11",
+        "288",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 100,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B15_R11_Z384",
+      "family": "H",
+      "args": [
+        "15",
+        "11",
+        "384",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B15_R14_Z288",
+      "family": "H",
+      "args": [
+        "15",
+        "14",
+        "288",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 100,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B15_R14_Z384",
+      "family": "H",
+      "args": [
+        "15",
+        "14",
+        "384",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B19_R11_Z288",
+      "family": "H",
+      "args": [
+        "19",
+        "11",
+        "288",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B19_R11_Z384",
+      "family": "H",
+      "args": [
+        "19",
+        "11",
+        "384",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 4096
+    },
+    {
+      "id": "H_B19_R14_Z288",
+      "family": "H",
+      "args": [
+        "19",
+        "14",
+        "288",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 3072
+    },
+    {
+      "id": "H_B19_R14_Z384",
+      "family": "H",
+      "args": [
+        "19",
+        "14",
+        "384",
+        "{output}"
+      ],
+      "parents": [],
+      "priority": 40,
+      "cpus": 6,
+      "memory_mib": 4096
+    },
+    {
+      "id": "Q_REF",
+      "family": "Q",
+      "args": [
+        "--references",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}"
+      ],
+      "parents": [],
+      "result": "measurement.toml",
+      "extras": [
+        "references.h5"
+      ],
+      "priority": 90,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_U64",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_U64.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S32_N64",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S32_N64.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S64_N64",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S64_N64.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_U128",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_U128.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}"
+      ],
+      "parents": [],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 100,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S32_N128",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S32_N128.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}"
+      ],
+      "parents": [],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 100,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S64_N128",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S64_N128.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_U256",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_U256.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S32_N256",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S32_N256.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S64_N256",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S64_N256.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_U512",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_U512.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}"
+      ],
+      "parents": [],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 100,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S32_N512",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S32_N512.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}"
+      ],
+      "parents": [],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 100,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S64_N512",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S64_N512.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_U1024",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_U1024.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S32_N1024",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S32_N1024.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    },
+    {
+      "id": "Q_S64_N1024",
+      "family": "Q",
+      "args": [
+        "{source:studies/v843-window-fullq/q_cases/Q_S64_N1024.toml}",
+        "{source:studies/v843-window-fullq/inputs/b11.json}",
+        "{source:studies/v843-window-fullq/inputs/basis.h5}",
+        "{outdir}",
+        "{parent:Q_REF:references.h5}"
+      ],
+      "parents": [
+        "Q_REF"
+      ],
+      "result": "measurement.toml",
+      "extras": [
+        "measurement.h5"
+      ],
+      "priority": 50,
+      "cpus": 8,
+      "memory_mib": 3072
+    }
+  ]
+}

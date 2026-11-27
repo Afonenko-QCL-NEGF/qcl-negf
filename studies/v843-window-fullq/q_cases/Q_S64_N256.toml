@@ -1,0 +1,5 @@
+schema = "v843-fullq-case/1"
+id = "Q_S64_N256"
+rule = "sector_midpoint"
+nodes = 256
+sector_half_width_pi_divisor = 64
