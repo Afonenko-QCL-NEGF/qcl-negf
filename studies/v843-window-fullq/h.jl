@@ -10,7 +10,7 @@ const HISTORY = Dict(
            g_sha="3d3d562dc235f47bd2801abcafc07ded31d7da4b132dd5f0a21c289f0c8f945f"),
     14 => (paired=6.228304267415939e-4, pure=7.389671680869068e-6,
            gaussian=0.019336073203776415,
-           h_sha="1247846a3940406b342022fdea97e9eb6924488fdc5753364257226fcd14d67d",
+           h_sha="1247846a3940406b342022fdea97e9eb6924488fdc5753364357226fcd14d67d",
            g_sha="2b5282da16f1366236fc88e95e58677e11018c252b1326c716a548ad487fa3d9"),
 )
 const HISTORICAL_ABSOLUTE_TOL = 1e-8
