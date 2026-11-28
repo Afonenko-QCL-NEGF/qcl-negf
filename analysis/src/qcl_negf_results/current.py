@@ -108,6 +108,9 @@ def linked_current_profile(result_path: Path) -> dict:
     input_id = input_info.get("id") if isinstance(input_info, dict) else None
     if not isinstance(input_id, str) or not input_id:
         raise ValueError("linked result has no input identity")
+    active_input_id = result.get("active_input_id",input_id)
+    if not isinstance(active_input_id,str) or not active_input_id:
+        raise ValueError("linked result has no active input identity")
     state = result.get("state")
     if not isinstance(state, dict) or state.get("schema") != "qcl-negf-linked-current-state/v1":
         raise ValueError("linked run has no supported terminal current state")
@@ -151,6 +154,7 @@ def linked_current_profile(result_path: Path) -> dict:
         raise ValueError("nonfinite current in linked state")
     return {
         "input_id": input_id,
+        "active_input_id": active_input_id,
         "terminal_status": status,
         "result_sha256": hashlib.sha256(payload).hexdigest(),
         "orientation": "+z electron flow",

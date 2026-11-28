@@ -1,4 +1,4 @@
-using QCLNEGF.LinkedTransport: regrid_linked_energy
+using QCLNEGF.LinkedTransport: regrid_linked_energy, restrict_linked_radial
 
 const _LINKED_RESTART_SCHEMA = "qcl-negf-linked-restart/v1"
 const _LINKED_RESTART_ARRAYS = ("energy", "energy_weights", "radial_weights", "next")
@@ -14,7 +14,7 @@ function _linked_state_digest(payload, arrays)
 end
 
 function _write_linked_restart(path, original, p, next, step, recipe;
-        producer_core=_linked_package_revision(QCLNEGF))
+        producer_core=_linked_package_revision(QCLNEGF),radial_history=[],radial_nodes=original.radial_nodes,spatial_history=[])
     arrays = (p.en,p.we,p.wk,next)
     binding = Dict(
         "schema"=>_LINKED_RESTART_SCHEMA, "input_id"=>original.identity["id"],
@@ -25,8 +25,15 @@ function _write_linked_restart(path, original, p, next, step, recipe;
         "kinetic_components"=>["lesser","greater"],
         "current_cuts_nm"=>original.current_midpoints,
     )
-    if !isnothing(original.radial_nodes)
-        binding["radial_nodes_per_nm"] = original.radial_nodes
+    if !isnothing(radial_nodes)
+        binding["radial_nodes_per_nm"] = radial_nodes
+    end
+    isempty(radial_history) || (binding["radial_history"] = radial_history)
+    isempty(spatial_history) || (binding["spatial_history"] = spatial_history)
+    if !isnothing(original.spatial)
+        binding["physical_model_id"] = original.spatial.model
+        binding["spatial_faces_nm"] = original.spatial.faces
+        binding["heterointerfaces_nm"] = original.spatial.interfaces
     end
     payload = sprint(io->TOML.print(io,binding;sorted=true))
     digest = _linked_state_digest(payload,arrays)
@@ -62,15 +69,21 @@ function _restore_linked_restart(path, original)
             error("Linked restart has incompatible packed axes")
         get(binding,"kinetic_components",["lesser","greater"]) == ["lesser","greater"] ||
             error("Linked restart has incompatible kinetic components")
-        get(binding,"current_cuts_nm",original.current_midpoints) == original.current_midpoints &&
-            get(binding,"radial_nodes_per_nm",original.radial_nodes) == original.radial_nodes ||
-            error("Linked restart coordinate grid differs")
+        get(binding,"current_cuts_nm",original.current_midpoints) == original.current_midpoints ||
+            error("Linked restart spatial grid differs")
+        spatial = _linked_spatial_metadata(binding)
+        isnothing(spatial) || spatial == original.spatial || error("Linked restart spatial description differs")
         binding["representation"] == "affine-causal-source/finite-volume-LO" ||
             error("Unsupported linked restart representation")
         recipe = binding["recipe"]
         step = binding["step"]
         step isa Int && 0 < step < typemax(Int) || error("Invalid linked restart step")
         base, displacement = original.problem, get(recipe,"lo_displacement",nothing)
+        radial_nodes = get(binding,"radial_nodes_per_nm",original.radial_nodes)
+        if radial_nodes != original.radial_nodes
+            isnothing(original.radial_nodes) && error("Linked archive has no base radial nodes")
+            base = restrict_linked_radial(base,original.radial_nodes,radial_nodes)
+        end
         node_limit = get(recipe,"max_nodes",base.ne)
         node_limit isa Int && node_limit >= base.ne || error("Invalid checkpoint node limit")
         length(size(file["energy"])) == 1 && base.ne <= size(file["energy"],1) <= node_limit ||
@@ -92,6 +105,8 @@ function _restore_linked_restart(path, original)
             error("Linked restart state failed SHA-256 validation")
         data[2] == p.we && data[3] == p.wk || error("Linked restart measures differ")
         all(isfinite,data[4]) || error("Nonfinite linked restart source")
-        return (;p, seed=data[4], step, recipe)
+        radial_history = Dict{String,Any}[get(binding,"radial_history",[])...]
+        spatial_history = Dict{String,Any}[get(binding,"spatial_history",[])...]
+        return (;p, seed=data[4], step, recipe,radial_history,radial_nodes,spatial_history)
     end
 end

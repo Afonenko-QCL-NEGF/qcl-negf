@@ -96,6 +96,10 @@ function _read_linked_checkpoint(directory)
     else
         nothing
     end
+    spatial = _linked_spatial_metadata(spec)
+    if !isnothing(spatial) && spatial.faces != current_midpoints
+        throw(ArgumentError("Linked physical faces must equal the archived current cuts"))
+    end
     identity = Dict{String,Any}("device"=>spec["device"],"temperature_K"=>spec["physical_T_K"],
         "input_spec_sha256"=>spec_digest,"input_seed_sha256"=>seed_digest,
         "source_geometry_model_sha256"=>spec["source_model_sha"],
@@ -119,7 +123,24 @@ function _read_linked_checkpoint(directory)
         get(restart,"next_seed_sha256",seed_digest) == seed_digest ||
             error("Packed seed SHA-256 differs from the archived restart")
     end
-    return (;problem,seed,identity,current_midpoints,radial_nodes)
+    return (;problem,seed,identity,current_midpoints,radial_nodes,spatial)
+end
+
+function _linked_spatial_metadata(spec)
+    keys = ("physical_model_id","spatial_faces_nm","heterointerfaces_nm")
+    any(k->haskey(spec,k),keys) || return nothing
+    all(k->haskey(spec,k),keys) ||
+        throw(ArgumentError("Linked spatial metadata requires model identity, faces and interfaces"))
+    model = spec["physical_model_id"]
+    model isa String && !isempty(model) || throw(ArgumentError("Linked spatial model identity is missing"))
+    faces = Float64.(spec["spatial_faces_nm"])
+    interfaces = Float64.(spec["heterointerfaces_nm"])
+    length(faces) >= 3 && all(isfinite,faces) && all(>(0),diff(faces)) ||
+        throw(ArgumentError("Linked spatial faces must be strictly increasing"))
+    atol = 16eps(Float64)*max(maximum(abs,faces),last(faces)-first(faces))
+    all(x->count(y->abs(x-y)<=atol,faces)==1,interfaces) && all(>(0),diff(interfaces)) ||
+        throw(ArgumentError("Linked heterointerfaces must be strictly increasing physical faces"))
+    return (;model,faces,interfaces)
 end
 
 function _linked_packed_reference_errors(reference_file, source, problem)

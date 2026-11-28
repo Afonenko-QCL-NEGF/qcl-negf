@@ -75,6 +75,19 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
             if (radial_nodes.shape != radial_weights.shape or not np.isfinite(radial_nodes).all()
                     or np.any(radial_nodes < 0) or np.any(np.diff(radial_nodes) <= 0)):
                 raise ValueError("invalid linked radial nodes")
+        faces = binding.get("spatial_faces_nm")
+        interfaces = binding.get("heterointerfaces_nm")
+        if faces is not None:
+            faces = np.asarray(faces, dtype=float)
+            interfaces = np.asarray(interfaces, dtype=float)
+            model = binding.get("physical_model_id")
+            if (not isinstance(model,str) or not model or not np.array_equal(faces,cuts)
+                    or interfaces.ndim != 1 or not np.isfinite(interfaces).all()
+                    or np.any(np.diff(interfaces) <= 0)):
+                raise ValueError("invalid linked spatial mesh metadata")
+            atol = 16 * np.finfo(float).eps * max(np.max(np.abs(faces)), faces[-1] - faces[0])
+            if any(np.count_nonzero(np.abs(faces - coordinate) <= atol) != 1 for coordinate in interfaces):
+                raise ValueError("linked heterointerface does not match a unique cell face")
         if binding.get("kinetic_components", ["lesser", "greater"]) != ["lesser", "greater"]:
             raise ValueError("invalid linked kinetic component order")
         if "max_nodes" in binding["recipe"]:
@@ -92,5 +105,7 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
             "radial_weights": radial_weights,
             "radial_nodes_per_nm": radial_nodes,
             "current_cuts_nm": cuts,
+            "spatial_faces_nm": faces,
+            "heterointerfaces_nm": interfaces,
             "disk_shape": source.shape,
         }
