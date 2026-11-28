@@ -73,3 +73,28 @@ function _package_source_identity(package::Module)
         "source_tree_sha256" => bytes2hex(SHA.digest!(context)),
     )
 end
+
+function _package_revision(package)
+    identity = Dict("version"=>string(Base.pkgversion(package)), "uuid"=>string(Base.PkgId(package).uuid),
+        "source_status"=>"unknown")
+    directory = pkgdir(package)
+    try
+        if !isnothing(Sys.which("git")) && success(pipeline(`git -C $directory ls-files --error-unmatch Project.toml`;stdout=devnull,stderr=devnull))
+            identity["commit"] = readchomp(`git -C $directory rev-parse HEAD`)
+            identity["source_status"] = "working_copy_unverified"
+            return identity
+        end
+    catch error
+        error isa Base.IOError || error isa SystemError || error isa ProcessFailedException || rethrow()
+    end
+    project = Base.active_project()
+    isnothing(project) && return identity
+    manifest_path = joinpath(dirname(project),"Manifest.toml")
+    isfile(manifest_path) || return identity
+    entries = get(get(TOML.parsefile(manifest_path),"deps",Dict()),string(nameof(package)),[])
+    if length(entries) == 1
+        commit = get(only(entries),"repo-rev","")
+        occursin(r"^[0-9a-fA-F]{40}$",commit) && (identity["commit"]=commit)
+    end
+    return identity
+end

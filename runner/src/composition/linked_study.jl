@@ -1,0 +1,194 @@
+const _LINKED_STUDY_SCHEMA = "qcl-negf-linked-study/v1"
+
+function _linked_study_name(value)
+    value isa String && occursin(r"^[A-Za-z0-9][A-Za-z0-9_-]*$", value) ||
+        throw(ArgumentError("linked study case needs a portable identifier"))
+    return value
+end
+
+function _linked_study_options(source)
+    arguments = String[]
+    for (key, value) in source
+        key isa String && occursin(r"^[a-z][a-z0-9-]*$", key) ||
+            throw(ArgumentError("invalid linked study option: $key"))
+        key in ("checkpoint", "resume", "action", "historical-recipe", "reference",
+            "spatial-target", "radial-target") &&
+            throw(ArgumentError("linked study sets $key through declared input or dependencies"))
+        value isa Union{AbstractString,Integer,AbstractFloat} && !(value isa Bool) ||
+            throw(ArgumentError("linked study option $key requires a scalar value"))
+        append!(arguments, ["--" * key, string(value)])
+    end
+    return arguments
+end
+
+"""
+    resolve_linked_study(definition; base_directory, output_directory, input_override=nothing)
+
+Resolve named cases on a shared linked source. A case can consume the mixed
+checkpoint of a preceding case through `resume`. Saved actions and results
+have one path per case. The same resolver accepts a parsed TOML or Julia map.
+"""
+function resolve_linked_study(definition::AbstractDict; base_directory::AbstractString,
+        output_directory::AbstractString, input_override=nothing, recipe_override=nothing)
+    get(definition, "schema", nothing) == _LINKED_STUDY_SCHEMA ||
+        throw(ArgumentError("unsupported linked study schema"))
+    all(in(("schema","input","historical_recipe","common","cases")), keys(definition)) ||
+        throw(ArgumentError("unknown linked study field"))
+    input = input_override === nothing ? get(definition,"input",nothing) : input_override
+    input isa AbstractString && !isempty(input) || throw(ArgumentError("linked study requires an input"))
+    input = abspath(base_directory,input)
+    recipe = isnothing(recipe_override) ? get(definition,"historical_recipe",nothing) : recipe_override
+    recipe isa Union{Nothing,AbstractString} || throw(ArgumentError("invalid historical recipe path"))
+    historical = recipe === nothing ? String[] : ["--historical-recipe",abspath(base_directory,recipe)]
+    cases = get(definition,"cases",nothing)
+    cases isa AbstractVector && !isempty(cases) || throw(ArgumentError("linked study requires cases"))
+    common = get(definition,"common",Dict())
+    common isa AbstractDict || throw(ArgumentError("linked study common options must be a table"))
+    seen = Dict{String,Bool}()
+    gates = Set{String}()
+    recipes = Dict{String,Dict{String,Any}}()
+    output = abspath(output_directory)
+    return map(cases) do item
+        item isa AbstractDict || throw(ArgumentError("linked study case must be a table"))
+        all(in(("id","options","checkpoint","resume","current_gate","requires")), keys(item)) ||
+            throw(ArgumentError("unknown linked study case field"))
+        id = _linked_study_name(get(item,"id",nothing))
+        haskey(seen,id) && throw(ArgumentError("duplicate linked study case $id"))
+        parent = get(item,"resume",nothing)
+        checkpoint = get(item,"checkpoint",!isnothing(parent))
+        checkpoint isa Bool || throw(ArgumentError("linked study checkpoint must be Boolean"))
+        resume_options = if parent === nothing
+            String[]
+        else
+            get(seen,_linked_study_name(parent),false) && checkpoint ||
+                throw(ArgumentError("linked study resume must refer to a preceding checkpoint"))
+            ["--resume",joinpath(output,parent*".h5")]
+        end
+        gate = get(item,"current_gate",nothing)
+        if !isnothing(gate)
+            gate isa AbstractDict &&
+                Set(keys(gate)) == Set(("reference","reference_check","tolerance_A_cm2")) ||
+                throw(ArgumentError("current gate requires reference, reference_check and tolerance_A_cm2"))
+            reference, check = gate["reference"], gate["reference_check"]
+            reference != check && haskey(seen,reference) && haskey(seen,check) ||
+                throw(ArgumentError("current gate requires two distinct preceding reference cases"))
+            tolerance = gate["tolerance_A_cm2"]
+            tolerance isa Real && !(tolerance isa Bool) && isfinite(tolerance) && tolerance > 0 ||
+                throw(ArgumentError("current gate tolerance must be positive in A/cm²"))
+        end
+        condition = get(item,"requires",nothing)
+        if !isnothing(condition)
+            condition isa AbstractDict && Set(keys(condition)) == Set(("case","status")) &&
+                condition["case"] in gates && condition["status"] in ("pass","fail","uncertain") ||
+                throw(ArgumentError("linked study dependency requires a prior gate and expected status"))
+        end
+        seen[id] = checkpoint
+        isnothing(gate) || push!(gates,id)
+        settings = get(item,"options",Dict())
+        settings isa AbstractDict || throw(ArgumentError("linked study case options must be a table"))
+        defaults = isnothing(parent) ? common : filter(p -> first(p) in ("workers","chunk-workers"), common)
+        args = _linked_study_options(merge(defaults,settings))
+        checkpoint_options = checkpoint ? ["--checkpoint",joinpath(output,id*".h5")] : String[]
+        action = joinpath(output,id*".lo.h5")
+        result = joinpath(output,id*".json")
+        options = _linked_options([args;historical;checkpoint_options;resume_options;["--action",action]])
+        recipe = isnothing(parent) ? options.recipe : copy(recipes[parent])
+        recipes[id] = recipe
+        options = merge(options, (;recipe))
+        return (;id,parent,input,result,options,gate,condition)
+    end
+end
+
+function resolve_linked_study(path::AbstractString; kwargs...)
+    return resolve_linked_study(TOML.parsefile(path);base_directory=dirname(abspath(path)),kwargs...)
+end
+
+function _linked_gate_profile(event)
+    get(event,"status",nothing) == "completed" || return nothing
+    metrics = get(event,"metrics",nothing)
+    state = get(event,"state",nothing)
+    (isnothing(metrics) || isnothing(state)) && return nothing
+    profile = metrics["projected_fresh"]["raw_profile_A_cm2"]
+    length(profile) == length(state.current_midpoints_nm) || return nothing
+    return (;cuts=state.current_midpoints_nm,profile)
+end
+
+function _linked_current_gate(gate, candidate, outcomes)
+    reference = _linked_gate_profile(outcomes[gate["reference"]])
+    check = _linked_gate_profile(outcomes[gate["reference_check"]])
+    proposed = _linked_gate_profile(candidate)
+    if any(isnothing,(reference,check,proposed)) || reference.cuts != check.cuts ||
+            reference.cuts != proposed.cuts || !all(isfinite,proposed.profile) ||
+            !all(isfinite,reference.profile) || !all(isfinite,check.profile)
+        return (;status="technical_error", reason="comparable finite current profiles are absent")
+    end
+    error = maximum(abs,proposed.profile-reference.profile)
+    uncertainty = maximum(abs,reference.profile-check.profile)
+    tolerance = Float64(gate["tolerance_A_cm2"])
+    status = error+uncertainty <= tolerance ? "pass" :
+        (error-uncertainty > tolerance ? "fail" : "uncertain")
+    return (;status,error,uncertainty,tolerance,unit="A/cm²",
+        reference=gate["reference"],reference_check=gate["reference_check"])
+end
+
+"""Run resolved linked cases in order and preserve a technical failure for each case."""
+function run_linked_study(plan::AbstractVector)
+    paths = reduce(vcat, ([case.result,case.options.action,case.options.checkpoint] for case in plan))
+    for path in filter(!isnothing, paths)
+        (ispath(path) || islink(path)) && throw(ArgumentError("linked study output already exists: $path"))
+    end
+    outcomes = Dict{String,Dict{String,Any}}()
+    for case in plan
+        condition = case.condition
+        event = if !isnothing(condition) &&
+                outcomes[condition["case"]]["current_gate"].status != condition["status"]
+            Dict{String,Any}("status"=>"skipped", "exit_code"=>0,
+                "required_gate"=>condition, "actual_gate"=>outcomes[condition["case"]]["current_gate"])
+        elseif !isnothing(case.parent) && outcomes[case.parent]["status"] != "completed"
+            Dict{String,Any}("status"=>"blocked", "exit_code"=>1,
+                "error"=>"checkpoint producer failed", "parent"=>case.parent)
+        else
+            _execute_linked_run(case.input,case.options)
+        end
+        if !isnothing(case.gate)
+            event["current_gate"] = _linked_current_gate(case.gate,event,outcomes)
+        end
+        outcomes[case.id] = event
+        println(_write_linked_event(case.result,event))
+    end
+    passed = all(values(outcomes)) do event
+        iszero(event["exit_code"]) &&
+            (!haskey(event,"current_gate") || event["current_gate"].status != "technical_error")
+    end
+    return passed ? 0 : 1
+end
+
+"""Verify the input and report the resolved cases without advancing the solver."""
+function preflight_linked_study(plan::AbstractVector)
+    first_case = first(plan)
+    input = first_case.input
+    recipe = first_case.options.historical_recipe
+    original = isnothing(recipe) ? _read_linked_checkpoint(input) :
+        _read_linked_historical_checkpoint(input,recipe)
+    p = original.problem
+    for case in plan
+        policy = case.options.recipe
+        displacement = get(policy,"lo_displacement",get(policy,"direct_lo_displacement",nothing))
+        isnothing(displacement) && continue
+        transfers = linked_energy_transfers(p.en,displacement)
+        isapprox(transfers.plus,p.v.lo_plus;rtol=1e-12,atol=1e-14) &&
+            isapprox(transfers.minus,p.v.lo_minus;rtol=1e-12,atol=1e-14) ||
+            throw(ArgumentError("linked case $(case.id) does not match the archived LO shift"))
+    end
+    return sprint() do io
+        _light_json(io, (;
+            input=original.identity,
+            core=_package_revision(QCLNEGF),
+            runner=_package_revision(@__MODULE__),
+            dimensions=(energy=p.ne,radial=p.nk,rank=p.r,cuts=p.nz+1),
+            cases=[(;id=case.id,parent=case.parent,recipe=case.options.recipe,
+                result=case.result,checkpoint=case.options.checkpoint) for case in plan],
+        ))
+        println(io)
+    end
+end

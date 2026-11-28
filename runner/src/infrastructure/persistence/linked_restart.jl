@@ -1,0 +1,148 @@
+using QCLNEGF.LinkedTransport: regrid_linked_energy, restrict_linked_radial
+
+const _LINKED_RESTART_SCHEMA = "qcl-negf-linked-restart/v1"
+const _LINKED_RESTART_ARRAYS = ("energy", "energy_weights", "radial_weights", "next")
+
+function _linked_state_digest(payload, arrays)
+    context = SHA.SHA2_256_CTX()
+    SHA.update!(context,codeunits(payload))
+    SHA.update!(context,UInt8[0])
+    for values in arrays
+        SHA.update!(context,reinterpret(UInt8,vec(values)))
+    end
+    return bytes2hex(SHA.digest!(context))
+end
+
+function _write_linked_restart(path, original, p, next, step, recipe;
+        producer_core=_package_revision(QCLNEGF),producer_runner=_package_revision(@__MODULE__),
+        radial_history=[],radial_nodes=original.radial_nodes,spatial_history=[])
+    arrays = (p.en,p.we,p.wk,next)
+    binding = Dict(
+        "schema"=>_LINKED_RESTART_SCHEMA, "input_id"=>original.identity["id"],
+        "step"=>step, "recipe"=>recipe, "taper_edges"=>[first(p.support),last(p.support)],
+        "representation"=>"affine-causal-source/finite-volume-LO",
+        "julia_next_order"=>["packed_hermitian","kinetic_component","energy","ring","channel"],
+        "channels"=>string.(collect(COLLISION_CHANNELS)),
+        "kinetic_components"=>["lesser","greater"],
+        "current_cuts_nm"=>original.current_midpoints,
+        "producer"=>Dict("core"=>producer_core, "runner"=>producer_runner),
+    )
+    if !isnothing(radial_nodes)
+        binding["radial_nodes_per_nm"] = radial_nodes
+    end
+    isempty(radial_history) || (binding["radial_history"] = radial_history)
+    isempty(spatial_history) || (binding["spatial_history"] = spatial_history)
+    if !isnothing(original.spatial)
+        binding["physical_model_id"] = original.spatial.model
+        binding["spatial_faces_nm"] = original.spatial.faces
+        binding["heterointerfaces_nm"] = original.spatial.interfaces
+    end
+    payload = sprint(io->TOML.print(io,binding;sorted=true))
+    digest = _linked_state_digest(payload,arrays)
+    target = abspath(path)
+    mkpath(dirname(target))
+    temporary,stream = mktemp(dirname(target))
+    close(stream)
+    try
+        HDF5.h5open(temporary,"w") do file
+            file["binding_toml"] = payload
+            file["state_sha256"] = digest
+            file["producer_core_toml"] = sprint(io->TOML.print(io,producer_core;sorted=true))
+            for (name,values) in zip(_LINKED_RESTART_ARRAYS,arrays)
+                file[name] = values
+            end
+        end
+        chmod(temporary,0o640)
+        hardlink(temporary,target)
+    finally
+        rm(temporary;force=true)
+    end
+    return (;step,state_sha256=digest)
+end
+
+function _restore_linked_restart(path, original)
+    return HDF5.h5open(path,"r") do file
+        payload = read(file,"binding_toml")
+        binding = TOML.parse(payload)
+        binding["schema"] == _LINKED_RESTART_SCHEMA || error("Unsupported linked restart schema")
+        binding["input_id"] == original.identity["id"] || error("Linked restart input geometry differs")
+        binding["julia_next_order"] == ["packed_hermitian","kinetic_component","energy","ring","channel"] &&
+            binding["channels"] == string.(collect(COLLISION_CHANNELS)) ||
+            error("Linked restart has incompatible packed axes")
+        get(binding,"kinetic_components",["lesser","greater"]) == ["lesser","greater"] ||
+            error("Linked restart has incompatible kinetic components")
+        get(binding,"current_cuts_nm",original.current_midpoints) == original.current_midpoints ||
+            error("Linked restart spatial grid differs")
+        spatial = _linked_spatial_metadata(binding)
+        isnothing(spatial) || spatial == original.spatial || error("Linked restart spatial description differs")
+        binding["representation"] == "affine-causal-source/finite-volume-LO" ||
+            error("Unsupported linked restart representation")
+        recipe = binding["recipe"]
+        step = binding["step"]
+        step isa Int && 0 < step < typemax(Int) || error("Invalid linked restart step")
+        base, displacement = original.problem, get(recipe,"lo_displacement",nothing)
+        radial_nodes = get(binding,"radial_nodes_per_nm",original.radial_nodes)
+        if radial_nodes != original.radial_nodes
+            isnothing(original.radial_nodes) && error("Linked archive has no base radial nodes")
+            base = restrict_linked_radial(base,original.radial_nodes,radial_nodes)
+        end
+        uniform_parts = get(recipe,"storage_subdivisions",1)
+        uniform_parts isa Int && 1 <= uniform_parts <= 16 || error("Invalid uniform storage policy")
+        node_limit = get(recipe,"max_nodes",(base.ne-1)*uniform_parts+1)
+        node_limit isa Int && node_limit >= base.ne || error("Invalid checkpoint node limit")
+        length(size(file["energy"])) == 1 && base.ne <= size(file["energy"],1) <= node_limit ||
+            error("Linked restart energy axis exceeds its declared study bounds")
+        axis = read(file,"energy")
+        if axis != base.en && isnothing(displacement)
+            error("Changed linked axis has no LO displacement recipe")
+        end
+        p = axis == base.en ? base : regrid_linked_energy(base,axis,displacement)
+        binding["taper_edges"] == [first(p.support),last(p.support)] ||
+            error("Linked restart causal taper differs")
+        shapes = ((p.ne,),(p.ne,),(p.nk,),(p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)))
+        data = map(_LINKED_RESTART_ARRAYS,shapes) do name,shape
+            dataset = file[name]
+            size(dataset) == shape && eltype(dataset) == Float64 || error("Invalid linked restart dataset $name")
+            return name == "energy" ? axis : read(dataset)
+        end
+        _linked_state_digest(payload,data) == read(file,"state_sha256") ||
+            error("Linked restart state failed SHA-256 validation")
+        data[2] == p.we && data[3] == p.wk || error("Linked restart measures differ")
+        all(isfinite,data[4]) || error("Nonfinite linked restart source")
+        radial_history = Dict{String,Any}[get(binding,"radial_history",[])...]
+        spatial_history = Dict{String,Any}[get(binding,"spatial_history",[])...]
+        producer = get(binding, "producer", nothing)
+        return (;p, seed=data[4], step, recipe,radial_history,radial_nodes,spatial_history,producer)
+    end
+end
+
+function _write_linked_action(path,p,source,input_id)
+    # Include the common axis and both physical measures in the action receipt.
+    binding = sprint(io -> TOML.print(io, Dict(
+        "schema"=>"qcl-negf-linked-lo-action/v1",
+        "input_id"=>input_id,
+        "channel"=>"LO",
+        "julia_order"=>["packed_hermitian","kinetic_component","energy","ring"],
+        "kinetic_components"=>["lesser","greater"],
+    );sorted=true))
+    arrays = (p.en,p.we,p.wk,source[:,:,:,:,1])
+    digest = _linked_state_digest(binding,arrays)
+    target = abspath(path)
+    mkpath(dirname(target))
+    temporary,stream = mktemp(dirname(target))
+    close(stream)
+    try
+        HDF5.h5open(temporary,"w") do file
+            file["binding_toml"] = binding
+            file["action_sha256"] = digest
+            for (name,values) in zip(("energy","energy_weights","radial_weights","lo_action"),arrays)
+                file[name] = values
+            end
+        end
+        chmod(temporary,0o640)
+        hardlink(temporary,target)
+    finally
+        rm(temporary;force=true)
+    end
+    return (;path=target,sha256=digest)
+end

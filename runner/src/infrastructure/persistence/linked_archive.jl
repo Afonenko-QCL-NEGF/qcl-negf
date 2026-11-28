@@ -88,6 +88,18 @@ function _read_linked_checkpoint(directory)
     length(current_midpoints) == nz+1 && all(isfinite,current_midpoints) &&
         issorted(current_midpoints) ||
         throw(ArgumentError("Archive current cut coordinates do not match the linked geometry"))
+    radial_nodes = if haskey(spec,"radial_nodes_per_nm")
+        nodes = Float64.(spec["radial_nodes_per_nm"])
+        length(nodes)==nk && all(x->isfinite(x) && x>=0,nodes) && all(>(0),diff(nodes)) ||
+            throw(ArgumentError("Linked radial nodes differ from their declared measure"))
+        nodes
+    else
+        nothing
+    end
+    spatial = _linked_spatial_metadata(spec)
+    if !isnothing(spatial) && spatial.faces != current_midpoints
+        throw(ArgumentError("Linked physical faces must equal the archived current cuts"))
+    end
     identity = Dict{String,Any}("device"=>spec["device"],"temperature_K"=>spec["physical_T_K"],
         "input_spec_sha256"=>spec_digest,"input_seed_sha256"=>seed_digest,
         "source_geometry_model_sha256"=>spec["source_model_sha"],
@@ -111,7 +123,24 @@ function _read_linked_checkpoint(directory)
         get(restart,"next_seed_sha256",seed_digest) == seed_digest ||
             error("Packed seed SHA-256 differs from the archived restart")
     end
-    return (;problem,seed,identity,current_midpoints)
+    return (;problem,seed,identity,current_midpoints,radial_nodes,spatial)
+end
+
+function _linked_spatial_metadata(spec)
+    keys = ("physical_model_id","spatial_faces_nm","heterointerfaces_nm")
+    any(k->haskey(spec,k),keys) || return nothing
+    all(k->haskey(spec,k),keys) ||
+        throw(ArgumentError("Linked spatial metadata requires model identity, faces and interfaces"))
+    model = spec["physical_model_id"]
+    model isa String && !isempty(model) || throw(ArgumentError("Linked spatial model identity is missing"))
+    faces = Float64.(spec["spatial_faces_nm"])
+    interfaces = Float64.(spec["heterointerfaces_nm"])
+    length(faces) >= 3 && all(isfinite,faces) && all(>(0),diff(faces)) ||
+        throw(ArgumentError("Linked spatial faces must be strictly increasing"))
+    atol = 16eps(Float64)*max(maximum(abs,faces),last(faces)-first(faces))
+    all(x->count(y->abs(x-y)<=atol,faces)==1,interfaces) && all(>(0),diff(interfaces)) ||
+        throw(ArgumentError("Linked heterointerfaces must be strictly increasing physical faces"))
+    return (;model,faces,interfaces)
 end
 
 function _linked_packed_reference_errors(reference_file, source, problem)

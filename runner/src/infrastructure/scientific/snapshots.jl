@@ -1,9 +1,9 @@
 """Читает зафиксированный план без обращения к исходным файлам постановки."""
-function load_scientific_plan(path::AbstractString)
+function load_scientific_plan(path::AbstractString; strict_build=false)
     data=_load_yaml_mapping(path)
-    return load_scientific_plan(data)
+    return load_scientific_plan(data; strict_build)
 end
-function load_scientific_plan(data::AbstractDict)
+function load_scientific_plan(data::AbstractDict; strict_build=false)
     get(data, "schema", nothing)==SCIENTIFIC_PLAN_SCHEMA &&
         get(data, "model_revision", nothing)==SCIENTIFIC_MODEL_REVISION ||
         throw(ArgumentError("unsupported scientific plan schema"))
@@ -11,8 +11,11 @@ function load_scientific_plan(data::AbstractDict)
         throw(ArgumentError("frozen scientific plan fingerprint mismatch"))
     get(data, "scientific_fingerprint", nothing)==_scientific_fingerprint(data) ||
         throw(ArgumentError("scientific identity mismatch"))
-    get(data, "implementation", nothing)==_scientific_implementation() ||
-        throw(ArgumentError("frozen implementation differs from the loaded packages"))
+    implementation = _mapping_input(get(data, "implementation", nothing), "frozen implementation")
+    if strict_build
+        implementation == _scientific_implementation(;strict_build=true) ||
+            throw(ArgumentError("frozen plan differs from the loaded build or has no strict build identity"))
+    end
     executions=ScientificExecution{ResolvedRunConfiguration}[]
     for raw in _vector_input(data["executions"], "executions")
         item=_mapping_input(raw, "execution")
@@ -51,6 +54,8 @@ function load_scientific_plan(data::AbstractDict)
             push!(author_inputs, Dict("name" => name, "sha256" => digest))
         end
         policy = _parse_scientific_policies(item["policies"])
+        policy.scba_to_poisson == config.solver.convergence.mode ||
+            throw(ArgumentError("frozen SCBA policy differs from effective solver configuration"))
         outputs = _parse_scientific_outputs(item["outputs"])
         item["policies"] == _policies_dict(policy) && item["outputs"] == _outputs_dict(outputs) ||
             throw(ArgumentError("frozen plan requires explicit policies and output profile"))
@@ -181,6 +186,7 @@ function load_scientific_plan(data::AbstractDict)
         Symbol(data["root_kind"]),
         String(data["name"]),
         String(data["fingerprint"]),
+        Dict{String,Any}(implementation),
         Int(data["maximum_solver_runs"]),
         inclusions,
         executions,

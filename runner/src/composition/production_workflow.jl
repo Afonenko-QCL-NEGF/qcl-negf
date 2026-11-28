@@ -556,6 +556,12 @@ function save_kernel_diagnostics(
         isfile(temporary) && rm(temporary; force = true)
         rethrow()
     end
+    if !isnothing(diagnostics.longitudinal)
+        _observability_atomic_text(joinpath(directory,"lo_longitudinal_quadrature.json")) do io
+            _light_json(io,diagnostics.longitudinal)
+            println(io)
+        end
+    end
     return path
 end
 

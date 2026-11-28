@@ -1,0 +1,191 @@
+datasets_exactly_equal = true
+dimensions = [239, 5, 28, 144]
+input_state_sha256 = "30fe19978902fccb1848cb7c9d5f5ecd5b731000f5d719ee2b286ff9c194ee0c"
+physical_energy_indices = [1, 59, 119, 179, 239]
+worker_counts = [1, 5]
+
+[code_sha256]
+"coldq.jl" = "c45899c9edb73cbf1c80ad9725cdfd8b53bb71cdf9cb98fd64b62d12feb9d1bf"
+"geometry.jl" = "707a1773d6e99019115252de851e3f3cf9a9d4b77549fdabc346014cacd08ff3"
+"thread-fixture.jl" = "4affa15dba85cd01676a8f7b2d70bb48e153be8197f0aa4a1c3f17d8fbfc323d"
+
+[record_arrays_sha256]
+U32_Core_comparison = "9f61db1a39da57df3f2b3daffd33a95294e2da80c42d249360388fb3a904f8c6"
+action_PSD_min_per_frame_normalized = "2fbd88bc6444bcb050fe6b7456e5168a44f83e34ffa4f0b5cab29542b3aa2a1f"
+frozen_input_packed_LG = "039e69c5b76d94b72048261d3d2b952d4cbed52bf4cc0052f603b42accab1e04"
+input_PSD_min_per_frame_normalized = "a88d9cb168e88519a260222a28e951c462d9ad36cf94e86bc450ff1350f0deb3"
+physical_energy_indices = "f75207ad20453d7293ebd6b855b66b6720d545f586bb1ddd7cab9ef64b51bd13"
+unweighted_pair_errors2 = "f3a8285d31fb61b78dbebe3f4042245d61696628c2feb9eb3fb534d1d24b571e"
+unweighted_pair_reference_norm2 = "c92115e76f6f75dbe90b70c4e98a4762beead1824d57f59d0a62548b3311a183"
+unweighted_sample_pair_actions_imag = "6411d5c01b132de893ad7cf80b63c9b7f69f63cf51a49c45d9701bca865d13b5"
+unweighted_sample_pair_actions_real = "e8aad0726a8172e6c733c72ac87eb0d5132fe258a26a281d06eec1dadb7731ce"
+weighted_after_radial_sum_errors2_unweighted_outer = "994047be05e933bc144f848868cf9cf1d527942c1e88e86351ff3f2ca768fb71"
+weighted_after_radial_sum_reference_norm2_unweighted_outer = "8507686a3c4eb85e0d9ff6a0ad864695a6e796829cdd7844f609ddc66c03206d"
+
+[reports.1]
+all_energy_count = 5
+max_U32_Core_difference_relative = 9.167177431242472e-16
+min_action_PSD_normalized = 0.0
+min_input_PSD_normalized = -2.635344951284174e-16
+near_zero_absolute_limit_core = 1.0e-16
+near_zero_reference_floor_core = 1.0e-14
+physical_energy_indices = [1, 59, 119, 179, 239]
+reference_refinement_pass = true
+sample_energy_indices = [1, 2, 3, 5]
+threads = 1
+weighted_pair_reference_norm = 0.010423698961217599
+weighted_sum_reference_norm = 0.0035307543288197523
+
+    [reports.1.comparisons.S32_N128]
+    component_decisions = ["pass", "reject", "reject"]
+    decision = "reject"
+    near_zero_max_absolute_Frobenius = 2.581077617952139e-27
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.003955450994867378
+    weighted_sum_relative = 0.010819859030478557
+    worst_pair_energy_kout_kin_LG = [3, 3, 3, 2]
+    worst_pair_relative = 0.01594244585986108
+
+    [reports.1.comparisons.S32_N256]
+    component_decisions = ["pass", "pass", "pass"]
+    decision = "pass"
+    near_zero_max_absolute_Frobenius = 6.671222939390612e-28
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.001089114707177878
+    weighted_sum_relative = 0.0030077459303650632
+    worst_pair_energy_kout_kin_LG = [3, 3, 3, 2]
+    worst_pair_relative = 0.004401683112668424
+
+    [reports.1.comparisons.S32_N512]
+    component_decisions = ["pass", "pass", "pass"]
+    decision = "pass"
+    near_zero_max_absolute_Frobenius = 1.7154266708625799e-28
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.00030550058444189375
+    weighted_sum_relative = 0.0008472683521554881
+    worst_pair_energy_kout_kin_LG = [3, 3, 3, 2]
+    worst_pair_relative = 0.0011988352878307944
+
+    [reports.1.comparisons.U1024]
+    component_decisions = ["pass", "pass", "unresolved"]
+    decision = "unresolved"
+    near_zero_max_absolute_Frobenius = 4.6441348781938e-28
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.0008388715121075999
+    weighted_sum_relative = 0.0021819496473742253
+    worst_pair_energy_kout_kin_LG = [3, 5, 5, 2]
+    worst_pair_relative = 0.009162867468793086
+
+    [reports.1.comparisons.U128]
+    component_decisions = ["reject", "reject", "reject"]
+    decision = "reject"
+    near_zero_max_absolute_Frobenius = 2.7412858031023846e-26
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.05082130806568321
+    weighted_sum_relative = 0.1332832799240861
+    worst_pair_energy_kout_kin_LG = [3, 5, 5, 2]
+    worst_pair_relative = 0.5408550605593134
+
+    [reports.1.comparisons.U2048]
+    component_decisions = ["pass", "pass", "pass"]
+    decision = "pass"
+    near_zero_max_absolute_Frobenius = 9.308376353077445e-29
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.00016807183817050842
+    weighted_sum_relative = 0.0004371075142707268
+    worst_pair_energy_kout_kin_LG = [3, 5, 5, 2]
+    worst_pair_relative = 0.0018365405206763434
+
+    [reports.1.comparisons.U32]
+    component_decisions = ["reject", "reject", "reject"]
+    decision = "reject"
+    near_zero_max_absolute_Frobenius = 2.1525587359131064e-25
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.4502265753961853
+    weighted_sum_relative = 1.2167239288738372
+    worst_pair_energy_kout_kin_LG = [3, 5, 5, 2]
+    worst_pair_relative = 4.246993451584587
+
+[reports.5]
+all_energy_count = 5
+max_U32_Core_difference_relative = 9.167177431242472e-16
+min_action_PSD_normalized = 0.0
+min_input_PSD_normalized = -2.635344951284174e-16
+near_zero_absolute_limit_core = 1.0e-16
+near_zero_reference_floor_core = 1.0e-14
+physical_energy_indices = [1, 59, 119, 179, 239]
+reference_refinement_pass = true
+sample_energy_indices = [1, 2, 3, 5]
+threads = 5
+weighted_pair_reference_norm = 0.010423698961217599
+weighted_sum_reference_norm = 0.0035307543288197523
+
+    [reports.5.comparisons.S32_N128]
+    component_decisions = ["pass", "reject", "reject"]
+    decision = "reject"
+    near_zero_max_absolute_Frobenius = 2.581077617952139e-27
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.003955450994867378
+    weighted_sum_relative = 0.010819859030478557
+    worst_pair_energy_kout_kin_LG = [3, 3, 3, 2]
+    worst_pair_relative = 0.01594244585986108
+
+    [reports.5.comparisons.S32_N256]
+    component_decisions = ["pass", "pass", "pass"]
+    decision = "pass"
+    near_zero_max_absolute_Frobenius = 6.671222939390612e-28
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.001089114707177878
+    weighted_sum_relative = 0.0030077459303650632
+    worst_pair_energy_kout_kin_LG = [3, 3, 3, 2]
+    worst_pair_relative = 0.004401683112668424
+
+    [reports.5.comparisons.S32_N512]
+    component_decisions = ["pass", "pass", "pass"]
+    decision = "pass"
+    near_zero_max_absolute_Frobenius = 1.7154266708625799e-28
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.00030550058444189375
+    weighted_sum_relative = 0.0008472683521554881
+    worst_pair_energy_kout_kin_LG = [3, 3, 3, 2]
+    worst_pair_relative = 0.0011988352878307944
+
+    [reports.5.comparisons.U1024]
+    component_decisions = ["pass", "pass", "unresolved"]
+    decision = "unresolved"
+    near_zero_max_absolute_Frobenius = 4.6441348781938e-28
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.0008388715121075999
+    weighted_sum_relative = 0.0021819496473742253
+    worst_pair_energy_kout_kin_LG = [3, 5, 5, 2]
+    worst_pair_relative = 0.009162867468793086
+
+    [reports.5.comparisons.U128]
+    component_decisions = ["reject", "reject", "reject"]
+    decision = "reject"
+    near_zero_max_absolute_Frobenius = 2.7412858031023846e-26
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.05082130806568321
+    weighted_sum_relative = 0.1332832799240861
+    worst_pair_energy_kout_kin_LG = [3, 5, 5, 2]
+    worst_pair_relative = 0.5408550605593134
+
+    [reports.5.comparisons.U2048]
+    component_decisions = ["pass", "pass", "pass"]
+    decision = "pass"
+    near_zero_max_absolute_Frobenius = 9.308376353077445e-29
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.00016807183817050842
+    weighted_sum_relative = 0.0004371075142707268
+    worst_pair_energy_kout_kin_LG = [3, 5, 5, 2]
+    worst_pair_relative = 0.0018365405206763434
+
+    [reports.5.comparisons.U32]
+    component_decisions = ["reject", "reject", "reject"]
+    decision = "reject"
+    near_zero_max_absolute_Frobenius = 2.1525587359131064e-25
+    near_zero_pairs = 125
+    weighted_pair_relative = 0.4502265753961853
+    weighted_sum_relative = 1.2167239288738372
+    worst_pair_energy_kout_kin_LG = [3, 5, 5, 2]
+    worst_pair_relative = 4.246993451584587

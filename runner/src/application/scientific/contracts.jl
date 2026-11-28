@@ -29,7 +29,7 @@ struct ScientificPolicies
         voltage::VoltageContinuation = VoltageContinuation(),
         failure::Symbol = :continue,
     )
-        scba in (:research_continue, :strict_fail_fast, :adaptive_working) ||
+        scba in (:inherit, :research_continue, :strict_fail_fast, :adaptive_working) ||
             throw(ArgumentError("unknown SCBA continuation policy"))
         failure in (:continue, :stop) ||
             throw(ArgumentError("on_child_failure must be continue or stop"))
@@ -153,6 +153,7 @@ struct ScientificPlan{C}
     root_kind::Symbol
     name::String
     fingerprint::String
+    implementation::Dict{String,Any}
     maximum_solver_runs::Int
     inclusions::Vector{ScientificInclusion}
     executions::Vector{ScientificExecution{C}}

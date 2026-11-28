@@ -8,6 +8,8 @@ import ..QCLNEGFRunner:
     QCLNEGF,
     ResolvedRunConfiguration,
     _package_source_identity,
+    _package_revision,
+    _runtime_toolchain_provenance,
     _untyped_quantity,
     _string_keyed_yaml,
     _load_yaml_mapping,

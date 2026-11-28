@@ -1,0 +1,76 @@
+"""Linked Core continuation, Runner restart and independent current readback."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+import h5py
+import numpy as np
+import pytest
+
+from qcl_negf_results.current import linked_current_profile
+from qcl_negf_results.linked_restart import read_linked_restart
+
+RUNNER = Path(__file__).resolve().parents[2] / "runner"
+
+
+def test_linked_refined_energy_restart(tmp_path):
+    julia = os.environ.get("JULIA") or shutil.which("julia")
+    assert julia, "Julia is required for the linked restart integration"
+    project = os.environ.get("QCL_NEGF_SOLVER_PROJECT", str(RUNNER))
+    base = [julia, "--startup-file=no", "--threads=2", "--check-bounds=yes", f"--project={project}"]
+    env = {**os.environ, "QCL_NEGF_PROJECT": project, "OPENBLAS_NUM_THREADS": "1"}
+    archive, expected = tmp_path / "input", tmp_path / "continuous.json"
+
+    def invoke(*args, ok=True):
+        process = subprocess.run([*base, *map(str, args)], env=env, capture_output=True, text=True, timeout=240)
+        assert (process.returncode == 0) == ok, process.stdout + process.stderr
+        return process
+
+    invoke(Path(__file__).with_name("linked_energy_continuation.jl"), archive, expected)
+    first, second = (tmp_path / f"step{i}.json" for i in (1, 2))
+    first_checkpoint, second_checkpoint = (tmp_path / f"step{i}.h5" for i in (1, 2))
+    cli = RUNNER / "bin/qcl-negf"
+    invoke(cli, "run-linked", archive, first, "--checkpoint", first_checkpoint, "--mixing", "0.4",
+           "--lo-displacement", "0.35", "--shape-rtol", "0.3", "--shape-atol", "1e-5",
+           "--max-energy-nodes", "36", "--subdivisions", "3", "--workers", "1")
+    first_result = json.loads(first.read_bytes())
+    first_read = read_linked_restart(first_checkpoint, block_bytes=128)
+    assert first_read["binding"]["step"] == 1
+    assert first_read["producer_core"] == first_result["core"]
+    assert "source_tree_sha256" not in first_read["producer_core"]
+    assert first_read["state_sha256"] == first_result["linked_step"]["receipt"]["state_sha256"]
+    assert first_read["disk_shape"][2] > 5
+    np.testing.assert_array_equal(first_read["radial_nodes_per_nm"], [0.0])
+    np.testing.assert_array_equal(first_read["current_cuts_nm"], [0, 1, 2, 3])
+    assert first_result["linked_step"]["energy_adaptation"]["inserted_nodes"] > 0
+
+    invoke(cli, "run-linked", archive, second, "--checkpoint", second_checkpoint, "--resume", first_checkpoint,
+           "--chunk-workers", "2")
+    continuous = json.loads(expected.read_bytes())
+    second_read = read_linked_restart(second_checkpoint)
+    result = json.loads(second.read_bytes())
+    assert second_read["binding"]["step"] == 2
+    expected_checkpoint = expected.with_suffix(".json.step2.h5")
+    expected_check = read_linked_restart(expected_checkpoint)
+    assert second_read["binding"] == expected_check["binding"]
+    with h5py.File(expected_checkpoint) as direct, h5py.File(second_checkpoint) as restarted:
+        for dataset in ("energy","energy_weights","radial_weights","next"):
+            np.testing.assert_array_equal(direct[dataset][:],restarted[dataset][:])
+    assert result["state"] == continuous["current"]
+    profile = linked_current_profile(second)["current_density"]
+    np.testing.assert_allclose(profile, continuous["profile"], atol=1e-13, rtol=1e-11)
+    assert np.linalg.norm(profile) > 0
+
+    damaged = tmp_path / "damaged.h5"
+    shutil.copyfile(first_checkpoint, damaged)
+    with h5py.File(damaged, "r+") as file:
+        file["next"][0, 0, 0, 0, 0] += 0.5
+    with pytest.raises(ValueError, match="state failed SHA-256"):
+        read_linked_restart(damaged)
+    new_checkpoint = tmp_path / "rejected.h5"
+    failure = invoke(cli, "run-linked", archive, tmp_path / "rejected.json",
+                     "--checkpoint", new_checkpoint, "--resume", damaged, ok=False)
+    assert "state failed SHA-256" in failure.stderr
+    assert not new_checkpoint.exists()

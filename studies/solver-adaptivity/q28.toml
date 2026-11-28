@@ -1,0 +1,120 @@
+schema = "qcl-negf-linked-study/v1"
+input = "checkpoint.h5"
+historical_recipe = "q28-geometry.toml"
+
+[common]
+workers = 1
+solve = "selected"
+
+[[cases]]
+id = "fixed"
+[cases.options]
+projector = "fixed"
+order = 12
+
+[[cases]]
+id = "uniform"
+[cases.options]
+projector = "uniform"
+order = 20
+subdivisions = 3
+
+[[cases]]
+id = "uniform_check"
+[cases.options]
+projector = "uniform"
+order = 20
+subdivisions = 6
+
+[[cases]]
+id = "direct_lo"
+[cases.options]
+projector = "uniform"
+order = 20
+subdivisions = 3
+direct-lo-displacement = 0.367
+
+[[cases]]
+id = "direct_lo_check"
+[cases.options]
+projector = "uniform"
+order = 20
+subdivisions = 6
+direct-lo-displacement = 0.367
+
+[[cases]]
+id = "local"
+checkpoint = true
+[cases.options]
+projector = "resonance"
+order = 20
+subdivisions = 3
+mixing = 0.35
+quadrature-rtol = 0.001
+quadrature-kinetic-atol = 1e-12
+quadrature-seam-atol = 1e-12
+quadrature-depth = 5
+[cases.current_gate]
+reference = "direct_lo_check"
+reference_check = "direct_lo"
+tolerance_A_cm2 = 1.0
+
+[[cases]]
+id = "uniform_storage"
+checkpoint = true
+[cases.options]
+projector = "resonance"
+order = 20
+subdivisions = 3
+mixing = 0.35
+quadrature-rtol = 0.001
+quadrature-kinetic-atol = 1e-12
+quadrature-seam-atol = 1e-12
+quadrature-depth = 5
+lo-displacement = 0.367
+uniform-storage-subdivisions = 2
+
+[[cases]]
+id = "direct_lo_storage"
+checkpoint = true
+[cases.options]
+projector = "uniform"
+order = 20
+subdivisions = 3
+mixing = 0.35
+lo-displacement = 0.367
+uniform-storage-subdivisions = 2
+direct-lo-displacement = 0.367
+
+[[cases]]
+id = "direct_lo_storage_check"
+checkpoint = true
+[cases.options]
+projector = "uniform"
+order = 20
+subdivisions = 6
+mixing = 0.35
+lo-displacement = 0.367
+uniform-storage-subdivisions = 2
+direct-lo-displacement = 0.367
+
+[[cases]]
+id = "local_storage"
+checkpoint = true
+[cases.options]
+projector = "resonance"
+order = 20
+subdivisions = 3
+mixing = 0.35
+quadrature-rtol = 0.001
+quadrature-kinetic-atol = 1e-12
+quadrature-seam-atol = 1e-12
+quadrature-depth = 5
+lo-displacement = 0.367
+shape-rtol = 0.01
+shape-atol = 1e-12
+max-energy-nodes = 477
+
+[[cases]]
+id = "local_storage_restart"
+resume = "local_storage"

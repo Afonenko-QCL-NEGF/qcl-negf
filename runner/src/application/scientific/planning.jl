@@ -1,16 +1,15 @@
 const SCIENTIFIC_PLAN_SCHEMA = "qcl-negf-scientific-plan-v3"
 const SCIENTIFIC_MODEL_REVISION = "transport-contract-v3"
 
-const _LOADED_SCIENTIFIC_IMPLEMENTATION = Ref{Dict{String,Any}}()
-
-function __init__()
-    _LOADED_SCIENTIFIC_IMPLEMENTATION[] = Dict(
-        "core" => _package_source_identity(QCLNEGF),
-        "runner" => _package_source_identity(parentmodule(@__MODULE__)),
+function _scientific_implementation(;strict_build=false)
+    identity = strict_build ? _package_source_identity : _package_revision
+    implementation = Dict{String,Any}(
+        "core" => identity(QCLNEGF),
+        "runner" => identity(parentmodule(@__MODULE__)),
     )
+    strict_build && (implementation["toolchain"] = _runtime_toolchain_provenance())
+    return implementation
 end
-
-_scientific_implementation() = deepcopy(_LOADED_SCIENTIFIC_IMPLEMENTATION[])
 
 _policies_dict(p::ScientificPolicies) = Dict(
     "scba_to_poisson"=>String(p.scba_to_poisson),
@@ -135,7 +134,7 @@ function scientific_plan_dict(plan::ScientificPlan)
     data=Dict{String,Any}(
         "schema"=>SCIENTIFIC_PLAN_SCHEMA,
         "model_revision"=>SCIENTIFIC_MODEL_REVISION,
-        "implementation"=>_scientific_implementation(),
+        "implementation"=>deepcopy(plan.implementation),
         "root_definition_id"=>plan.root_definition_id,
         "root_kind"=>String(plan.root_kind),
         "name"=>plan.name,
@@ -247,15 +246,17 @@ function resolve_scientific_plan(
     repository::AbstractScientificDefinitionRepository,
     source::AbstractString;
     maximum_solver_runs::Int = 10000,
+    strict_build::Bool = false,
 )
     root=read_scientific_definition(repository, String(source))
-    return _resolve_scientific_plan(repository, root; maximum_solver_runs)
+    return _resolve_scientific_plan(repository, root; maximum_solver_runs, strict_build)
 end
 
 function _resolve_scientific_plan(
     repository::AbstractScientificDefinitionRepository,
     root::ScientificDefinition;
     maximum_solver_runs::Int = 10000,
+    strict_build::Bool = false,
 )
     maximum_solver_runs>0 || throw(ArgumentError("maximum_solver_runs must be positive"))
     inclusions=ScientificInclusion[]
@@ -336,9 +337,11 @@ function _resolve_scientific_plan(
             )
             _validate_controlled_variant(base, config, variant)
             T_LO = _resolved_lo_temperature(definition, config, T, temperature_index)
+            policies = ScientificPolicies(config.solver.convergence.mode,
+                definition.policies.voltage, definition.policies.on_child_failure)
             identity=Dict(
                 "configuration"=>_freeze_configuration(config),
-                "policies"=>_policies_dict(definition.policies),
+                "policies"=>_policies_dict(policies),
                 "outputs"=>_outputs_dict(definition.outputs),
                 "branch"=>Dict("id"=>branch.id, "voltages"=>branch.voltages),
                 "temperature"=>T,
@@ -400,7 +403,7 @@ function _resolve_scientific_plan(
                     config,
                     author_inputs,
                     definition.device,
-                    definition.policies,
+                    policies,
                     definition.outputs,
                     definition.operation===:stationary ?
                     scientific_memory_estimate(repository, config) : 0,
@@ -443,6 +446,7 @@ function _resolve_scientific_plan(
         root.kind,
         root.name,
         "",
+        _scientific_implementation(;strict_build),
         maximum_solver_runs,
         inclusions,
         executions,
@@ -454,6 +458,7 @@ function _resolve_scientific_plan(
         root.kind,
         root.name,
         _plan_fingerprint(scientific_plan_dict(provisional)),
+        provisional.implementation,
         maximum_solver_runs,
         inclusions,
         executions,

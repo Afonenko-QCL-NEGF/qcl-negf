@@ -80,6 +80,15 @@ end
         @test all(p->p.temperature_K==70 && p.predecessor_id===nothing, plan.points)
         @test plan.executions[1].configuration.solver.max_scba==2000
         @test plan.executions[1].configuration.solver.convergence.mode===:research_continue
+        strict_configuration = deepcopy(study)
+        strict_configuration["configuration"] = Dict{String,Any}(strict_configuration["configuration"])
+        strict_configuration["configuration"]["overrides"] =
+            Dict("solver"=>Dict("convergence"=>Dict("mode"=>"strict_fail_fast")))
+        strict_plan = resolve_scientific_plan(strict_configuration;base_directory=directory)
+        @test all(==(:strict_fail_fast),(e.policies.scba_to_poisson for e in strict_plan.executions))
+        strict_configuration["policies"] = Dict("scba_to_poisson"=>"research_continue")
+        overridden = resolve_scientific_plan(strict_configuration;base_directory=directory)
+        @test all(==(:research_continue),(e.configuration.solver.convergence.mode for e in overridden.executions))
         frozen=scientific_plan_dict(plan)
         renamed=deepcopy(frozen)
         renamed["name"]="Different display title"
@@ -178,7 +187,13 @@ end
         @test only(first["points"])["effective_inputs"]["lo_temperature_K"] == 200
         @test only(first["points"])["effective_inputs"]["axes_applied"] === false
         @test only(first["points"])["effective_inputs"]["axis_source"] == "fixed_operator_fixture"
-        @test length(first["implementation"]["core"]["source_tree_sha256"]) == 64
+        @test !haskey(first["implementation"]["core"], "source_tree_sha256")
+        @test haskey(first["implementation"]["core"], "source_status")
+        strict = scientific_plan_dict(resolve_scientific_plan(definition;
+            base_directory=directory,strict_build=true))
+        @test length(strict["implementation"]["core"]["source_tree_sha256"]) == 64
+        @test scientific_plan_dict(load_scientific_plan(strict;strict_build=true)) == strict
+        @test_throws ArgumentError load_scientific_plan(first;strict_build=true)
 
         relocated = mkpath(joinpath(directory, "relocated"))
         source_changed = joinpath(relocated, "initial.yaml")
@@ -234,7 +249,8 @@ end
         rehash!(foreign)
         @test isempty(compare_scientific_plans(first, foreign)["science"])
         @test length(compare_scientific_plans(first, foreign)["implementation"]) == 1
-        @test_throws ArgumentError load_scientific_plan(foreign)
+        @test scientific_plan_dict(load_scientific_plan(foreign)) == foreign
+        @test_throws ArgumentError load_scientific_plan(foreign;strict_build=true)
 
         v2 = deepcopy(first)
         v2["schema"] = "qcl-negf-scientific-plan-v2"

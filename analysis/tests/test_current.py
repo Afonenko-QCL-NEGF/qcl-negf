@@ -39,6 +39,55 @@ def test_current_uses_saved_measure_and_orients_both_seams():
     assert streamed["z_nm"] == pytest.approx([0.0, 5.0, 10.0])
 
 
+def test_native_current_on_unequal_cells_uses_resistance_and_physical_faces():
+    widths = np.array([0.2, 0.7, 0.4])
+    masses = np.array([1.0, 3.0, 2.0])
+    lesser = 1j * np.array([[2.0, 0.5j, 0.0], [-0.5j, 1.0, 0.25j], [0.0, -0.25j, 1.5]])
+
+    with h5py.File("nonuniform-current-test.h5", "w", driver="core", backing_store=False) as state:
+        state["grids_dimensionless/x"] = [0.1, 0.55, 1.1]
+        state["grids_dimensionless/wx"] = widths
+        state["grids_dimensionless/wE"] = [0.4, 0.6]
+        state["grids_dimensionless/wk"] = [0.75, 1.25]
+        state["profiles_dimensionless/mz_relative"] = masses
+        state["scales/L0_m"] = 1e-8
+        state["scales/E0_eV"] = 0.1
+        state["scales/J0_A_per_m2"] = np.pi
+        state["inputs/spin_degeneracy"] = 2
+
+        def put(path, field):
+            state[f"{path}/real"] = np.real(field)
+            state[f"{path}/imag"] = np.imag(field)
+
+        put("basis_dimensionless/Phi", np.eye(3))
+        put("state_dimensionless/GL", np.broadcast_to(lesser, (2, 2, 3, 3)))
+        zeros = np.zeros((2, 2, 3, 3))
+        put("state_dimensionless/GG", zeros)
+        for side in ("minus", "plus"):
+            for component in ("SL", "SG"):
+                put(f"selfenergy_dimensionless/embedding_{side}/{component}", zeros)
+
+        profile = _read_current_profile(state, block_bytes=1)
+        state["grids_dimensionless/x"][1] = 0.60
+        with pytest.raises(ValueError, match="consecutive faces"):
+            _read_current_profile(state, block_bytes=1)
+        state["grids_dimensionless/x"][1] = 0.55
+        state["grids_dimensionless/wx"][1] = np.nan
+        with pytest.raises(ValueError, match="BDD geometry"):
+            _read_current_profile(state, block_bytes=1)
+
+    kinetic_scale = 1.054571817e-34**2 / (2 * 9.1093837139e-31 * 0.1 * 1.602176634e-19 * 1e-16)
+    # Work in physical-envelope amplitudes and whole-face conductance.
+    # The E/k measure multiplies each bond coherence by two.
+    expected = []
+    for i in range(2):
+        resistance = masses[i] * (widths[i] / 2) + masses[i + 1] * (widths[i + 1] / 2)
+        coherence = (lesser[i + 1, i].real / np.sqrt(widths[i])) / np.sqrt(widths[i + 1])
+        expected.append(-4 * kinetic_scale * coherence / resistance)
+    assert profile["z_nm"] == pytest.approx([0.0, 2.0, 9.0, 13.0])
+    assert profile["current_density"] == pytest.approx([0.0, *expected, 0.0])
+
+
 def test_linked_reader_uses_the_two_oriented_seam_moments(tmp_path):
     import json
     from qcl_negf_results.current import linked_current_profile

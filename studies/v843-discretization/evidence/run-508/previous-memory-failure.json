@@ -1,0 +1,35 @@
+[
+{
+  "ClusterId": 506,
+  "DAGManJobId": 505,
+  "HoldReason": "Error from slot1_1@qcl-condor: Job has gone over cgroup memory limit of 11264 megabytes. Last measured usage: 11264 megabytes.  Consider resubmitting with a higher request_memory.",
+  "HoldReasonCode": 34,
+  "HoldReasonSubCode": 102,
+  "JobStatus": 5,
+  "LastRemoteHost": "slot1_1@qcl-condor",
+  "MemoryUsage": "\/Expr(((ResidentSetSize + 1023) / 1024))\/",
+  "Owner": "qcl",
+  "ProcId": 0,
+  "RemoteSysCpu": 18.0,
+  "RemoteUserCpu": 1881.0,
+  "RequestMemory": 11264,
+  "ResidentSetSize": 7500000
+}
+,
+{
+  "ClusterId": 507,
+  "DAGManJobId": 505,
+  "HoldReason": "Error from slot1_2@qcl-condor: Job has gone over cgroup memory limit of 11264 megabytes. Last measured usage: 11264 megabytes.  Consider resubmitting with a higher request_memory.",
+  "HoldReasonCode": 34,
+  "HoldReasonSubCode": 102,
+  "JobStatus": 5,
+  "LastRemoteHost": "slot1_2@qcl-condor",
+  "MemoryUsage": "\/Expr(((ResidentSetSize + 1023) / 1024))\/",
+  "Owner": "qcl",
+  "ProcId": 0,
+  "RemoteSysCpu": 16.0,
+  "RemoteUserCpu": 1880.0,
+  "RequestMemory": 11264,
+  "ResidentSetSize": 12500000
+}
+]

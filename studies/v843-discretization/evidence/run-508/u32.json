@@ -1,0 +1,29 @@
+{
+  "checkpoint_sha256": "6d1cbd8aaa6ee379cddbab90165e8383f15405a9f2b9beb1a5d1924fde0f0bea",
+  "trajectory_sha256": "09fb9152f1543a008c9e98ea2f38e09a5dc2ba8e4dee595c170ad88d08543391",
+  "parent_checkpoint_sha256": "271bfa35c69948340bf9778fb3dff78b3fb734f17bd0052dd430f2ba39219690",
+  "input_sha256": "2dfa013e3c0cc63941ffbed142b5ce42f1187c5ef618a38f5122aff6838e2c18",
+  "rule": "U32",
+  "alpha": 0.35,
+  "metrics": [
+    {
+      "map": 1,
+      "rK": 5.603582273309351,
+      "rSigma": 4.629815727968268,
+      "raw_lambda": 1.0197738388659932,
+      "model_J": {
+        "mean_internal_A_cm2": -55.500782765287155,
+        "max_deviation_from_mean_A_cm2": 203.1778701060935,
+        "target_tolerance_A_cm2": 1.0,
+        "outward_A_cm2": [
+          122.65098565420757,
+          -69.62765447852783
+        ]
+      },
+      "independent_J": {},
+      "stationary_fixed_grid": false,
+      "map_seconds": 432.172315076,
+      "cpu_seconds": 1754.172401
+    }
+  ]
+}
