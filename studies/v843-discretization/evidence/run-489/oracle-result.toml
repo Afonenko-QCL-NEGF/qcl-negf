@@ -1,0 +1,13 @@
+schema = "v843-variable-cell-native-oracle-receipt/1"
+julia = "1.13.4"
+core_commit = "0eba158d21148e0cb3f8c4dae31195aad1f2a43d"
+collision_source_git_blob_sha1 = "106ee645b2b43cc59ed72a226aec51f461a1acba"
+scope = "finite synthetic positive fields; native collision action and prescribed bond current"
+algebra_relative_tolerance = 1e-10
+channels = ["LO", "acoustic", "impurity", "IFR", "alloy"]
+max_relative_error = [7.668462024221749e-16, 5.592392125248089e-16, 4.565177462729407e-16, 5.419066892082849e-16, 9.568035297517122e-16]
+uniform_width_mutant_error = [7.668462024221749e-16, 0.38396480593906734, 4.565177462729407e-16, 0.2555262237336571, 0.254680569273953]
+bond_current_relative_error = 4.88926290267647e-16
+bond_current_uniform_width_mutant_error = 0.7365941434393197
+signed_seams_abstract_units = [9.833951831724125, -1.494196586881305]
+status = "pass"

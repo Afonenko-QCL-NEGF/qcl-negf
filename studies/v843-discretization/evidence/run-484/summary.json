@@ -1,0 +1,1852 @@
+{
+  "schema": "v843-interface-window-extension-readback-v1",
+  "plan_sha256": "37135752b341b0b6bdf9a7599ee47b1f10c0d25418bb9b01d915e88898266774",
+  "base_plan_sha256": "f7021ad9ca35c930c41c3ccbd90ba3ac296db04ffd3eb64e96a63866bbc1c5d6",
+  "source_sha256": "ab45fd527d994879ef5bcd0ec3d7e74b748d51e42ea889fdd70575914cbf5d39",
+  "limits": {
+    "anchor": 0.9,
+    "hop": 1e-10,
+    "projection": 0.01
+  },
+  "planning_limitations": [
+    "Two finite-window intervals identify trends only. A geometric continuation does not measure an untested window.",
+    "An HOP estimate does not determine anchor, projected probe, scattering, or transport acceptance.",
+    "Matrix norms are calculated in polar-aligned local gauges. Signed residual matrices are archived per case and no elements are subtracted across separately localized gauges."
+  ],
+  "primary_readbacks": {
+    "B19_Z768": {
+      "sha256": "8604852f720b2355282533ee7061fa3e830f034ee50e721078b3dc178d6531d9",
+      "path": "../waves/C-interface-a01/cases/C_B19_Z768/operator.toml",
+      "construction": "pass",
+      "construction_errors": {
+        "common_added_overlap_relative": 4.232639518001295e-15,
+        "eigenpair_relative": 9.125261796408744e-13,
+        "native_outside_nested_relative": 1.5862041754820828e-13,
+        "nested_outside_native_relative": 1.5913109833341752e-13
+      },
+      "frames": {
+        "native_r14": {
+          "anchor_status": "reject",
+          "minimum_anchor_retained": 0.7528293638177699,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 5.844888953634832e-06,
+              "boundary_translation_frobenius_eV": 3.4729417039238887e-09,
+              "central_frobenius_eV": 1.3611243918796425,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 3.5902981215489705e-06,
+              "relative_frobenius": 4.294162229774858e-06,
+              "representational_frobenius_eV": 5.8444160912513176e-06,
+              "rms_meV": 0.0015621122805886559,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.7451950757327664e-05,
+              "boundary_translation_frobenius_eV": 8.97096801519314e-08,
+              "central_frobenius_eV": 1.3611243918796425,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.0718722976820927e-05,
+              "relative_frobenius": 1.2821716267406994e-05,
+              "representational_frobenius_eV": 1.7492486427362285e-05,
+              "rms_meV": 0.0046642300331978664,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.8906117468668764e-14,
+          "metric_relative": 1.5913450773813066e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.01851112781556699,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "preserved_r14": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995260605790811,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 3.800351152653864e-06,
+              "boundary_translation_frobenius_eV": 1.0530439064877136e-07,
+              "central_frobenius_eV": 1.3617861634166617,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.093619848053258e-06,
+              "relative_frobenius": 2.7907106524852257e-06,
+              "representational_frobenius_eV": 3.826420399928993e-06,
+              "rms_meV": 0.0010156865687615852,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 9.505776332541084e-06,
+              "boundary_translation_frobenius_eV": 1.1384610353867344e-07,
+              "central_frobenius_eV": 1.3617861634166617,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 5.198844109714129e-06,
+              "relative_frobenius": 6.98037370910827e-06,
+              "representational_frobenius_eV": 9.524858720730283e-06,
+              "rms_meV": 0.002540525587976661,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.852265654317491e-14,
+          "metric_relative": 1.5861469754302234e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.018511127818377097,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r11": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995260605790811,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 1.4519408040360544e-06,
+              "boundary_translation_frobenius_eV": 3.839845404756171e-08,
+              "central_frobenius_eV": 0.7756430426847087,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.7051218596943351e-06,
+              "relative_frobenius": 1.8719188133377662e-06,
+              "representational_frobenius_eV": 1.4566142284920765e-06,
+              "rms_meV": 0.00043777662407222995,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.9508023518131023e-06,
+              "boundary_translation_frobenius_eV": 3.6086478148738936e-08,
+              "central_frobenius_eV": 0.7756430426847087,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.2575138199023203e-06,
+              "relative_frobenius": 2.5150774834011942e-06,
+              "representational_frobenius_eV": 1.9349267375448474e-06,
+              "rms_meV": 0.0005881890401006319,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.94327515567796e-14,
+          "metric_relative": 1.7620149544832165e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.038615264081172516,
+            "relative_l1_k_failures": [
+              11,
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r14_same_space": {
+          "worst_l1_k": 14,
+          "worst_l1_relative": 3.0979788032070336e-12,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      },
+      "coordinate_max_linear_residual": 6.675802881079425e-11,
+      "coordinate_max_causality_defect": 1.201216984476765e-12
+    },
+    "B19_Z1536": {
+      "sha256": "36b769ab7c4e3381c821a1932e0f9382c86c5baf8cca9a7f9b84513dde4e8817",
+      "path": "../waves/C-interface-a01/cases/C_B19_Z1536/operator.toml",
+      "construction": "pass",
+      "construction_errors": {
+        "common_added_overlap_relative": 4.414076573680359e-15,
+        "eigenpair_relative": 3.69793099395494e-12,
+        "native_outside_nested_relative": 2.838034308842511e-13,
+        "nested_outside_native_relative": 2.84532717202515e-13
+      },
+      "frames": {
+        "native_r14": {
+          "anchor_status": "reject",
+          "minimum_anchor_retained": 0.7528225038040119,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 6.94888892257881e-06,
+              "boundary_translation_frobenius_eV": 3.2848884724072575e-09,
+              "central_frobenius_eV": 1.3613110459165785,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 4.258387437416578e-06,
+              "relative_frobenius": 5.104556334441614e-06,
+              "representational_frobenius_eV": 6.9484818267807945e-06,
+              "rms_meV": 0.0018571686833599014,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 2.023263249275361e-05,
+              "boundary_translation_frobenius_eV": 1.0461674679384645e-07,
+              "central_frobenius_eV": 1.3613110459165785,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.23977752063116e-05,
+              "relative_frobenius": 1.4862608037629534e-05,
+              "representational_frobenius_eV": 2.027923908608036e-05,
+              "rms_meV": 0.0054073984871710005,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 2.105227910853695e-14,
+          "metric_relative": 2.8452310502082214e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.018486993576242446,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "preserved_r14": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995271068821098,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 4.277666152044822e-06,
+              "boundary_translation_frobenius_eV": 8.84538042393997e-08,
+              "central_frobenius_eV": 1.3619750311340784,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.351219672641179e-06,
+              "relative_frobenius": 3.1407816254039032e-06,
+              "representational_frobenius_eV": 4.296883888850126e-06,
+              "rms_meV": 0.0011432543682822409,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.0779093331088305e-05,
+              "boundary_translation_frobenius_eV": 1.5786553460190357e-07,
+              "central_frobenius_eV": 1.3619750311340784,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 5.891196027553907e-06,
+              "relative_frobenius": 7.914310530430838e-06,
+              "representational_frobenius_eV": 1.07837459327157e-05,
+              "rms_meV": 0.0028808338703565917,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 2.1075328930466413e-14,
+          "metric_relative": 2.837954514798289e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.018486993577439784,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r11": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995271068821098,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 1.476257441659666e-06,
+              "boundary_translation_frobenius_eV": 1.8647930760962945e-08,
+              "central_frobenius_eV": 0.7757080920138308,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.7334692930346853e-06,
+              "relative_frobenius": 1.9031095032502822e-06,
+              "representational_frobenius_eV": 1.4782188155815119e-06,
+              "rms_meV": 0.0004451083661777353,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.978561585106899e-06,
+              "boundary_translation_frobenius_eV": 6.462416487670239e-08,
+              "central_frobenius_eV": 0.7757080920138308,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.289292817847264e-06,
+              "relative_frobenius": 2.550652243384901e-06,
+              "representational_frobenius_eV": 1.950487083198006e-06,
+              "rms_meV": 0.0005965587638554924,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 2.2410466797401013e-14,
+          "metric_relative": 3.1801180942230864e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.038580614004626396,
+            "relative_l1_k_failures": [
+              11,
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r14_same_space": {
+          "worst_l1_k": 13,
+          "worst_l1_relative": 8.2938382157611e-12,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      },
+      "coordinate_max_linear_residual": 2.3768354183232004e-10,
+      "coordinate_max_causality_defect": 1.202500933530182e-12
+    },
+    "B23_Z768": {
+      "sha256": "5720247b625140cb8bebc9e443613e0190fb2e4112662a1c19048fe9c6b2f10e",
+      "path": "../waves/C-window-a01/cases/C_B23_Z768/operator.toml",
+      "construction": "pass",
+      "construction_errors": {
+        "common_added_overlap_relative": 5.640567167299692e-15,
+        "eigenpair_relative": 9.082478337417256e-13,
+        "native_outside_nested_relative": 2.274310017205238e-13,
+        "nested_outside_native_relative": 2.271147274381818e-13
+      },
+      "frames": {
+        "native_r14": {
+          "anchor_status": "reject",
+          "minimum_anchor_retained": 0.7528280137206625,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 6.800469238365566e-07,
+              "boundary_translation_frobenius_eV": 1.3898839885421564e-10,
+              "central_frobenius_eV": 1.3611227001409765,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 4.1800720110547326e-07,
+              "relative_frobenius": 4.996220574134292e-07,
+              "representational_frobenius_eV": 6.800232361339703e-07,
+              "rms_meV": 0.000181750185423282,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.9921276590886806e-06,
+              "boundary_translation_frobenius_eV": 9.184534561222843e-10,
+              "central_frobenius_eV": 1.3611227001409765,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.2245398537387278e-06,
+              "relative_frobenius": 1.4635915328444294e-06,
+              "representational_frobenius_eV": 1.9917063466722624e-06,
+              "rms_meV": 0.0005324185122161316,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.662697035827711e-14,
+          "metric_relative": 2.271253581071344e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.018513509770257255,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "preserved_r14": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995258831067636,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 4.0975449272556426e-07,
+              "boundary_translation_frobenius_eV": 8.58543633915047e-09,
+              "central_frobenius_eV": 1.3617847479550391,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.263702212765193e-07,
+              "relative_frobenius": 3.0089519899593763e-07,
+              "representational_frobenius_eV": 4.1163213537268783e-07,
+              "rms_meV": 0.00010951149460502977,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.0473541826116513e-06,
+              "boundary_translation_frobenius_eV": 6.586205036265641e-09,
+              "central_frobenius_eV": 1.3617847479550391,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 5.76158721542785e-07,
+              "relative_frobenius": 7.691040630205611e-07,
+              "representational_frobenius_eV": 1.0443547964486814e-06,
+              "rms_meV": 0.00027991717956696207,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.6571722154397224e-14,
+          "metric_relative": 2.2742507321672735e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.01851350976925748,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r11": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995258831067636,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 1.363058234802513e-07,
+              "boundary_translation_frobenius_eV": 3.340334044011508e-09,
+              "central_frobenius_eV": 0.775642779903525,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.6029290552785888e-07,
+              "relative_frobenius": 1.7573273033909387e-07,
+              "representational_frobenius_eV": 1.3669460193219033e-07,
+              "rms_meV": 4.1097752111309874e-05,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.8328262559120896e-07,
+              "boundary_translation_frobenius_eV": 2.9137701268065926e-09,
+              "central_frobenius_eV": 0.775642779903525,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.124715287825403e-07,
+              "relative_frobenius": 2.3629772665969478e-07,
+              "representational_frobenius_eV": 1.8201736114456898e-07,
+              "rms_meV": 5.5261790879748246e-05,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.6919688540746308e-14,
+          "metric_relative": 2.544931609780717e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.03861888583164279,
+            "relative_l1_k_failures": [
+              11,
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r14_same_space": {
+          "worst_l1_k": 13,
+          "worst_l1_relative": 2.2268511289133226e-12,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      },
+      "coordinate_max_linear_residual": 6.478423815838248e-11,
+      "coordinate_max_causality_defect": 1.32598100182337e-12
+    },
+    "B23_Z1536": {
+      "sha256": "dfb38eebf29a637a8b1a203185c8e0d9fb0923f867a81f9ab2bb82cccf90311e",
+      "path": "../waves/C-window-a01/cases/C_B23_Z1536/operator.toml",
+      "construction": "pass",
+      "construction_errors": {
+        "common_added_overlap_relative": 7.079677792953706e-15,
+        "eigenpair_relative": 3.688101325372795e-12,
+        "native_outside_nested_relative": 9.87826762462974e-13,
+        "nested_outside_native_relative": 9.876317149632533e-13
+      },
+      "frames": {
+        "native_r14": {
+          "anchor_status": "reject",
+          "minimum_anchor_retained": 0.752820847692679,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 8.50553529523307e-07,
+              "boundary_translation_frobenius_eV": 1.2706293372424205e-10,
+              "central_frobenius_eV": 1.3613090523684737,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 5.214970245345103e-07,
+              "relative_frobenius": 6.248056075462595e-07,
+              "representational_frobenius_eV": 8.505347007002312e-07,
+              "rms_meV": 0.00022731999261339493,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 2.426875305120686e-06,
+              "boundary_translation_frobenius_eV": 1.3118858658460695e-09,
+              "central_frobenius_eV": 1.3613090523684737,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.4880590454923807e-06,
+              "relative_frobenius": 1.7827511694705085e-06,
+              "representational_frobenius_eV": 2.426271339117277e-06,
+              "rms_meV": 0.0006486097080131485,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.9098381788452092e-14,
+          "metric_relative": 9.87626767065633e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.01848966515847113,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "preserved_r14": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.999526927185278,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 4.838662828539902e-07,
+              "boundary_translation_frobenius_eV": 7.359196567869116e-09,
+              "central_frobenius_eV": 1.3619734068517844,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.6671486295406053e-07,
+              "relative_frobenius": 3.552685246420869e-07,
+              "representational_frobenius_eV": 4.852420364071912e-07,
+              "rms_meV": 0.00012931870367510583,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.2452211369579155e-06,
+              "boundary_translation_frobenius_eV": 1.0091806698385749e-08,
+              "central_frobenius_eV": 1.3619734068517844,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 6.845604946964268e-07,
+              "relative_frobenius": 9.142771295632394e-07,
+              "representational_frobenius_eV": 1.2405772377821866e-06,
+              "rms_meV": 0.00033279934751897356,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.843401348213764e-14,
+          "metric_relative": 9.878163309666755e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.01848966516250035,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r11": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.999526927185278,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 1.3870096661419836e-07,
+              "boundary_translation_frobenius_eV": 2.054416302471543e-09,
+              "central_frobenius_eV": 0.7757078250777865,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.630921962741274e-07,
+              "relative_frobenius": 1.7880568189484192e-07,
+              "representational_frobenius_eV": 1.3892237298278004e-07,
+              "rms_meV": 4.181991493808245e-05,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.8603474251509874e-07,
+              "boundary_translation_frobenius_eV": 4.797826904400108e-09,
+              "central_frobenius_eV": 0.7757078250777865,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.15632063305165e-07,
+              "relative_frobenius": 2.3982579071758564e-07,
+              "representational_frobenius_eV": 1.8396936839798834e-07,
+              "rms_meV": 5.6091585353905465e-05,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.8715666569323448e-14,
+          "metric_relative": 1.1133212094131254e-12,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.03858505759991528,
+            "relative_l1_k_failures": [
+              11,
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r14_same_space": {
+          "worst_l1_k": 14,
+          "worst_l1_relative": 4.040208201031691e-12,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      },
+      "coordinate_max_linear_residual": 2.3869195454305034e-10,
+      "coordinate_max_causality_defect": 1.5020941455313699e-12
+    },
+    "B27_Z768": {
+      "sha256": "c0612668f45ccff95aa780918b690c322a304b4ba4ec372a20e2dfd6e29fe09d",
+      "path": "../waves/C-window-a01/cases/C_B27_Z768/operator.toml",
+      "construction": "pass",
+      "construction_errors": {
+        "common_added_overlap_relative": 3.508383697794324e-15,
+        "eigenpair_relative": 9.116397834430164e-13,
+        "native_outside_nested_relative": 2.970431774948951e-13,
+        "nested_outside_native_relative": 2.983634286476732e-13
+      },
+      "frames": {
+        "native_r14": {
+          "anchor_status": "reject",
+          "minimum_anchor_retained": 0.7528278605511949,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 8.124920383369988e-08,
+              "boundary_translation_frobenius_eV": 6.752556202727132e-12,
+              "central_frobenius_eV": 1.3611225045619986,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 4.9948694394394e-08,
+              "relative_frobenius": 5.969279294213522e-08,
+              "representational_frobenius_eV": 8.124760160657571e-08,
+              "rms_meV": 2.171476312099034e-05,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 2.3460650281103706e-07,
+              "boundary_translation_frobenius_eV": 1.1680291001143698e-09,
+              "central_frobenius_eV": 1.3611225045619986,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.4423796536179017e-07,
+              "relative_frobenius": 1.7236251845423134e-07,
+              "representational_frobenius_eV": 2.3408870817394226e-07,
+              "rms_meV": 6.270122530200845e-05,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.446994383060503e-14,
+          "metric_relative": 2.9836729854818733e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.018514360491216887,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "preserved_r14": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995258656300032,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 4.581174381295923e-08,
+              "boundary_translation_frobenius_eV": 7.249231546530035e-10,
+              "central_frobenius_eV": 1.3617845908039143,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.5363778516641023e-08,
+              "relative_frobenius": 3.364096210393655e-08,
+              "representational_frobenius_eV": 4.594772787959832e-08,
+              "rms_meV": 1.2243703545625308e-05,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.1954117275472347e-07,
+              "boundary_translation_frobenius_eV": 1.421450281858481e-09,
+              "central_frobenius_eV": 1.3617845908039143,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 6.606069936006279e-08,
+              "relative_frobenius": 8.778273271850849e-08,
+              "representational_frobenius_eV": 1.1865263882839932e-07,
+              "rms_meV": 3.1948722290095064e-05,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.488972494045474e-14,
+          "metric_relative": 2.9704051719924306e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.01851436048956903,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r11": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995258656300032,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.476593023850067e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 1.2897439119025543e-08,
+              "boundary_translation_frobenius_eV": 2.940851030285605e-10,
+              "central_frobenius_eV": 0.775642755142751,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.518277602366038e-08,
+              "relative_frobenius": 1.6628066250231227e-08,
+              "representational_frobenius_eV": 1.2930523034549652e-08,
+              "rms_meV": 3.888724210387239e-06,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.736035726298184e-08,
+              "boundary_translation_frobenius_eV": 2.4797464555250607e-10,
+              "central_frobenius_eV": 0.775642755142751,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.015097317482849e-08,
+              "relative_frobenius": 2.2381898300315845e-08,
+              "representational_frobenius_eV": 1.725357744230593e-08,
+              "rms_meV": 5.234344660711999e-06,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.4935704118056387e-14,
+          "metric_relative": 3.3391409647346665e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.038620303907963276,
+            "relative_l1_k_failures": [
+              11,
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r14_same_space": {
+          "worst_l1_k": 14,
+          "worst_l1_relative": 2.620938595236519e-12,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      },
+      "coordinate_max_linear_residual": 6.625644180573897e-11,
+      "coordinate_max_causality_defect": 1.0324834532262157e-12
+    },
+    "B27_Z1536": {
+      "sha256": "a4e17e0249d25d0806198e38a43a6f6c6bf237244157387f1acc21f2f6f5e294",
+      "path": "../waves/C-window-a01/cases/C_B27_Z1536/operator.toml",
+      "construction": "pass",
+      "construction_errors": {
+        "common_added_overlap_relative": 8.965260879207322e-15,
+        "eigenpair_relative": 3.717081339782559e-12,
+        "native_outside_nested_relative": 4.631375509242505e-13,
+        "nested_outside_native_relative": 4.639816461849909e-13
+      },
+      "frames": {
+        "native_r14": {
+          "anchor_status": "reject",
+          "minimum_anchor_retained": 0.7528206473377633,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 1.0716078202977963e-07,
+              "boundary_translation_frobenius_eV": 5.80768156935853e-12,
+              "central_frobenius_eV": 1.3613088100356328,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 6.57059868463126e-08,
+              "relative_frobenius": 7.871893668782961e-08,
+              "representational_frobenius_eV": 1.0715959762461846e-07,
+              "rms_meV": 2.8639923689585514e-05,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 3.0117189492439154e-07,
+              "boundary_translation_frobenius_eV": 1.5643061816400066e-09,
+              "central_frobenius_eV": 1.3613088100356328,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.8468257707387317e-07,
+              "relative_frobenius": 2.2123701301581107e-07,
+              "representational_frobenius_eV": 3.0048524297734225e-07,
+              "rms_meV": 8.049157466661108e-05,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.6535407560176044e-14,
+          "metric_relative": 4.639819487782578e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.018490070693979805,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "preserved_r14": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995269094484914,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 5.720343611724816e-08,
+              "boundary_translation_frobenius_eV": 6.327077541009096e-10,
+              "central_frobenius_eV": 1.3619732178821302,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 3.160606449488071e-08,
+              "relative_frobenius": 4.200041187755481e-08,
+              "representational_frobenius_eV": 5.730083352538761e-08,
+              "rms_meV": 1.5288261378353775e-05,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.497827094243278e-07,
+              "boundary_translation_frobenius_eV": 1.933995024698183e-09,
+              "central_frobenius_eV": 1.3619732178821302,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 8.270740006019603e-08,
+              "relative_frobenius": 1.099747832466486e-07,
+              "representational_frobenius_eV": 1.4855906344783687e-07,
+              "rms_meV": 4.0031112937753635e-05,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.5861205455482278e-14,
+          "metric_relative": 4.63131720392328e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.018490070695879404,
+            "relative_l1_k_failures": [
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r11": {
+          "anchor_status": "pass",
+          "minimum_anchor_retained": 0.9995269094484914,
+          "hop_status": "reject",
+          "coordinate_transfer_max_relative": 2.4661670996753177e-16,
+          "worst_hop_by_side": {
+            "-1": {
+              "absolute_frobenius_eV": 1.313364477740492e-08,
+              "boundary_translation_frobenius_eV": 2.0406394437601402e-10,
+              "central_frobenius_eV": 0.7757077999059441,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.5459349849149135e-08,
+              "relative_frobenius": 1.6931175345919425e-08,
+              "representational_frobenius_eV": 1.3155484932459462e-08,
+              "rms_meV": 3.95994289604208e-06,
+              "k_index": 1
+            },
+            "1": {
+              "absolute_frobenius_eV": 1.7633252211632437e-08,
+              "boundary_translation_frobenius_eV": 3.816773194952158e-10,
+              "central_frobenius_eV": 0.7757077999059441,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.0465072844892754e-08,
+              "relative_frobenius": 2.273182274790907e-08,
+              "representational_frobenius_eV": 1.7469963648682807e-08,
+              "rms_meV": 5.31662558360812e-06,
+              "k_index": 1
+            }
+          },
+          "independent_status": "pass",
+          "independent_action_hermiticity_max_relative": 1.5551932911321785e-14,
+          "metric_relative": 5.196614037069082e-13,
+          "projection": {
+            "worst_l1_k": 14,
+            "worst_l1_relative": 0.03858621058884853,
+            "relative_l1_k_failures": [
+              11,
+              12,
+              13,
+              14
+            ],
+            "peak_checks_failed": 0,
+            "peak_checks_unresolved": 0
+          }
+        },
+        "r14_same_space": {
+          "worst_l1_k": 12,
+          "worst_l1_relative": 4.975724179539906e-12,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      },
+      "coordinate_max_linear_residual": 2.3260518048861217e-10,
+      "coordinate_max_causality_defect": 1.4942980894987393e-12
+    }
+  },
+  "hop_trends": {
+    "768": {
+      "r11": {
+        "-1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 1.4519408040360544e-06,
+              "boundary_translation_frobenius_eV": 3.839845404756171e-08,
+              "central_frobenius_eV": 0.7756430426847087,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.7051218596943351e-06,
+              "relative_frobenius": 1.8719188133377662e-06,
+              "representational_frobenius_eV": 1.4566142284920765e-06,
+              "rms_meV": 0.00043777662407222995,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.8718188133377662e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 1.363058234802513e-07,
+              "boundary_translation_frobenius_eV": 3.340334044011508e-09,
+              "central_frobenius_eV": 0.775642779903525,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.6029290552785888e-07,
+              "relative_frobenius": 1.7573273033909387e-07,
+              "representational_frobenius_eV": 1.3669460193219033e-07,
+              "rms_meV": 4.1097752111309874e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.7563273033909386e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 1.2897439119025543e-08,
+              "boundary_translation_frobenius_eV": 2.940851030285605e-10,
+              "central_frobenius_eV": 0.775642755142751,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.518277602366038e-08,
+              "relative_frobenius": 1.6628066250231227e-08,
+              "representational_frobenius_eV": 1.2930523034549652e-08,
+              "rms_meV": 3.888724210387239e-06,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.6528066250231226e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.09387839316906578,
+              0.0946213389967009
+            ],
+            "observed_largest_window_gap_to_limit": 1.6528066250231226e-08,
+            "largest_window_fraction_of_limit": 166.28066250231225,
+            "estimated_B_for_planning_only": [
+              39,
+              39
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        },
+        "1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 1.9508023518131023e-06,
+              "boundary_translation_frobenius_eV": 3.6086478148738936e-08,
+              "central_frobenius_eV": 0.7756430426847087,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.2575138199023203e-06,
+              "relative_frobenius": 2.5150774834011942e-06,
+              "representational_frobenius_eV": 1.9349267375448474e-06,
+              "rms_meV": 0.0005881890401006319,
+              "k_index": 1,
+              "signed_distance_above_limit": 2.5149774834011944e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 1.8328262559120896e-07,
+              "boundary_translation_frobenius_eV": 2.9137701268065926e-09,
+              "central_frobenius_eV": 0.775642779903525,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.124715287825403e-07,
+              "relative_frobenius": 2.3629772665969478e-07,
+              "representational_frobenius_eV": 1.8201736114456898e-07,
+              "rms_meV": 5.5261790879748246e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 2.3619772665969477e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 1.736035726298184e-08,
+              "boundary_translation_frobenius_eV": 2.4797464555250607e-10,
+              "central_frobenius_eV": 0.775642755142751,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.015097317482849e-08,
+              "relative_frobenius": 2.2381898300315845e-08,
+              "representational_frobenius_eV": 1.725357744230593e-08,
+              "rms_meV": 5.234344660711999e-06,
+              "k_index": 1,
+              "signed_distance_above_limit": 2.2281898300315844e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.09395246397742951,
+              0.09471905894612873
+            ],
+            "observed_largest_window_gap_to_limit": 2.2281898300315844e-08,
+            "largest_window_fraction_of_limit": 223.81898300315845,
+            "estimated_B_for_planning_only": [
+              39,
+              39
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        }
+      },
+      "native_r14": {
+        "-1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 5.844888953634832e-06,
+              "boundary_translation_frobenius_eV": 3.4729417039238887e-09,
+              "central_frobenius_eV": 1.3611243918796425,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 3.5902981215489705e-06,
+              "relative_frobenius": 4.294162229774858e-06,
+              "representational_frobenius_eV": 5.8444160912513176e-06,
+              "rms_meV": 0.0015621122805886559,
+              "k_index": 1,
+              "signed_distance_above_limit": 4.2940622297748575e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 6.800469238365566e-07,
+              "boundary_translation_frobenius_eV": 1.3898839885421564e-10,
+              "central_frobenius_eV": 1.3611227001409765,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 4.1800720110547326e-07,
+              "relative_frobenius": 4.996220574134292e-07,
+              "representational_frobenius_eV": 6.800232361339703e-07,
+              "rms_meV": 0.000181750185423282,
+              "k_index": 1,
+              "signed_distance_above_limit": 4.995220574134292e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 8.124920383369988e-08,
+              "boundary_translation_frobenius_eV": 6.752556202727132e-12,
+              "central_frobenius_eV": 1.3611225045619986,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 4.9948694394394e-08,
+              "relative_frobenius": 5.969279294213522e-08,
+              "representational_frobenius_eV": 8.124760160657571e-08,
+              "rms_meV": 2.171476312099034e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 5.9592792942135215e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.11634913416851145,
+              0.11947589594256122
+            ],
+            "observed_largest_window_gap_to_limit": 5.9592792942135215e-08,
+            "largest_window_fraction_of_limit": 596.9279294213521,
+            "estimated_B_for_planning_only": [
+              39,
+              43
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        },
+        "1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 1.7451950757327664e-05,
+              "boundary_translation_frobenius_eV": 8.97096801519314e-08,
+              "central_frobenius_eV": 1.3611243918796425,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.0718722976820927e-05,
+              "relative_frobenius": 1.2821716267406994e-05,
+              "representational_frobenius_eV": 1.7492486427362285e-05,
+              "rms_meV": 0.0046642300331978664,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.2821616267406993e-05
+            },
+            "23": {
+              "absolute_frobenius_eV": 1.9921276590886806e-06,
+              "boundary_translation_frobenius_eV": 9.184534561222843e-10,
+              "central_frobenius_eV": 1.3611227001409765,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.2245398537387278e-06,
+              "relative_frobenius": 1.4635915328444294e-06,
+              "representational_frobenius_eV": 1.9917063466722624e-06,
+              "rms_meV": 0.0005324185122161316,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.4634915328444294e-06
+            },
+            "27": {
+              "absolute_frobenius_eV": 2.3460650281103706e-07,
+              "boundary_translation_frobenius_eV": 1.1680291001143698e-09,
+              "central_frobenius_eV": 1.3611225045619986,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.4423796536179017e-07,
+              "relative_frobenius": 1.7236251845423134e-07,
+              "representational_frobenius_eV": 2.3408870817394226e-07,
+              "rms_meV": 6.270122530200845e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.7226251845423133e-07
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.11414942448577671,
+              0.1177668185325259
+            ],
+            "observed_largest_window_gap_to_limit": 1.7226251845423133e-07,
+            "largest_window_fraction_of_limit": 1723.6251845423133,
+            "estimated_B_for_planning_only": [
+              43,
+              43
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        }
+      },
+      "preserved_r14": {
+        "-1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 3.800351152653864e-06,
+              "boundary_translation_frobenius_eV": 1.0530439064877136e-07,
+              "central_frobenius_eV": 1.3617861634166617,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.093619848053258e-06,
+              "relative_frobenius": 2.7907106524852257e-06,
+              "representational_frobenius_eV": 3.826420399928993e-06,
+              "rms_meV": 0.0010156865687615852,
+              "k_index": 1,
+              "signed_distance_above_limit": 2.790610652485226e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 4.0975449272556426e-07,
+              "boundary_translation_frobenius_eV": 8.58543633915047e-09,
+              "central_frobenius_eV": 1.3617847479550391,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.263702212765193e-07,
+              "relative_frobenius": 3.0089519899593763e-07,
+              "representational_frobenius_eV": 4.1163213537268783e-07,
+              "rms_meV": 0.00010951149460502977,
+              "k_index": 1,
+              "signed_distance_above_limit": 3.007951989959376e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 4.581174381295923e-08,
+              "boundary_translation_frobenius_eV": 7.249231546530035e-10,
+              "central_frobenius_eV": 1.3617845908039143,
+              "coordinate_transfer_relative": 1.7510423593365285e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.5363778516641023e-08,
+              "relative_frobenius": 3.364096210393655e-08,
+              "representational_frobenius_eV": 4.594772787959832e-08,
+              "rms_meV": 1.2243703545625308e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 3.354096210393655e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.10782027822482416,
+              0.11180292080496351
+            ],
+            "observed_largest_window_gap_to_limit": 3.354096210393655e-08,
+            "largest_window_fraction_of_limit": 336.4096210393655,
+            "estimated_B_for_planning_only": [
+              39,
+              39
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        },
+        "1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 9.505776332541084e-06,
+              "boundary_translation_frobenius_eV": 1.1384610353867344e-07,
+              "central_frobenius_eV": 1.3617861634166617,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 5.198844109714129e-06,
+              "relative_frobenius": 6.98037370910827e-06,
+              "representational_frobenius_eV": 9.524858720730283e-06,
+              "rms_meV": 0.002540525587976661,
+              "k_index": 1,
+              "signed_distance_above_limit": 6.98027370910827e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 1.0473541826116513e-06,
+              "boundary_translation_frobenius_eV": 6.586205036265641e-09,
+              "central_frobenius_eV": 1.3617847479550391,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 5.76158721542785e-07,
+              "relative_frobenius": 7.691040630205611e-07,
+              "representational_frobenius_eV": 1.0443547964486814e-06,
+              "rms_meV": 0.00027991717956696207,
+              "k_index": 1,
+              "signed_distance_above_limit": 7.690040630205611e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 1.1954117275472347e-07,
+              "boundary_translation_frobenius_eV": 1.421450281858481e-09,
+              "central_frobenius_eV": 1.3617845908039143,
+              "coordinate_transfer_relative": 1.8990575650202409e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 6.606069936006279e-08,
+              "relative_frobenius": 8.778273271850849e-08,
+              "representational_frobenius_eV": 1.1865263882839932e-07,
+              "rms_meV": 3.1948722290095064e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 8.76827327185085e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.1101809294274608,
+              0.11413635285419331
+            ],
+            "observed_largest_window_gap_to_limit": 8.76827327185085e-08,
+            "largest_window_fraction_of_limit": 877.8273271850849,
+            "estimated_B_for_planning_only": [
+              43,
+              43
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        }
+      }
+    },
+    "1536": {
+      "r11": {
+        "-1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 1.476257441659666e-06,
+              "boundary_translation_frobenius_eV": 1.8647930760962945e-08,
+              "central_frobenius_eV": 0.7757080920138308,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.7334692930346853e-06,
+              "relative_frobenius": 1.9031095032502822e-06,
+              "representational_frobenius_eV": 1.4782188155815119e-06,
+              "rms_meV": 0.0004451083661777353,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.9030095032502822e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 1.3870096661419836e-07,
+              "boundary_translation_frobenius_eV": 2.054416302471543e-09,
+              "central_frobenius_eV": 0.7757078250777865,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.630921962741274e-07,
+              "relative_frobenius": 1.7880568189484192e-07,
+              "representational_frobenius_eV": 1.3892237298278004e-07,
+              "rms_meV": 4.181991493808245e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.7870568189484192e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 1.313364477740492e-08,
+              "boundary_translation_frobenius_eV": 2.0406394437601402e-10,
+              "central_frobenius_eV": 0.7757077999059441,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.5459349849149135e-08,
+              "relative_frobenius": 1.6931175345919425e-08,
+              "representational_frobenius_eV": 1.3155484932459462e-08,
+              "rms_meV": 3.95994289604208e-06,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.6831175345919425e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.09395448952856539,
+              0.09469036535358469
+            ],
+            "observed_largest_window_gap_to_limit": 1.6831175345919425e-08,
+            "largest_window_fraction_of_limit": 169.31175345919425,
+            "estimated_B_for_planning_only": [
+              39,
+              39
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        },
+        "1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 1.978561585106899e-06,
+              "boundary_translation_frobenius_eV": 6.462416487670239e-08,
+              "central_frobenius_eV": 0.7757080920138308,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.289292817847264e-06,
+              "relative_frobenius": 2.550652243384901e-06,
+              "representational_frobenius_eV": 1.950487083198006e-06,
+              "rms_meV": 0.0005965587638554924,
+              "k_index": 1,
+              "signed_distance_above_limit": 2.5505522433849014e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 1.8603474251509874e-07,
+              "boundary_translation_frobenius_eV": 4.797826904400108e-09,
+              "central_frobenius_eV": 0.7757078250777865,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.15632063305165e-07,
+              "relative_frobenius": 2.3982579071758564e-07,
+              "representational_frobenius_eV": 1.8396936839798834e-07,
+              "rms_meV": 5.6091585353905465e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 2.3972579071758563e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 1.7633252211632437e-08,
+              "boundary_translation_frobenius_eV": 3.816773194952158e-10,
+              "central_frobenius_eV": 0.7757077999059441,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.0465072844892754e-08,
+              "relative_frobenius": 2.273182274790907e-08,
+              "representational_frobenius_eV": 1.7469963648682807e-08,
+              "rms_meV": 5.31662558360812e-06,
+              "k_index": 1,
+              "signed_distance_above_limit": 2.263182274790907e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.09402527974543459,
+              0.09478472969855706
+            ],
+            "observed_largest_window_gap_to_limit": 2.263182274790907e-08,
+            "largest_window_fraction_of_limit": 227.3182274790907,
+            "estimated_B_for_planning_only": [
+              39,
+              39
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        }
+      },
+      "native_r14": {
+        "-1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 6.94888892257881e-06,
+              "boundary_translation_frobenius_eV": 3.2848884724072575e-09,
+              "central_frobenius_eV": 1.3613110459165785,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 4.258387437416578e-06,
+              "relative_frobenius": 5.104556334441614e-06,
+              "representational_frobenius_eV": 6.9484818267807945e-06,
+              "rms_meV": 0.0018571686833599014,
+              "k_index": 1,
+              "signed_distance_above_limit": 5.1044563344416135e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 8.50553529523307e-07,
+              "boundary_translation_frobenius_eV": 1.2706293372424205e-10,
+              "central_frobenius_eV": 1.3613090523684737,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 5.214970245345103e-07,
+              "relative_frobenius": 6.248056075462595e-07,
+              "representational_frobenius_eV": 8.505347007002312e-07,
+              "rms_meV": 0.00022731999261339493,
+              "k_index": 1,
+              "signed_distance_above_limit": 6.247056075462595e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 1.0716078202977963e-07,
+              "boundary_translation_frobenius_eV": 5.80768156935853e-12,
+              "central_frobenius_eV": 1.3613088100356328,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 6.57059868463126e-08,
+              "relative_frobenius": 7.871893668782961e-08,
+              "representational_frobenius_eV": 1.0715959762461846e-07,
+              "rms_meV": 2.8639923689585514e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 7.861893668782961e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.12240155002905005,
+              0.12598948494872686
+            ],
+            "observed_largest_window_gap_to_limit": 7.861893668782961e-08,
+            "largest_window_fraction_of_limit": 787.189366878296,
+            "estimated_B_for_planning_only": [
+              43,
+              43
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        },
+        "1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 2.023263249275361e-05,
+              "boundary_translation_frobenius_eV": 1.0461674679384645e-07,
+              "central_frobenius_eV": 1.3613110459165785,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.23977752063116e-05,
+              "relative_frobenius": 1.4862608037629534e-05,
+              "representational_frobenius_eV": 2.027923908608036e-05,
+              "rms_meV": 0.0054073984871710005,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.4862508037629534e-05
+            },
+            "23": {
+              "absolute_frobenius_eV": 2.426875305120686e-06,
+              "boundary_translation_frobenius_eV": 1.3118858658460695e-09,
+              "central_frobenius_eV": 1.3613090523684737,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.4880590454923807e-06,
+              "relative_frobenius": 1.7827511694705085e-06,
+              "representational_frobenius_eV": 2.426271339117277e-06,
+              "rms_meV": 0.0006486097080131485,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.7826511694705085e-06
+            },
+            "27": {
+              "absolute_frobenius_eV": 3.0117189492439154e-07,
+              "boundary_translation_frobenius_eV": 1.5643061816400066e-09,
+              "central_frobenius_eV": 1.3613088100356328,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 1.8468257707387317e-07,
+              "relative_frobenius": 2.2123701301581107e-07,
+              "representational_frobenius_eV": 3.0048524297734225e-07,
+              "rms_meV": 8.049157466661108e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 2.2113701301581106e-07
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.11994874418789038,
+              0.12409864977484225
+            ],
+            "observed_largest_window_gap_to_limit": 2.2113701301581106e-07,
+            "largest_window_fraction_of_limit": 2212.3701301581104,
+            "estimated_B_for_planning_only": [
+              43,
+              43
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        }
+      },
+      "preserved_r14": {
+        "-1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 4.277666152044822e-06,
+              "boundary_translation_frobenius_eV": 8.84538042393997e-08,
+              "central_frobenius_eV": 1.3619750311340784,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.351219672641179e-06,
+              "relative_frobenius": 3.1407816254039032e-06,
+              "representational_frobenius_eV": 4.296883888850126e-06,
+              "rms_meV": 0.0011432543682822409,
+              "k_index": 1,
+              "signed_distance_above_limit": 3.1406816254039034e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 4.838662828539902e-07,
+              "boundary_translation_frobenius_eV": 7.359196567869116e-09,
+              "central_frobenius_eV": 1.3619734068517844,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 2.6671486295406053e-07,
+              "relative_frobenius": 3.552685246420869e-07,
+              "representational_frobenius_eV": 4.852420364071912e-07,
+              "rms_meV": 0.00012931870367510583,
+              "k_index": 1,
+              "signed_distance_above_limit": 3.551685246420869e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 5.720343611724816e-08,
+              "boundary_translation_frobenius_eV": 6.327077541009096e-10,
+              "central_frobenius_eV": 1.3619732178821302,
+              "coordinate_transfer_relative": 1.7487333147909774e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 3.160606449488071e-08,
+              "relative_frobenius": 4.200041187755481e-08,
+              "representational_frobenius_eV": 5.730083352538761e-08,
+              "rms_meV": 1.5288261378353775e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 4.190041187755481e-08
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.11311468513714305,
+              0.11822159567855854
+            ],
+            "observed_largest_window_gap_to_limit": 4.190041187755481e-08,
+            "largest_window_fraction_of_limit": 420.0041187755481,
+            "estimated_B_for_planning_only": [
+              39,
+              39
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        },
+        "1": {
+          "measurements_by_B": {
+            "19": {
+              "absolute_frobenius_eV": 1.0779093331088305e-05,
+              "boundary_translation_frobenius_eV": 1.5786553460190357e-07,
+              "central_frobenius_eV": 1.3619750311340784,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 5.891196027553907e-06,
+              "relative_frobenius": 7.914310530430838e-06,
+              "representational_frobenius_eV": 1.07837459327157e-05,
+              "rms_meV": 0.0028808338703565917,
+              "k_index": 1,
+              "signed_distance_above_limit": 7.914210530430838e-06
+            },
+            "23": {
+              "absolute_frobenius_eV": 1.2452211369579155e-06,
+              "boundary_translation_frobenius_eV": 1.0091806698385749e-08,
+              "central_frobenius_eV": 1.3619734068517844,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 6.845604946964268e-07,
+              "relative_frobenius": 9.142771295632394e-07,
+              "representational_frobenius_eV": 1.2405772377821866e-06,
+              "rms_meV": 0.00033279934751897356,
+              "k_index": 1,
+              "signed_distance_above_limit": 9.141771295632394e-07
+            },
+            "27": {
+              "absolute_frobenius_eV": 1.497827094243278e-07,
+              "boundary_translation_frobenius_eV": 1.933995024698183e-09,
+              "central_frobenius_eV": 1.3619732178821302,
+              "coordinate_transfer_relative": 1.8705769255548165e-16,
+              "decomposition_closure_frobenius_eV": 0.0,
+              "full_window_relative_frobenius": 8.270740006019603e-08,
+              "relative_frobenius": 1.099747832466486e-07,
+              "representational_frobenius_eV": 1.4855906344783687e-07,
+              "rms_meV": 4.0031112937753635e-05,
+              "k_index": 1,
+              "signed_distance_above_limit": 1.0987478324664861e-07
+            }
+          },
+          "window_estimate": {
+            "observed_contraction_factors_by_4_periods": [
+              0.11552201875928518,
+              0.12028604860671163
+            ],
+            "observed_largest_window_gap_to_limit": 1.0987478324664861e-07,
+            "largest_window_fraction_of_limit": 1099.747832466486,
+            "estimated_B_for_planning_only": [
+              43,
+              43
+            ],
+            "model": "conditional constant per-four-period contractions from the two measured intervals"
+          }
+        }
+      }
+    }
+  },
+  "spectral_window_contrasts": {
+    "768": {
+      "B19_vs_B23": {
+        "coordinate": {
+          "worst_l1_k": 3,
+          "worst_l1_relative": 0.0034196065605956606,
+          "relative_l1_k_failures": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "r11": {
+          "worst_l1_k": 3,
+          "worst_l1_relative": 1.9926564655771933e-05,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "native_r14": {
+          "worst_l1_k": 1,
+          "worst_l1_relative": 0.002975454713954616,
+          "relative_l1_k_failures": [
+            1,
+            2,
+            3,
+            4,
+            12
+          ],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "preserved_r14": {
+          "worst_l1_k": 1,
+          "worst_l1_relative": 0.0029754547140295705,
+          "relative_l1_k_failures": [
+            1,
+            2,
+            3,
+            4,
+            12
+          ],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      },
+      "B23_vs_B27": {
+        "coordinate": {
+          "worst_l1_k": 3,
+          "worst_l1_relative": 0.0031064693087246883,
+          "relative_l1_k_failures": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "r11": {
+          "worst_l1_k": 3,
+          "worst_l1_relative": 1.744562159890787e-06,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "native_r14": {
+          "worst_l1_k": 1,
+          "worst_l1_relative": 0.0010534609937991061,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "preserved_r14": {
+          "worst_l1_k": 1,
+          "worst_l1_relative": 0.00105346099416159,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      }
+    },
+    "1536": {
+      "B19_vs_B23": {
+        "coordinate": {
+          "worst_l1_k": 3,
+          "worst_l1_relative": 0.0035410157567193814,
+          "relative_l1_k_failures": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            12
+          ],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "r11": {
+          "worst_l1_k": 3,
+          "worst_l1_relative": 2.0103011209942477e-05,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "native_r14": {
+          "worst_l1_k": 1,
+          "worst_l1_relative": 0.003121562400817825,
+          "relative_l1_k_failures": [
+            1,
+            2,
+            3,
+            4,
+            12
+          ],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "preserved_r14": {
+          "worst_l1_k": 1,
+          "worst_l1_relative": 0.0031215624001807224,
+          "relative_l1_k_failures": [
+            1,
+            2,
+            3,
+            4,
+            12
+          ],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      },
+      "B23_vs_B27": {
+        "coordinate": {
+          "worst_l1_k": 3,
+          "worst_l1_relative": 0.003086260206374555,
+          "relative_l1_k_failures": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "r11": {
+          "worst_l1_k": 3,
+          "worst_l1_relative": 1.7632604336837757e-06,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "native_r14": {
+          "worst_l1_k": 1,
+          "worst_l1_relative": 0.0011975312752505627,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        },
+        "preserved_r14": {
+          "worst_l1_k": 1,
+          "worst_l1_relative": 0.0011975312754994893,
+          "relative_l1_k_failures": [],
+          "peak_checks_failed": 0,
+          "peak_checks_unresolved": 0
+        }
+      }
+    }
+  }
+}
