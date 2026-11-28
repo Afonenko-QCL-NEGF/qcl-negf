@@ -1,0 +1,777 @@
+{
+  "schema": "v843-discretization-evidence/1",
+  "run": {
+    "dag": 304,
+    "attempt": 1,
+    "source_zip_sha256": "572d0ec39140b127aab7093e76f2d686a2c07ae11cc796bd8e5927ded783c3da",
+    "baseline_executor_commit": "d10f7bf71d8e8f441f759cb84864b7b9312915fa",
+    "cold_input_executor_commit": "082de5a9c78a5251c222e2b2e9576dfff853f1a8",
+    "historical_frozen_plan_sha256": "b7fbff6c750fcdd9c682d76cf0c05ad8b6ed2fc51ad4fd6610694a30553f3825",
+    "historical_basis_sha256": "230bb2c2e2728c318999807f3c2c3ea068aa508ca89eb5ba133bc46cba8a0d22",
+    "frozen_plan": {
+      "artifact": "physical-plan.json",
+      "sha256": "dac749121a368d66b1ac1f6b5dd1b23e3b8ad457a9fc43f1fcb70f8491d9acbc",
+      "field": "model; coordinate; localization; collision; admission"
+    },
+    "core": {
+      "commit": "0eba158d21148e0cb3f8c4dae31195aad1f2a43d",
+      "tree": "8f9346f56da1ec40c58f4707035c2349bb31968f",
+      "runner_manifest_sha256": "0f682678bee9c0284ee4c6de0da17deb6add8a4e608561823afe4bb4afc45474"
+    },
+    "model": {
+      "field_kV_cm": 21.0,
+      "drop_mV_per_period": 75.936,
+      "period_nm": 36.16,
+      "temperature_K": 50,
+      "lo_temperature_K": 50,
+      "fixed_hartree_eV": 0.0,
+      "illumination": "dark",
+      "reference_energy_eV": 0.0,
+      "device_sha256": "82372d9c9537343c4e17aa130f8298b96a07e14f81741f3951a50adf4d3cf145"
+    }
+  },
+  "coverage": {
+    "returned_packets": 41,
+    "receipt_process_states": {
+      "completed": 41
+    },
+    "spectral_shards": 20,
+    "coordinate_configurations": 10,
+    "coordinate_configurations_times_radial_rings": 170,
+    "localization_configurations": 8,
+    "localized_basis_archives": [
+      "LOC_B15_Z768.a01.zip",
+      "LOC_B19_Z768.a01.zip"
+    ],
+    "spectral_source": {
+      "artifact": "SPECTRAL.a01.zip",
+      "sha256": "7443379ed84a22f0ee2cdce8a6a975d8b5e81a947c36e33f79c31b05b1e99483",
+      "member": "result.json",
+      "field": "input_shards; geometry; case_observations"
+    }
+  },
+  "coordinate_probe": {
+    "description": "Спектральная плотность −Im⟨g,Gᴿg⟩/π в eV^-1, g нормирован в координатной мере, без перенормировки после проекции. Открытые границы с нулевыми призрачными ячейками.",
+    "center_nm": 18.08,
+    "grid_and_criteria": {
+      "periods": [
+        15,
+        19
+      ],
+      "spatial_nodes": [
+        288,
+        384,
+        576,
+        768,
+        3616
+      ],
+      "finest_step_nm": 0.01,
+      "initial_k_indices_one_based": [
+        1,
+        14,
+        17
+      ],
+      "k_nodes": 17,
+      "k_min_nm_inverse": 0.0,
+      "k_max_nm_inverse": 0.6,
+      "E_min_meV": -60,
+      "E_max_meV": 120,
+      "E_nodes": [
+        481,
+        961,
+        1921
+      ],
+      "sigma_density_nm": 2,
+      "eta_meV": 0.5,
+      "comparison": "L1 difference over energy divided by reference integrated area, with algebraic absolute floor; use the fine energy mesh for spatial comparison and common knots for nesting",
+      "certificate_is_finite_grid_only": true,
+      "energy_l1_relative_limit": 0.01,
+      "spatial_l1_relative_limit": 0.01,
+      "B15_B19_l1_relative_limit": 0.0025,
+      "peak_position_atol_meV": 0.25,
+      "peak_height_rtol": 0.05,
+      "resonance_window_area_rtol": 0.01
+    },
+    "interface_grid": {
+      "metric": "Максимальный сдвиг внутреннего интерфейса",
+      "unit": "nm",
+      "criterion": "Геометрический контроль; Z3616 совмещён с интерфейсами",
+      "source": {
+        "artifact": "SPECTRAL.a01.zip",
+        "sha256": "7443379ed84a22f0ee2cdce8a6a975d8b5e81a947c36e33f79c31b05b1e99483",
+        "member": "result.json",
+        "field": "geometry[periods=19]/max_abs_interface_error_nm"
+      },
+      "values": {
+        "288": 0.062222222222219514,
+        "384": 0.0466666666666633,
+        "576": 0.022222222222220367,
+        "768": 0.021250000000000213,
+        "3616": 3.552713678800501e-15
+      }
+    },
+    "Z_E": {
+      "metric": "Интегральная L1, делённая на площадь опоры; B19 Z768 против Z3616 на E1921, E-уточнения отдельно по общим узлам",
+      "unit": "1",
+      "criterion": "L1 Z <=0.01; L1 E <=0.01; положение <=0.25 meV, высота <=0.05, площадь окна резонанса <=0.01",
+      "source": {
+        "artifact": "SPECTRAL.a01.zip",
+        "sha256": "7443379ed84a22f0ee2cdce8a6a975d8b5e81a947c36e33f79c31b05b1e99483",
+        "member": "result.json",
+        "field": "spatial_control/rows; energy_refinement"
+      },
+      "samples": [
+        {
+          "k_index": 1,
+          "z_l1_E1921": 0.2454850201054756,
+          "candidate_e_l1_481_to_961": 0.027212766780675864,
+          "candidate_e_l1_961_to_1921": 0.007045631533214092,
+          "reference_e_l1_481_to_961": 0.026792827761253184,
+          "reference_e_l1_961_to_1921": 0.00712412951023984
+        },
+        {
+          "k_index": 14,
+          "z_l1_E1921": 0.21732155072613768,
+          "candidate_e_l1_481_to_961": 0.024224405138622954,
+          "candidate_e_l1_961_to_1921": 0.006300732079250866,
+          "reference_e_l1_481_to_961": 0.024899924085799705,
+          "reference_e_l1_961_to_1921": 0.006365528231267508
+        },
+        {
+          "k_index": 17,
+          "z_l1_E1921": 0.005360841026813219,
+          "candidate_e_l1_481_to_961": 3.4437955442068475e-06,
+          "candidate_e_l1_961_to_1921": 8.609542326118069e-07,
+          "reference_e_l1_481_to_961": 3.42574088834841e-06,
+          "reference_e_l1_961_to_1921": 8.56440404050804e-07
+        }
+      ],
+      "rings_above_Z_limit": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ]
+    },
+    "B15_B19": {
+      "metric": "Интегральная L1, делённая на площадь B19, Z768/E1921",
+      "unit": "1",
+      "criterion": "<=0.0025; предел наблюдаемой конечного окна",
+      "source": {
+        "artifact": "SPECTRAL.a01.zip",
+        "sha256": "7443379ed84a22f0ee2cdce8a6a975d8b5e81a947c36e33f79c31b05b1e99483",
+        "member": "result.json",
+        "field": "finite_window_refinement[z=768]/energy_grids/1921/l1"
+      },
+      "samples": {
+        "1": 0.004143085879422755,
+        "6": 0.005455648357112729,
+        "11": 0.002482788843087731,
+        "12": 0.004224866238752798,
+        "14": 2.8302032418415867e-05,
+        "17": 1.3865586689601522e-11
+      },
+      "rings_above_limit": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        12
+      ]
+    }
+  },
+  "localization": {
+    "geometry": "B15/B19 × Z288/384/576/768; 17 колец; контроль preserved и native одного глобального span с 11 общими и 3 дополнительными модами",
+    "Z768": {
+      "B15": {
+        "probe_projected_basis_invariance": {
+          "metric": "Максимальная относительная разность при смене представления того же span",
+          "unit": "1",
+          "criterion": "<=1e-10",
+          "source": {
+            "artifact": "LOC_B15_Z768.a01.zip",
+            "sha256": "0bcff50d0dbea28a34b546411b23b2651da93dfc5a59dd58736a321a146ef985",
+            "member": "result.toml",
+            "field": "spectral/basis_invariant_relative_max"
+          },
+          "value": 3.2052897012484302e-12
+        },
+        "coordinate_vs_projected_probe": {
+          "metric": "Максимальная по K17 интегральная L1 спектра проекции относительно координатного зонда",
+          "unit": "1",
+          "criterion": "0.01 для оценки R14, при разрешённой пространственной и энергетической опоре",
+          "source": {
+            "artifact": "LOC_B15_Z768.a01.zip",
+            "sha256": "0bcff50d0dbea28a34b546411b23b2651da93dfc5a59dd58736a321a146ef985",
+            "member": "result.toml",
+            "field": "spectral/rings[*]/{coordinate_vs_native,coordinate_vs_preserved}/relative_integrated_difference"
+          },
+          "values": {
+            "preserved": {
+              "relative": 0.018344562315540627,
+              "k_index": 14
+            },
+            "native": {
+              "relative": 0.018344562314174594,
+              "k_index": 14
+            }
+          }
+        },
+        "anchor": {
+          "metric": "Квадрат минимального сингулярного значения перекрытия с историческим R11 по смещениям −1, 0, +1",
+          "unit": "1",
+          "criterion": ">=0.9; линейная интерполяция с нулевыми концами и симметричное whitening",
+          "source": {
+            "artifact": "LOC_B15_Z768.a01.zip",
+            "sha256": "0bcff50d0dbea28a34b546411b23b2651da93dfc5a59dd58736a321a146ef985",
+            "member": "result.toml",
+            "field": "anchor/by_side/*/*/minimum_retained_direction_probability"
+          },
+          "values": {
+            "native": {
+              "-1": 0.7553721380179735,
+              "0": 0.7553910183195072,
+              "1": 0.7554541780923795
+            },
+            "preserved": {
+              "-1": 0.9994489448752324,
+              "0": 0.9994484054407525,
+              "1": 0.9994492852123484
+            }
+          }
+        },
+        "hop": {
+          "metric": "Максимальная относительная невязка сдвига проецированного H(k) по 17 кольцам",
+          "unit": "1",
+          "criterion": "<=1e-10; centre→right исходный тест DAG154, centre→left дополнительный тест",
+          "source": {
+            "artifact": "LOC_B15_Z768.a01.zip",
+            "sha256": "0bcff50d0dbea28a34b546411b23b2651da93dfc5a59dd58736a321a146ef985",
+            "member": "result.toml",
+            "field": "hop/*/{gate/maxima,reverse/central_block_shift_relative_by_ring}"
+          },
+          "values": {
+            "native": {
+              "centre_to_right": 0.00010771116319412842,
+              "centre_to_right_status": "reject",
+              "centre_to_left": 3.444058819162933e-05,
+              "centre_to_left_status": "reject",
+              "coordinate_operator_action": 1.5308362740445998e-14,
+              "coordinate_translation_and_single_field": 1.6228926514570187e-16
+            },
+            "preserved": {
+              "centre_to_right": 6.105717940711322e-05,
+              "centre_to_right_status": "reject",
+              "centre_to_left": 2.4752478042469497e-05,
+              "centre_to_left_status": "reject",
+              "coordinate_operator_action": 1.506093543757443e-14,
+              "coordinate_translation_and_single_field": 1.6228926514570187e-16
+            }
+          }
+        }
+      },
+      "B19": {
+        "probe_projected_basis_invariance": {
+          "metric": "Максимальная относительная разность при смене представления того же span",
+          "unit": "1",
+          "criterion": "<=1e-10",
+          "source": {
+            "artifact": "LOC_B19_Z768.a01.zip",
+            "sha256": "9747a6f0f8b3a068ca7566fe80b57d808742aea396168df382a8f8b59e4dfb25",
+            "member": "result.toml",
+            "field": "spectral/basis_invariant_relative_max"
+          },
+          "value": 1.943366203098357e-12
+        },
+        "coordinate_vs_projected_probe": {
+          "metric": "Максимальная по K17 интегральная L1 спектра проекции относительно координатного зонда",
+          "unit": "1",
+          "criterion": "0.01 для оценки R14, при разрешённой пространственной и энергетической опоре",
+          "source": {
+            "artifact": "LOC_B19_Z768.a01.zip",
+            "sha256": "9747a6f0f8b3a068ca7566fe80b57d808742aea396168df382a8f8b59e4dfb25",
+            "member": "result.toml",
+            "field": "spectral/rings[*]/{coordinate_vs_native,coordinate_vs_preserved}/relative_integrated_difference"
+          },
+          "values": {
+            "preserved": {
+              "relative": 0.018349993370285367,
+              "k_index": 14
+            },
+            "native": {
+              "relative": 0.01834999337139271,
+              "k_index": 14
+            }
+          }
+        },
+        "anchor": {
+          "metric": "Квадрат минимального сингулярного значения перекрытия с историческим R11 по смещениям −1, 0, +1",
+          "unit": "1",
+          "criterion": ">=0.9; линейная интерполяция с нулевыми концами и симметричное whitening",
+          "source": {
+            "artifact": "LOC_B19_Z768.a01.zip",
+            "sha256": "9747a6f0f8b3a068ca7566fe80b57d808742aea396168df382a8f8b59e4dfb25",
+            "member": "result.toml",
+            "field": "anchor/by_side/*/*/minimum_retained_direction_probability"
+          },
+          "values": {
+            "native": {
+              "-1": 0.7553606434523175,
+              "0": 0.7553628365538111,
+              "1": 0.7553696832167801
+            },
+            "preserved": {
+              "-1": 0.999447211862879,
+              "0": 0.9994471215320513,
+              "1": 0.9994472531319053
+            }
+          }
+        },
+        "hop": {
+          "metric": "Максимальная относительная невязка сдвига проецированного H(k) по 17 кольцам",
+          "unit": "1",
+          "criterion": "<=1e-10; centre→right исходный тест DAG154, centre→left дополнительный тест",
+          "source": {
+            "artifact": "LOC_B19_Z768.a01.zip",
+            "sha256": "9747a6f0f8b3a068ca7566fe80b57d808742aea396168df382a8f8b59e4dfb25",
+            "member": "result.toml",
+            "field": "hop/*/{gate/maxima,reverse/central_block_shift_relative_by_ring}"
+          },
+          "values": {
+            "native": {
+              "centre_to_right": 1.138544288084099e-05,
+              "centre_to_right_status": "reject",
+              "centre_to_left": 3.737232774944472e-06,
+              "centre_to_left_status": "reject",
+              "coordinate_operator_action": 1.3448627518446813e-14,
+              "coordinate_translation_and_single_field": 1.6228926514570187e-16
+            },
+            "preserved": {
+              "centre_to_right": 6.2213274369197686e-06,
+              "centre_to_right_status": "reject",
+              "centre_to_left": 2.476356445222315e-06,
+              "centre_to_left_status": "reject",
+              "coordinate_operator_action": 1.3207207180473901e-14,
+              "coordinate_translation_and_single_field": 1.6228926514570187e-16
+            }
+          }
+        }
+      }
+    },
+    "candidate": {
+      "confirmation_periods": 15,
+      "gauge": "native",
+      "periods": 19,
+      "rank": 14,
+      "z": 768
+    },
+    "candidate_source": {
+      "artifact": "SELECT.a01.zip",
+      "sha256": "b973aae165a9e6cb2ce610ebec4ff190f81bfb8c8bdef84a4ba6e43ccad0cedb",
+      "member": "decision.json",
+      "field": "candidate; selection_scope"
+    },
+    "R17": {
+      "metric": "Наибольшее проектированное расхождение R14 и соответствующий резерв",
+      "unit": "1",
+      "criterion": "Дефект >0.01 должен выделяться с запасом 0.001 при контроле Z <=0.005 и E <=0.0025",
+      "source": {
+        "artifact": "SELECT.a01.zip",
+        "sha256": "b973aae165a9e6cb2ce610ebec4ff190f81bfb8c8bdef84a4ba6e43ccad0cedb",
+        "member": "decision.json",
+        "field": "space_projection_by_ring"
+      },
+      "maximum_projection_sample": {
+        "additive_reserve": 0.2432214748119374,
+        "energy_relative": 0.024899924085799705,
+        "finite_grid_controlled": false,
+        "k_index": 14,
+        "projection_pass": false,
+        "projection_relative": 0.01834999337139271,
+        "r17_qualifies": false,
+        "space_relative": 0.21732155072613768
+      },
+      "status": "skip",
+      "qualified_rings": [],
+      "decision_source": {
+        "artifact": "R17.a01.zip",
+        "sha256": "48844db4c332d8e0837e83d05285d71a09b017bfd8c57114cb0535668bd594f3",
+        "member": "decision.json",
+        "field": "qualified_ring_indices; run_r17; status"
+      }
+    }
+  },
+  "cold_Q30": {
+    "criterion": {
+      "metric": "Относительные Frobenius-ошибки действия, взвешенных пар и худшей пары каждого поля",
+      "unit": "1",
+      "relative_limit": 0.01,
+      "reference": "U4096",
+      "reference_refinement": "U2048→U4096",
+      "reference_refinement_limit": 0.005,
+      "absolute_floor_core": 1e-14,
+      "near_zero_limit_core": 1e-16,
+      "physical_E0_eV": 0.1,
+      "unresolved": "Уточнение >=0.005 или расстояние от порога <= разности эталонов; около нуля действуют абсолютные критерии.",
+      "source": {
+        "artifact": "COLDQ_CANDIDATE.a01.zip",
+        "sha256": "74d70045a46c1997c761e4594199cf0511dcdccad097b4ef6d739da8080ee30c",
+        "member": "measurement.toml",
+        "field": "criteria"
+      }
+    },
+    "input_scope": "Зафиксированный холодный предшественник DAG154 и две PSD-пробы DAG264; пять срезов E239 для каждого из lesser/greater; перенос координатных амплитуд с весами ячеек и проекция кандидатного Q30; ядро действует на данном срезе по диагонали энергии.",
+    "native_full_rank_source": {
+      "artifact": "CANDIDATE_BASIS.a01.zip",
+      "sha256": "41e04b2b843867f93a30f967060e5f2d9226f7bcba8ec3ea759b8d897fc9894a",
+      "member": "decision.json",
+      "field": "full_local_rank; coldq_projection_rank"
+    },
+    "native_map_angular_nodes": 128,
+    "native_map_qz_nodes": 321,
+    "baseline": {
+      "basis": {
+        "spatial_nodes": 288,
+        "rank_per_period": 11,
+        "q_rank": 30,
+        "periods": 11,
+        "resolved_full_Q_rank": 30
+      },
+      "rules": {
+        "U128": "reject",
+        "H128": "reject",
+        "U256": "reject",
+        "H256": "reject",
+        "S32_N256": "pass",
+        "U1024": "pass",
+        "H1024": "pass"
+      },
+      "source": {
+        "artifact": "COLDQ_BASELINE.a01.zip",
+        "sha256": "0181a00bf9bf178322a1f7a3aaa53f6f22f17a169e5e3e78a36f2ff1aaef5d4b",
+        "member": "measurement.toml",
+        "field": "input; rules[*]/{id,status,fields}"
+      },
+      "U128_local_diagonal": {
+        "metric": "Взвешенные относительные ошибки Frobenius до и после радиальной свёртки и худшая пара",
+        "unit": "1",
+        "criterion": "<=0.01 с контролем U2048→U4096 <0.005",
+        "source": {
+          "artifact": "COLDQ_BASELINE.a01.zip",
+          "sha256": "0181a00bf9bf178322a1f7a3aaa53f6f22f17a169e5e3e78a36f2ff1aaef5d4b",
+          "member": "measurement.toml",
+          "field": "rules[id=U128]/fields[field=local diagonal]"
+        },
+        "post_sum_radial_weighted_frobenius": {
+          "relative": 0.040698099032385054,
+          "refinement_relative": 0.00013175702401192906,
+          "floor_used": false,
+          "status": "reject"
+        },
+        "pre_sum_weighted_pair_frobenius": {
+          "relative": 0.08955394885265909,
+          "refinement_relative": 0.00028943271802173674,
+          "floor_used": false,
+          "status": "reject"
+        },
+        "worst_relative_pair": {
+          "relative": 0.23106709236979117,
+          "refinement_relative": 0.0007708677995266855,
+          "floor_used": false,
+          "status": "reject"
+        },
+        "pair_nm_inverse": [
+          0.6,
+          0.6
+        ]
+      },
+      "U128_worst_values_over_fields": {
+        "metric": "Максимумы ошибок по 12 полям",
+        "unit": "1",
+        "criterion": "<=0.01",
+        "source": {
+          "artifact": "COLDQ_BASELINE.a01.zip",
+          "sha256": "0181a00bf9bf178322a1f7a3aaa53f6f22f17a169e5e3e78a36f2ff1aaef5d4b",
+          "member": "measurement.toml",
+          "field": "rules[id=U128]/fields[*]"
+        },
+        "values": {
+          "post_sum_radial_weighted_frobenius": {
+            "relative": 0.04840005811598339,
+            "field": "local coherent"
+          },
+          "worst_relative_pair": {
+            "relative": 0.37550367363891246,
+            "field": "DAG cold greater E index 101"
+          }
+        }
+      }
+    },
+    "candidate": {
+      "basis": {
+        "spatial_nodes": 768,
+        "rank_per_period": 14,
+        "q_rank": 30,
+        "periods": 19,
+        "resolved_full_Q_rank": 34
+      },
+      "rules": {
+        "U128": "reject",
+        "H128": "reject",
+        "U256": "reject",
+        "H256": "reject",
+        "S32_N256": "pass",
+        "U1024": "pass",
+        "H1024": "pass"
+      },
+      "source": {
+        "artifact": "COLDQ_CANDIDATE.a01.zip",
+        "sha256": "74d70045a46c1997c761e4594199cf0511dcdccad097b4ef6d739da8080ee30c",
+        "member": "measurement.toml",
+        "field": "input; rules[*]/{id,status,fields}"
+      },
+      "U128_local_diagonal": {
+        "metric": "Взвешенные относительные ошибки Frobenius до и после радиальной свёртки и худшая пара",
+        "unit": "1",
+        "criterion": "<=0.01 с контролем U2048→U4096 <0.005",
+        "source": {
+          "artifact": "COLDQ_CANDIDATE.a01.zip",
+          "sha256": "74d70045a46c1997c761e4594199cf0511dcdccad097b4ef6d739da8080ee30c",
+          "member": "measurement.toml",
+          "field": "rules[id=U128]/fields[field=local diagonal]"
+        },
+        "post_sum_radial_weighted_frobenius": {
+          "relative": 0.04105570793087378,
+          "refinement_relative": 0.00013287319344906592,
+          "floor_used": false,
+          "status": "reject"
+        },
+        "pre_sum_weighted_pair_frobenius": {
+          "relative": 0.0901600607025455,
+          "refinement_relative": 0.0002913024896052431,
+          "floor_used": false,
+          "status": "reject"
+        },
+        "worst_relative_pair": {
+          "relative": 0.23216149250607465,
+          "refinement_relative": 0.000774211661458069,
+          "floor_used": false,
+          "status": "reject"
+        },
+        "pair_nm_inverse": [
+          0.6,
+          0.6
+        ]
+      },
+      "U128_worst_values_over_fields": {
+        "metric": "Максимумы ошибок по 12 полям",
+        "unit": "1",
+        "criterion": "<=0.01",
+        "source": {
+          "artifact": "COLDQ_CANDIDATE.a01.zip",
+          "sha256": "74d70045a46c1997c761e4594199cf0511dcdccad097b4ef6d739da8080ee30c",
+          "member": "measurement.toml",
+          "field": "rules[id=U128]/fields[*]"
+        },
+        "values": {
+          "post_sum_radial_weighted_frobenius": {
+            "relative": 0.052099824115176115,
+            "field": "local coherent"
+          },
+          "worst_relative_pair": {
+            "relative": 0.37551608899447203,
+            "field": "transferred DAG cold greater E index 101"
+          }
+        }
+      },
+      "transfer": {
+        "metric": "Максимумы изменений следа при переносе сетки и потери следа при проекции Q30",
+        "unit": "1",
+        "criterion": "Диагностические величины без перенормировки и отдельного допуска",
+        "source": {
+          "artifact": "COLDQ_CANDIDATE.a01.zip",
+          "sha256": "74d70045a46c1997c761e4594199cf0511dcdccad097b4ef6d739da8080ee30c",
+          "member": "measurement.toml",
+          "field": "input/candidate_input_transfer"
+        },
+        "maximum_grid_relative_trace_change": 0.02339334436981411,
+        "maximum_local_Q30_relative_trace_loss": 0.008446157390487617
+      }
+    },
+    "coverage": {
+      "fields": [
+        "local diagonal",
+        "local coherent",
+        "transferred DAG cold lesser E index 85",
+        "transferred DAG cold greater E index 85",
+        "transferred DAG cold lesser E index 86",
+        "transferred DAG cold greater E index 86",
+        "transferred DAG cold lesser E index 88",
+        "transferred DAG cold greater E index 88",
+        "transferred DAG cold lesser E index 92",
+        "transferred DAG cold greater E index 92",
+        "transferred DAG cold lesser E index 101",
+        "transferred DAG cold greater E index 101"
+      ],
+      "energy_source_indices_1based": [
+        85,
+        86,
+        88,
+        92,
+        101
+      ],
+      "energy_meV_from_reference": [
+        -67.64705882352942,
+        -60.71428571428571,
+        -46.84873949579832,
+        -19.11764705882353,
+        43.27731092436975
+      ],
+      "unordered_kernel_pairs_per_rule": 153,
+      "directed_pair_field_actions_per_rule": 3468,
+      "rings": 17,
+      "positive_weights": true,
+      "post_sum_norm": "sqrt(sum_kout w(kout) * || sum_kin w(kin) * P(kout,kin) ||_F^2)",
+      "pre_sum_norm": "sqrt(sum_kout,kin w(kout)*w(kin) * || P(kout,kin) ||_F^2)",
+      "source": {
+        "artifact": "COLDQ_CANDIDATE.a01.zip",
+        "sha256": "74d70045a46c1997c761e4594199cf0511dcdccad097b4ef6d739da8080ee30c",
+        "member": "measurement.toml",
+        "field": "input/{cold,radial_weights_core}; rules[id=U128]/fields[*]"
+      }
+    }
+  },
+  "decision": {
+    "candidate_profile": {
+      "confirmation_periods": 15,
+      "gauge": "native",
+      "periods": 19,
+      "rank": 14,
+      "z": 768
+    },
+    "stages": {
+      "ADMIT": "skip",
+      "COLDQ_CANDIDATE": "measured",
+      "GATES": "skip",
+      "MAP": "skip",
+      "R17": "skip",
+      "SELECT": "selected"
+    },
+    "full_suite_complete": false,
+    "blocking": [
+      {
+        "name": "old_anchor",
+        "status": "unresolved"
+      },
+      {
+        "name": "old_anchor",
+        "status": "unresolved"
+      },
+      {
+        "name": "DAG154_HOP",
+        "status": "rejected"
+      },
+      {
+        "name": "reverse_HOP",
+        "status": "rejected"
+      },
+      {
+        "name": "coordinate_Z_E_resolution",
+        "status": "unresolved",
+        "rings": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+        ]
+      },
+      {
+        "name": "B15_B19_coordinate_window",
+        "status": "unresolved",
+        "rings": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          12
+        ]
+      },
+      {
+        "name": "native_U128_cold_Q30",
+        "status": "rejected"
+      }
+    ],
+    "fresh_map_calls": 0,
+    "current": {
+      "metric": "Ток карты",
+      "unit": "A/cm²",
+      "criterion": "Только после допуска карты",
+      "value": null,
+      "source": {
+        "artifact": "MAP.a01.zip",
+        "sha256": "c7ac5a8623f9893efa5be2ece0e42644d37315336a79a92f83a6f9f3d259ae93",
+        "member": "decision.json",
+        "field": "current_A_cm2; fresh_map_calls; status"
+      }
+    },
+    "convergence": "not_measured",
+    "experimental_validation": "not_measured",
+    "source": {
+      "artifact": "FINAL.a01.zip",
+      "sha256": "05b8177b03037a71cea43356cd214fb1b6b0756feae049b1630ac60397e3d03c",
+      "member": "decision.json",
+      "field": "blocking; decisions; fresh_map_calls; convergence; experimental_validation"
+    },
+    "admission_source": {
+      "artifact": "ADMIT.a01.zip",
+      "sha256": "4776ccc64388f7bc7d652a1ce8dd79b30977da7cabc519af01dc379dbf29062b",
+      "member": "decision.json",
+      "field": "full_suite_complete; blocking; status"
+    }
+  },
+  "independent_review": {
+    "integrity": "SHA-256 всех 41 ZIP и перечисленных в квитанциях членов перепроверены потоковым чтением.",
+    "spectra": "L1 независимо пересчитана интегрированием первичных спектров на 17 кольцах; B19 Z768→Z3616 и E961→E1921 при Z3616 сверены со SPECTRAL. Сравнение B15/B19 в этом пересчёте относится к Z3616.",
+    "source": {
+      "artifact": "spectral-crosscheck.json",
+      "sha256": "58a298a6a654c3300adccd8065db293bb10da6c29c5b7266e5843951ffc1ed13",
+      "field": "primary_result_toml_sha256; rows"
+    },
+    "review_notes": {
+      "artifact": "terra.md",
+      "sha256": "786064d6aa295402ff0455ed2f541ddf934e5e579d94c58bfa8a995ee522b692",
+      "field": "спектр; локализация; R17; Cold Q; MAP"
+    },
+    "scope": "Сверка первичных данных и квитанций; численный solve, полный Q34 и независимое физическое воспроизведение отсутствуют."
+  }
+}
