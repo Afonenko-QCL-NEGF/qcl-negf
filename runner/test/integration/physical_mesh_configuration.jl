@@ -32,6 +32,28 @@ const Runner = QCLNEGFRunner
         @test length(unique(round.(diff(grids.qᶻ);digits=10))) > 1
         @test rebuilt.kernel_diagnostics.longitudinal.nodes == 513
         @test rebuilt.kernel_diagnostics.mechanisms[:LO].angular_quadrature_checked
+        # A constant packed occupation at every (E,k) has analytic radial and
+        # energy integrals. Its complex coherence gives a nonzero face test.
+        core = Runner.QCLNEGF
+        problem = rebuilt.problem
+        v = ComplexF64[1,im]/sqrt(2)
+        green = zeros(ComplexF64,length(grids.ε),length(grids.κ),2,2)
+        for e in axes(green,1), k in axes(green,2)
+            green[e,k,:,:] .= im.*(v*v')
+        end
+        wave = problem.basis.Φ*v ./ sqrt.(grids.wˣ)
+        phase_measure = (last(grids.ε)-first(grids.ε)) * last(grids.κ)^2/(4π)
+        scale = ustrip(u"A/m^2",problem.scales.J₀)*problem.physical.g_s/(2π)
+        masses = problem.profiles.mᶻᵣ
+        expected = [
+            -2 * core._C̄(problem.scales) /
+                ((masses[i]*grids.wˣ[i]+masses[i+1]*grids.wˣ[i+1])/2) *
+                real(im*wave[i+1]*conj(wave[i]))*phase_measure*scale
+            for i in 1:length(wave)-1
+        ]
+        observed = ustrip.(u"A/m^2",core.bond_current(problem,green))
+        @test norm(expected) > 0
+        @test norm(observed-expected) <= 2e-13norm(expected)
         report = joinpath(directory,"kernels.csv")
         Runner.save_kernel_diagnostics(report,rebuilt.kernel_diagnostics)
         @test occursin("symmetric_local_trapezoids",
