@@ -243,6 +243,37 @@
               }
             }
           }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "properties": {
+                "numerical": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "radial_fractions"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "spatial_layer_cells"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "properties": {
+                "kernel_construction": {
+                  "required": [
+                    "longitudinal_relative_tolerance"
+                  ]
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -271,74 +302,112 @@
               "transverse_momentum": {
                 "const": "resolved"
               }
-            },
-            "anyOf": [
-              {
-                "properties": {
-                  "kernel_build": {
-                    "const": "tabulated"
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "localization": {
-                    "enum": [
-                      "none",
-                      "real_space"
-                    ]
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "contraction": {
-                    "const": "low_rank"
-                  },
-                  "low_rank": {
-                    "anyOf": [
-                      {
-                        "properties": {
-                          "relative_tolerance": {
-                            "exclusiveMinimum": 0
-                          }
-                        }
-                      },
-                      {
-                        "properties": {
-                          "maximum_rank": {
-                            "exclusiveMinimum": 0
-                          }
-                        }
-                      }
-                    ]
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "hilbert": {
-                    "const": "product_integration"
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "energy_shift": {
-                    "const": "conservative_pair"
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "kernel_build": {
-                    "const": "adaptive_direct"
-                  }
-                }
-              }
-            ]
+            }
           }
-        }
+        },
+        "anyOf": [
+          {
+            "properties": {
+              "algorithms": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "kernel_build": {
+                        "const": "tabulated"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "localization": {
+                        "enum": [
+                          "none",
+                          "real_space"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "contraction": {
+                        "const": "low_rank"
+                      },
+                      "low_rank": {
+                        "anyOf": [
+                          {
+                            "properties": {
+                              "relative_tolerance": {
+                                "exclusiveMinimum": 0
+                              }
+                            }
+                          },
+                          {
+                            "properties": {
+                              "maximum_rank": {
+                                "exclusiveMinimum": 0
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "hilbert": {
+                        "const": "product_integration"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "energy_shift": {
+                        "const": "conservative_pair"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "kernel_build": {
+                        "enum": [
+                          "adaptive_direct",
+                          "adaptive_all_angles"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "numerical": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "radial_fractions"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "spatial_layer_cells"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "kernel_construction": {
+                "required": [
+                  "longitudinal_relative_tolerance"
+                ]
+              }
+            }
+          }
+        ]
       }
     },
     {
@@ -1049,6 +1118,23 @@
         },
         "seed_broadening": {
           "$ref": "#/$defs/energyQuantity"
+        },
+        "radial_fractions": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "spatial_layer_cells": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
         }
       }
     },
@@ -1551,6 +1637,11 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "exclusiveMaximum": 1
+        },
+        "longitudinal_relative_tolerance": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "exclusiveMaximum": 1
         }
       }
     },
@@ -1596,7 +1687,8 @@
           "enum": [
             "direct",
             "tabulated",
-            "adaptive_direct"
+            "adaptive_direct",
+            "adaptive_all_angles"
           ]
         },
         "mixing": {
