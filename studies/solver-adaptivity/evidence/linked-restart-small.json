@@ -1,0 +1,16 @@
+{
+  "core": "2baa6f43170f30a897025154203d089c93b4d24c",
+  "julia": "1.13.4",
+  "subject": "synthetic linked two-mode chain",
+  "bitwise_identical_after_restart": true,
+  "independently_verified_state_sha256": {
+    "1": "f955f7f23940c7635f76b5b9fc1919cec2a840f84b6ac272c0b02f1f76fc3723",
+    "2": "20f11987bde2bb4c2add7645a0ac3c6dc723210cc887f41413b1925763ea4e83"
+  },
+  "second_raw_current_A_cm2": [
+    1.1757851427290113e-05,
+    0.0009341756420854291,
+    -0.0009341756420854291,
+    -1.3274115842642016e-05
+  ]
+}

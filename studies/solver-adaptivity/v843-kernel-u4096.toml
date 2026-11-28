@@ -1,0 +1,17 @@
+schema = "qcl-negf-linked-study/v1"
+
+[cold]
+study = "v843-cold.yaml"
+causal_anchor = "zero"
+localization = "pzp_tails"
+local_rank = 56
+projection_tolerance = 1e-5
+roughness = "gaussian"
+
+[cold.numerical]
+angular_nodes = 4096
+
+[[cases]]
+id = "input"
+[cases.options]
+projector = "fixed"
