@@ -75,7 +75,7 @@ function _parse_scientific_policies(raw)
         "policies.voltage",
     )
     return ScientificPolicies(
-        Symbol(get(data, "scba_to_poisson", "research_continue")),
+        Symbol(get(data, "scba_to_poisson", "inherit")),
         VoltageContinuation(
             Symbol(get(voltage, "mode", "independent")),
             Symbol(get(voltage, "invalid_predecessor", "stop_branch")),
@@ -435,11 +435,13 @@ function resolve_scientific_configuration(
         "run"=>Dict{String,Any}("name"=>definition.id*"-"*variant.id),
     ), provenance, definition.source*"#generated:run-identity")
     raw["study"]=_scientific_single_study(raw["study"], definition, provenance)
-    _deep_merge!(raw, Dict{String,Any}(
-        "solver"=>Dict{String,Any}("convergence"=>Dict{String,Any}(
-            "mode"=>String(definition.policies.scba_to_poisson),
-        )),
-    ), provenance, definition.source*"#generated:convergence-policy")
+    if definition.policies.scba_to_poisson !== :inherit
+        _deep_merge!(raw, Dict{String,Any}(
+            "solver"=>Dict{String,Any}("convergence"=>Dict{String,Any}(
+                "mode"=>String(definition.policies.scba_to_poisson),
+            )),
+        ), provenance, definition.source*"#generated:convergence-policy")
+    end
     physical = raw["physical"]
     lattice = _untyped_quantity(physical["lattice_temperature"], "physical.lattice_temperature")
     phonon = _untyped_quantity(physical["lo_temperature"], "physical.lo_temperature")
@@ -552,8 +554,9 @@ function resolve_scientific_plan(
     definition::AbstractDict;
     base_directory::AbstractString,
     maximum_solver_runs::Int = 10000,
+    strict_build::Bool = false,
 )
     source = joinpath(realpath(base_directory), "in-memory-study.yaml")
     root = _parse_scientific_definition(_string_keyed_yaml(definition, source), source)
-    return _resolve_scientific_plan(FilesystemScientificDefinitions(), root; maximum_solver_runs)
+    return _resolve_scientific_plan(FilesystemScientificDefinitions(), root; maximum_solver_runs, strict_build)
 end

@@ -1,14 +1,15 @@
-using QCLNEGF.LinkedTransport: linked_fresh_map, project_linked, project_linked_economical,
+using QCLNEGF.LinkedTransport: linked_fresh_map, project_linked, project_linked_uniform, project_linked_economical,
     LinkedEnergyRefinement, LinkedEnergyQuadrature, advance_linked, transfer_linked_radial_source,
     LinkedRadialRefinement, select_linked_radial, restrict_linked_radial,
     linked_spatial_probe, select_linked_spatial_target, transfer_linked_spatial_source, linked_energy_transfers
 
 const _LINKED_USAGE =
-    "run-linked INPUT OUTPUT [--historical-recipe TOML] [--projector resonance|distance] [--solve full|selected] " *
+    "run-linked INPUT OUTPUT [--action HDF5] [--direct-lo-displacement D] [--historical-recipe TOML] [--projector fixed|uniform|resonance|distance] [--solve full|selected] " *
     "[--collision-measure projected|normalized-nodal] [--order N] [--subdivisions N] " *
     "[--workers N | --chunk-workers N] [--reference ARCHIVE ...] " *
     "[--quadrature-rtol R --quadrature-kinetic-atol A --quadrature-seam-atol A --quadrature-depth N] " *
     "[--checkpoint FILE --mixing ALPHA [--lo-displacement D --shape-rtol R --shape-atol A --max-energy-nodes N] " *
+    "| --checkpoint FILE --mixing ALPHA --uniform-storage-subdivisions N --lo-displacement D " *
     "| --checkpoint FILE --resume FILE [--radial-target ARCHIVE " *
     "[--radial-shape-rtol R --radial-shape-atol A --max-radial-nodes N] | " *
     "--spatial-target ARCHIVE [--spatial-target ARCHIVE ...] --spatial-loss-tol L " *
@@ -24,7 +25,8 @@ function _linked_options(arguments)
         "--spatial-current-atol","--max-spatial-cells")
     supported = (recipe_keys...,refinement_keys...,quadrature_keys...,radial_keys...,spatial_keys...,
         "--spatial-loss-tol","--historical-recipe",
-        "--workers","--chunk-workers","--checkpoint","--resume","--mixing","--radial-target")
+        "--workers","--chunk-workers","--checkpoint","--resume","--mixing","--radial-target",
+        "--uniform-storage-subdivisions","--action","--direct-lo-displacement")
     iseven(length(arguments)) || throw(ArgumentError(_LINKED_USAGE))
     options = Dict{String,String}()
     references = String[]
@@ -45,7 +47,7 @@ function _linked_options(arguments)
     projector = get(options,"--projector","resonance")
     solver = get(options,"--solve","full")
     measure = get(options,"--collision-measure","projected")
-    projector in ("resonance","distance") || throw(ArgumentError("invalid linked projector $projector"))
+    projector in ("fixed","uniform","resonance","distance") || throw(ArgumentError("invalid linked projector $projector"))
     solver in ("full","selected") || throw(ArgumentError("invalid linked solve $solver"))
     measure in ("projected","normalized-nodal") || throw(ArgumentError("invalid linked collision measure $measure"))
     default_order,default_subdivisions = projector == "distance" ? (18,2) : (12,1)
@@ -57,6 +59,10 @@ function _linked_options(arguments)
         throw(ArgumentError("use either ring workers or chunk workers"))
     order >= 2 && subdivisions >= 1 && workers >= 1 ||
         throw(ArgumentError("linked order must be at least two, with positive subdivisions and worker count"))
+    projector == "fixed" && subdivisions != 1 &&
+        throw(ArgumentError("fixed linked projection uses one panel per translated-knot interval"))
+    projector == "uniform" && subdivisions < 2 &&
+        throw(ArgumentError("uniform linked projection requires at least two subdivisions"))
     projector == "distance" && order != 18 &&
         throw(ArgumentError("the distance-tiered GL9/13/18 projector uses order 18 near the poles"))
     checkpoint, resume = get(options,"--checkpoint",nothing), get(options,"--resume",nothing)
@@ -100,7 +106,14 @@ function _linked_options(arguments)
     elseif has_spatial_controls || haskey(options,"--spatial-loss-tol")
         throw(ArgumentError("spatial controls require at least one target archive"))
     end
+    uniform_storage = haskey(options,"--uniform-storage-subdivisions")
     any_refinement = any(k->haskey(options,k),refinement_keys)
+    if uniform_storage
+        isset = haskey(options,"--lo-displacement") && !isnothing(checkpoint) &&
+            isnothing(resume) && !any(k->haskey(options,k),refinement_keys[2:end])
+        isset && measure == "projected" ||
+            throw(ArgumentError("uniform storage requires a checkpoint, LO displacement, and projected collisions"))
+    end
     measured_quadrature = any(k->haskey(options,k),quadrature_keys)
     if measured_quadrature
         all(k->haskey(options,k),quadrature_keys) && projector == "resonance" ||
@@ -115,7 +128,7 @@ function _linked_options(arguments)
     else
         haskey(options,"--mixing") || throw(ArgumentError("a linked checkpoint requires --mixing"))
     end
-    if any_refinement
+    if any_refinement && !uniform_storage
         all(k->haskey(options,k),refinement_keys) && measure == "projected" ||
             throw(ArgumentError("energy refinement requires all four refinement options and projected collisions"))
     end
@@ -127,10 +140,22 @@ function _linked_options(arguments)
         throw(ArgumentError("linked reference comparisons require the existing directory archive format"))
     recipe = Dict{String,Any}("projector"=>projector,"solve"=>solver,"collision_measure"=>measure,
         "order"=>order,"subdivisions"=>subdivisions)
+    if haskey(options,"--direct-lo-displacement")
+        isnothing(resume) || throw(ArgumentError("linked resume inherits the LO reference rule"))
+        displacement = parse(Float64,options["--direct-lo-displacement"])
+        isfinite(displacement) && displacement>=0 ||
+            throw(ArgumentError("direct LO displacement must be finite and nonnegative"))
+        recipe["direct_lo_displacement"] = displacement
+    end
     if haskey(options,"--mixing")
         recipe["mixing"] = parse(Float64,options["--mixing"])
     end
-    if any_refinement
+    if uniform_storage
+        parts = parse(Int,options["--uniform-storage-subdivisions"])
+        2 <= parts <= 16 || throw(ArgumentError("uniform storage subdivisions must be in 2:16"))
+        recipe["storage_subdivisions"] = parts
+        recipe["lo_displacement"] = parse(Float64,options["--lo-displacement"])
+    elseif any_refinement
         recipe["lo_displacement"] = parse(Float64,options["--lo-displacement"])
         recipe["shape_rtol"] = parse(Float64,options["--shape-rtol"])
         recipe["shape_atol"] = parse(Float64,options["--shape-atol"])
@@ -143,7 +168,8 @@ function _linked_options(arguments)
         recipe["quadrature_depth"] = parse(Int,options["--quadrature-depth"])
     end
     return (;recipe,workers,chunks,references,checkpoint,resume,radial_target,radial_refinement,
-        spatial_targets,spatial_selection,spatial_loss,historical_recipe)
+        spatial_targets,spatial_selection,spatial_loss,historical_recipe,
+        action=get(options,"--action",nothing))
 end
 
 function _linked_current_state(p, current_midpoints, projected)
@@ -165,29 +191,6 @@ function _linked_current_state(p, current_midpoints, projected)
         spin_degeneracy=p.spin_degeneracy,
         current_scale_A_cm2=p.current_scale,
     )
-end
-
-function _linked_package_revision(package)
-    identity = Dict("version"=>string(Base.pkgversion(package)))
-    directory = pkgdir(package)
-    try
-        if success(pipeline(`git -C $directory ls-files --error-unmatch Project.toml`;stdout=devnull,stderr=devnull))
-            identity["commit"] = readchomp(`git -C $directory rev-parse HEAD`)
-            return identity
-        end
-    catch error
-        error isa Base.IOError || error isa ProcessFailedException || rethrow()
-    end
-    project = Base.active_project()
-    isnothing(project) && return identity
-    manifest_path = joinpath(dirname(project),"Manifest.toml")
-    isfile(manifest_path) || return identity
-    entries = get(get(TOML.parsefile(manifest_path),"deps",Dict()),string(nameof(package)),[])
-    if length(entries) == 1
-        commit = get(only(entries),"repo-rev","")
-        occursin(r"^[0-9a-fA-F]{40}$",commit) && (identity["commit"]=commit)
-    end
-    return identity
 end
 
 function _linked_target_on_energy(target, active, recipe)
@@ -303,8 +306,8 @@ function _execute_linked_run(directory, options)
         event = Dict{String,Any}(
             "schema"=>"qcl-negf-linked-run/v1",
             "input"=>Dict{String,Any}("directory"=>abspath(directory)),
-            "core"=>_linked_package_revision(QCLNEGF),
-            "runner"=>_linked_package_revision(@__MODULE__),
+            "core"=>_package_revision(QCLNEGF),
+            "runner"=>_package_revision(@__MODULE__),
             "environment"=>Dict("julia_version"=>string(VERSION),"architecture"=>string(Sys.ARCH),
                 "julia_threads"=>Threads.nthreads(:default),"blas_backend"=>string(BLAS.get_config())),
             "mode"=>merge(copy(options.recipe),Dict("requested_workers"=>options.workers,
@@ -334,13 +337,15 @@ function _execute_linked_run(directory, options)
             chunk_workers = min(options.chunks,Threads.nthreads(:default))
             event["mode"]["workers"] = workers
             event["mode"]["chunk_workers"] = chunk_workers
-            projector = recipe["projector"] == "distance" ? project_linked_economical : project_linked
+            projector = Dict("fixed"=>project_linked_uniform, "uniform"=>project_linked_uniform,
+                "resonance"=>project_linked, "distance"=>project_linked_economical)[recipe["projector"]]
             quadrature = haskey(recipe,"quadrature_rtol") ? LinkedEnergyQuadrature(
                 relative_tolerance=recipe["quadrature_rtol"],kinetic_atol=recipe["quadrature_kinetic_atol"],
                 seam_atol=recipe["quadrature_seam_atol"],max_depth=recipe["quadrature_depth"]) : nothing
             map_options = (;projector, quadrature, selected_rows=recipe["solve"]=="selected",
                 projection_for_collision=recipe["collision_measure"]=="projected",
-                order=recipe["order"], subdivisions=recipe["subdivisions"], workers,chunk_workers)
+                order=recipe["order"], subdivisions=recipe["subdivisions"],workers,chunk_workers,
+                direct_lo_displacement=get(recipe,"direct_lo_displacement",nothing))
             spatial_transition = nothing
             spatial_history = isnothing(restored) ? Dict{String,Any}[] : restored.spatial_history
             if !isempty(options.spatial_targets)
@@ -354,10 +359,13 @@ function _execute_linked_run(directory, options)
             if isnothing(options.checkpoint)
                 result = linked_fresh_map(p,seed;map_options...)
             else
-                refinement = haskey(recipe,"lo_displacement") ? LinkedEnergyRefinement(recipe["lo_displacement"];
+                refinement = haskey(recipe,"max_nodes") ? LinkedEnergyRefinement(recipe["lo_displacement"];
                     relative_tolerance=recipe["shape_rtol"],absolute_tolerance=recipe["shape_atol"],
                     max_nodes=recipe["max_nodes"]) : nothing
-                advanced = advance_linked(p,seed;mixing=recipe["mixing"],energy_refinement=refinement,map_options...)
+                uniform_storage = isnothing(restored) && haskey(recipe,"storage_subdivisions") ?
+                    (;subdivisions=recipe["storage_subdivisions"],lo_displacement=recipe["lo_displacement"]) : nothing
+                advanced = advance_linked(p,seed;mixing=recipe["mixing"],energy_refinement=refinement,
+                    uniform_storage,map_options...)
                 p, result = advanced.problem, advanced.result
                 adaptation = isnothing(advanced.adaptation) ? nothing :
                     Dict(string(key)=>value for (key,value) in pairs(advanced.adaptation))
@@ -366,14 +374,21 @@ function _execute_linked_run(directory, options)
                     "energy_axis"=>p.en,"energy_weights"=>p.we,"energy_adaptation"=>adaptation,
                     "radial_transition"=>radial_transition,"spatial_transition"=>spatial_transition)
             end
+            if !isnothing(restored)
+                event["continuation"] = (;source_step=restored.step, producer=restored.producer,
+                    previous_confirmations_reused=false)
+            end
             event["metrics"] = result.summary
             event["active_input_id"] = checkpoint.identity["id"]
             event["state"] = _linked_current_state(p,checkpoint.current_midpoints,result.projected)
+            if !isnothing(options.action)
+                event["lo_action"] = _write_linked_action(options.action,p,result.source,checkpoint.identity["id"])
+            end
             comparison = [_linked_compare_archive(path,result,p,checkpoint.identity) for path in options.references]
             event["archive_comparisons"] = comparison
             if !isnothing(next)
                 receipt = _write_linked_restart(options.checkpoint,checkpoint,p,next,
-                    previous_step+1,recipe;producer_core=event["core"],radial_history,radial_nodes,spatial_history)
+                    previous_step+1,recipe;producer_core=event["core"],producer_runner=event["runner"],radial_history,radial_nodes,spatial_history)
                 event["linked_step"]["receipt"] = receipt
             end
             passed = all(report["transfer_gate_passed"] for report in comparison)
@@ -425,6 +440,12 @@ function _run_linked_cli(arguments)
     input,output = arguments[1:2]
     (ispath(output) || islink(output)) && throw(ArgumentError("linked output already exists: $output"))
     options = _linked_options(arguments[3:end])
+    if !isnothing(options.action)
+        paths = filter(!isnothing, [output, options.checkpoint, options.action])
+        allunique(abspath.(paths)) || throw(ArgumentError("linked output, action and checkpoint must use distinct paths"))
+        (ispath(options.action) || islink(options.action)) &&
+            throw(ArgumentError("linked action already exists: $(options.action)"))
+    end
     if !isnothing(options.checkpoint)
         abspath(options.checkpoint) != abspath(output) ||
             throw(ArgumentError("linked result and checkpoint require distinct paths"))

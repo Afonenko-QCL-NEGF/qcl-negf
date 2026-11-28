@@ -878,6 +878,8 @@ include("infrastructure/persistence/linked_archive.jl")
 include("infrastructure/persistence/linked_historical_checkpoint.jl")
 include("infrastructure/persistence/linked_restart.jl")
 include("composition/linked_execution.jl")
+include("composition/linked_study.jl")
+export resolve_linked_study, run_linked_study
 include("cli.jl")
 export execute_scientific_plan_staged, stage_result_tree, main
 end # module QCLNEGFRunner

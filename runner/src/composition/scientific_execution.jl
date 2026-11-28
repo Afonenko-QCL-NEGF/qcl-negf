@@ -422,6 +422,7 @@ function execute_scientific_plan(
         end
     end
     points=Dict(p.id=>p for p in plan.points)
+    executing_implementation = _scientific_implementation()
     function result_document(status)
         document=_series_document(plan, results, status)
         document["executions"]=[
@@ -430,6 +431,7 @@ function execute_scientific_plan(
         document["expected_point_count"]=length(selected_points)
         document["selected_execution_id"]=execution_id
         document["attempt_history"]=_scientific_result_dict.(history)
+        document["executing_implementation"]=executing_implementation
         return document
     end
     function publish(status = :running)
