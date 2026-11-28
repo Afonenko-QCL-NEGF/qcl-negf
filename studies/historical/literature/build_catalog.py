@@ -40,12 +40,13 @@ def catalog():
 def bibtex(records):
     blocks = []
     for record in records:
-        kind = "article" if record["year"] else "misc"
+        kind = record.get("bibtex_type", "article" if record["year"] else "misc")
+        venue_field = {"article": "journal", "inproceedings": "booktitle", "misc": "howpublished"}[kind]
         fields = {
             "author": " and ".join(record["authors"]),
             "title": "{" + record["title"] + "}",
             "year": record["year"],
-            "journal" if kind == "article" else "howpublished": record["venue"],
+            venue_field: record["venue"],
             "doi": record["doi"],
             "eprint": record["arxiv"],
             "archivePrefix": "arXiv" if record["arxiv"] else None,

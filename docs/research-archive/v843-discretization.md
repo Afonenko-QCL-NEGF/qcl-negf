@@ -599,3 +599,26 @@ DAG 457.0 вернул пять случаев, шестой B15/Z768 выпол
 
 Входной Sigma, (W), (Q), (H), меры, акустический, LO, интерфейсный и сплавный каналы совпадают побайтно. Первая свежая карта каждого варианта вычислена до обновлённого (G). Замена U32 на S32_N256 меняет (r_K) с 5,6036 до 3,7343, (r_\Sigma) с 4,6298 до 4,5886 и сырое (lambda) с 1,019774 до 1,011494. Нативный средний ток меняется с −55,50 до −79,71 А/см². Отклонение от среднего возрастает с 203,18 до 212,70 А/см² при текущем пространственном допуске 1 А/см². Это результат первой карты. Независимые GL20 и факторное продолжение имеют свои первичные локаторы. {download}`Парная карта <../../studies/v843-discretization/evidence/run-508/report.md>` · {download}`Квитанции <../../studies/v843-discretization/evidence/run-508/receipts.json>`
 ```
+
+```{qevidence} V843. Представление второй свежей карты
+:id: QE_V843_ADAPT_MAP2
+:family: V843
+:availability: partial
+:locator: DAG 525, четыре trajectory.jsonl и checkpoint.h5, /next, /Measure_energy_axis и /Measure_energy_weights
+:stationarity: not_converged
+
+У четырёх ветвей сверены файлы, хеши дискретного источника и меры. У всех четырёх ноль строгих подтверждений. Независимый профиль GL20 и ошибка проекции на следующую собственную энергию остаются открытыми. {download}`Компактная квитанция <../../studies/v843-discretization/evidence/run-525/summary.json>`.
+```
+
+```{qexperiment} V843. Разделение ошибки интегрирования и узлового представления
+:id: QX_V843_ADAPT_ENERGY_TRANSFER
+:family: V843
+:at: QP_V843_21
+:status: proposed
+:stationarity: not_measured
+:source: QL_BAUMGARTNER_2007
+:same_input: QE_V843_ADAPT_MAP2
+:criteria: Общий смешанный источник, отдельно уточняемые квадратура и сетка хранения, контроль упругого предела, прямой LO-сдвиг и ток во всех сечениях
+
+{download}`Предпосылки и представления <../../studies/v843-discretization/adaptive-representation.md>` · {download}`Очередь независимых проверок <../../studies/v843-discretization/checks.md>`.
+```
