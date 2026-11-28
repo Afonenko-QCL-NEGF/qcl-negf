@@ -1,0 +1,912 @@
+{
+  "schema": "v843-coordinate-independent-lapack-v1",
+  "source_sha256": "261e03e1c9bbc0d0c48630fdd7d6fadc0a9b8feba6d07a1aa430a2f0c50ff62b",
+  "relative_limit": 1e-08,
+  "absolute_denominator_floor_per_eV": 1e-10,
+  "results": [
+    {
+      "periods": 23,
+      "nodes_per_period": 1536,
+      "artifact_sha256": "dfb38eebf29a637a8b1a203185c8e0d9fb0923f867a81f9ab2bb82cccf90311e",
+      "artifact_path": "../waves/C-window-a01/cases/C_B23_Z1536/operator.toml",
+      "maximum_relative": 1.8012220051715533e-10,
+      "status": "pass",
+      "trials": [
+        {
+          "k_index": 1,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.02691688752894463,
+          "primary_per_eV": 0.026916887528852403,
+          "absolute_per_eV": 9.222830832378293e-14,
+          "relative": 3.4264105842446586e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.2006387556369671,
+          "primary_per_eV": 0.2006387556356178,
+          "absolute_per_eV": 1.3492817974025684e-12,
+          "relative": 6.724931048979458e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 131.6108518150289,
+          "primary_per_eV": 131.61085183873493,
+          "absolute_per_eV": 2.3706036245130235e-08,
+          "relative": 1.8012220051715533e-10
+        },
+        {
+          "k_index": 1,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.2963998483627214,
+          "primary_per_eV": 0.2963998483646756,
+          "absolute_per_eV": 1.9542145679452005e-12,
+          "relative": 6.593169931520452e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.22551879378091547,
+          "primary_per_eV": 0.2255187937793852,
+          "absolute_per_eV": 1.5302759059920845e-12,
+          "relative": 6.7855803959695e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.06792489276481792,
+          "primary_per_eV": 0.06792489276453197,
+          "absolute_per_eV": 2.859518177800169e-13,
+          "relative": 4.209823617554992e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.010262010375534638,
+          "primary_per_eV": 0.010262010375509343,
+          "absolute_per_eV": 2.52957377266938e-14,
+          "relative": 2.464988515999067e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.030348541630540436,
+          "primary_per_eV": 0.030348541630436415,
+          "absolute_per_eV": 1.0402095851347326e-13,
+          "relative": 3.4275438925589465e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.7236995615674365,
+          "primary_per_eV": 0.7236995615491829,
+          "absolute_per_eV": 1.825362083707205e-11,
+          "relative": 2.5222650125692423e-11
+        },
+        {
+          "k_index": 8,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.717425291375271,
+          "primary_per_eV": 0.7174252913783594,
+          "absolute_per_eV": 3.0884184099022605e-12,
+          "relative": 4.304864139886413e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 5.933413837979492,
+          "primary_per_eV": 5.933413838114663,
+          "absolute_per_eV": 1.3517098551574236e-10,
+          "relative": 2.2781317670350266e-11
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.26105970481965846,
+          "primary_per_eV": 0.261059704816861,
+          "absolute_per_eV": 2.797428955148007e-12,
+          "relative": 1.0715667349392214e-11
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.00309822239905562,
+          "primary_per_eV": 0.0030982223990519454,
+          "absolute_per_eV": 3.674578002987872e-15,
+          "relative": 1.1860278345777536e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.004801461586608093,
+          "primary_per_eV": 0.0048014615866005346,
+          "absolute_per_eV": 7.558190184830949e-15,
+          "relative": 1.574143632831226e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.007327122300227604,
+          "primary_per_eV": 0.00732712230021367,
+          "absolute_per_eV": 1.3934166320783703e-14,
+          "relative": 1.9017242718027734e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.009783114857211415,
+          "primary_per_eV": 0.00978311485719136,
+          "absolute_per_eV": 2.0055138105767867e-14,
+          "relative": 2.0499747164908075e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.04293656326927364,
+          "primary_per_eV": 0.042936563269117024,
+          "absolute_per_eV": 1.5661777430509005e-13,
+          "relative": 3.647655107453383e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.36860967681372414,
+          "primary_per_eV": 0.36860967681244844,
+          "absolute_per_eV": 1.2757017664455361e-12,
+          "relative": 3.460847196083307e-12
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.0018080845619879349,
+          "primary_per_eV": 0.0018080845619863196,
+          "absolute_per_eV": 1.6152443965689045e-15,
+          "relative": 8.93345604806467e-13
+        },
+        {
+          "k_index": 17,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.0024793975403384167,
+          "primary_per_eV": 0.0024793975403360428,
+          "absolute_per_eV": 2.3739690768742605e-15,
+          "relative": 9.574781930906115e-13
+        },
+        {
+          "k_index": 17,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.0032849308490091075,
+          "primary_per_eV": 0.003284930849004984,
+          "absolute_per_eV": 4.1234377023968705e-15,
+          "relative": 1.2552586011501194e-12
+        },
+        {
+          "k_index": 17,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.003922995765448294,
+          "primary_per_eV": 0.003922995765443036,
+          "absolute_per_eV": 5.257946855685702e-15,
+          "relative": 1.3402886900878178e-12
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.007640340129902149,
+          "primary_per_eV": 0.007640340129887816,
+          "absolute_per_eV": 1.433315272025837e-14,
+          "relative": 1.87598359190703e-12
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.01573853390036387,
+          "primary_per_eV": 0.01573853390032093,
+          "absolute_per_eV": 4.293787547737793e-14,
+          "relative": 2.7282004632275416e-12
+        }
+      ]
+    },
+    {
+      "periods": 23,
+      "nodes_per_period": 768,
+      "artifact_sha256": "5720247b625140cb8bebc9e443613e0190fb2e4112662a1c19048fe9c6b2f10e",
+      "artifact_path": "../waves/C-window-a01/cases/C_B23_Z768/operator.toml",
+      "maximum_relative": 2.754912376142156e-12,
+      "status": "pass",
+      "trials": [
+        {
+          "k_index": 1,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.026919333969390457,
+          "primary_per_eV": 0.02691933396938216,
+          "absolute_per_eV": 8.295447662121092e-15,
+          "relative": 3.0815946901049885e-13
+        },
+        {
+          "k_index": 1,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.20065414478513244,
+          "primary_per_eV": 0.2006541447850472,
+          "absolute_per_eV": 8.523737271559639e-14,
+          "relative": 4.247974683349193e-13
+        },
+        {
+          "k_index": 1,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 130.9442538812052,
+          "primary_per_eV": 130.94425388125484,
+          "absolute_per_eV": 4.96243046654854e-11,
+          "relative": 3.789727551579818e-13
+        },
+        {
+          "k_index": 1,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.2963972733332313,
+          "primary_per_eV": 0.2963972733331558,
+          "absolute_per_eV": 7.549516567451064e-14,
+          "relative": 2.547093798317528e-13
+        },
+        {
+          "k_index": 1,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.22388593232365236,
+          "primary_per_eV": 0.2238859323231852,
+          "absolute_per_eV": 4.671540931866502e-13,
+          "relative": 2.0865718910480765e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.07061343291112111,
+          "primary_per_eV": 0.07061343291099602,
+          "absolute_per_eV": 1.2509437929963951e-13,
+          "relative": 1.7715379941563448e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.010262481710622735,
+          "primary_per_eV": 0.0102624817106218,
+          "absolute_per_eV": 9.35015953551499e-16,
+          "relative": 9.111012130562392e-14
+        },
+        {
+          "k_index": 8,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.03035133736739081,
+          "primary_per_eV": 0.030351337367380014,
+          "absolute_per_eV": 1.0796918914479647e-14,
+          "relative": 3.557312412231164e-13
+        },
+        {
+          "k_index": 8,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.7224928387175102,
+          "primary_per_eV": 0.7224928387177216,
+          "absolute_per_eV": 2.113864638886298e-13,
+          "relative": 2.925793205975549e-13
+        },
+        {
+          "k_index": 8,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.7179265828641893,
+          "primary_per_eV": 0.71792658286467,
+          "absolute_per_eV": 4.807265696626928e-13,
+          "relative": 6.696040808859563e-13
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 5.951717717453394,
+          "primary_per_eV": 5.95171771744328,
+          "absolute_per_eV": 1.0113687665125326e-11,
+          "relative": 1.699288868402504e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.26152528046696133,
+          "primary_per_eV": 0.26152528046624085,
+          "absolute_per_eV": 7.204792318304953e-13,
+          "relative": 2.754912376142156e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.0030982809845986675,
+          "primary_per_eV": 0.003098280984598621,
+          "absolute_per_eV": 4.640385298237959e-17,
+          "relative": 1.4977290056341085e-14
+        },
+        {
+          "k_index": 14,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.004801578226172832,
+          "primary_per_eV": 0.004801578226172537,
+          "absolute_per_eV": 2.949029909160572e-16,
+          "relative": 6.141792906936186e-14
+        },
+        {
+          "k_index": 14,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.0073273489272570776,
+          "primary_per_eV": 0.0073273489272568885,
+          "absolute_per_eV": 1.8908485888147197e-16,
+          "relative": 2.5805357539081866e-14
+        },
+        {
+          "k_index": 14,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.009783472233196993,
+          "primary_per_eV": 0.009783472233196512,
+          "absolute_per_eV": 4.805184028455756e-16,
+          "relative": 4.911532341402454e-14
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.042940845791744,
+          "primary_per_eV": 0.0429408457917246,
+          "absolute_per_eV": 1.940114735532461e-14,
+          "relative": 4.518110204308907e-13
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.36872515087935775,
+          "primary_per_eV": 0.36872515087938534,
+          "absolute_per_eV": 2.758904216193514e-14,
+          "relative": 7.482278357236299e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.0018081058794703615,
+          "primary_per_eV": 0.0018081058794702952,
+          "absolute_per_eV": 6.635317295611287e-17,
+          "relative": 3.66976147301461e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.002479432579888033,
+          "primary_per_eV": 0.002479432579888121,
+          "absolute_per_eV": 8.803721640582296e-17,
+          "relative": 3.550700152927548e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.0032849853715410868,
+          "primary_per_eV": 0.0032849853715410057,
+          "absolute_per_eV": 8.109832250191573e-17,
+          "relative": 2.468757492940434e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.003923067816839207,
+          "primary_per_eV": 0.003923067816839008,
+          "absolute_per_eV": 1.9949319973733282e-16,
+          "relative": 5.085132581217356e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.007640545413199323,
+          "primary_per_eV": 0.007640545413198417,
+          "absolute_per_eV": 9.063930161978817e-16,
+          "relative": 1.1862936049462673e-13
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.01573917935156615,
+          "primary_per_eV": 0.01573917935156432,
+          "absolute_per_eV": 1.8318679906315083e-15,
+          "relative": 1.1638904098576389e-13
+        }
+      ]
+    },
+    {
+      "periods": 27,
+      "nodes_per_period": 1536,
+      "artifact_sha256": "a4e17e0249d25d0806198e38a43a6f6c6bf237244157387f1acc21f2f6f5e294",
+      "artifact_path": "../waves/C-window-a01/cases/C_B27_Z1536/operator.toml",
+      "maximum_relative": 1.7962897978966654e-10,
+      "status": "pass",
+      "trials": [
+        {
+          "k_index": 1,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.026916872143770445,
+          "primary_per_eV": 0.026916872143678168,
+          "absolute_per_eV": 9.227688058111028e-14,
+          "relative": 3.428217071008486e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.2006387230163916,
+          "primary_per_eV": 0.20063872301499777,
+          "absolute_per_eV": 1.3938294962656528e-12,
+          "relative": 6.946961560164355e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 131.59929037862514,
+          "primary_per_eV": 131.5992904022642,
+          "absolute_per_eV": 2.3639046276002773e-08,
+          "relative": 1.7962897978966654e-10
+        },
+        {
+          "k_index": 1,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.2963998495287156,
+          "primary_per_eV": 0.29639984953069076,
+          "absolute_per_eV": 1.9751422719593847e-12,
+          "relative": 6.663776230273924e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.21987258219091022,
+          "primary_per_eV": 0.21987258218974728,
+          "absolute_per_eV": 1.1629308627192358e-12,
+          "relative": 5.289112681251185e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.07655265127053756,
+          "primary_per_eV": 0.07655265127016513,
+          "absolute_per_eV": 3.724381913983166e-13,
+          "relative": 4.8651246588956086e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.010262010375534638,
+          "primary_per_eV": 0.010262010375509343,
+          "absolute_per_eV": 2.52957377266938e-14,
+          "relative": 2.464988515999067e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.030348540905914382,
+          "primary_per_eV": 0.0303485409058103,
+          "absolute_per_eV": 1.0408340855860843e-13,
+          "relative": 3.4296017354389984e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.7236995807757058,
+          "primary_per_eV": 0.7236995807575216,
+          "absolute_per_eV": 1.8184231898032976e-11,
+          "relative": 2.512676859505557e-11
+        },
+        {
+          "k_index": 8,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.7174088695927368,
+          "primary_per_eV": 0.7174088695951422,
+          "absolute_per_eV": 2.405409205152864e-12,
+          "relative": 3.352912553911296e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 5.93332434271735,
+          "primary_per_eV": 5.93332434285128,
+          "absolute_per_eV": 1.3392931208500158e-10,
+          "relative": 2.2572390172191628e-11
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.26375326496068285,
+          "primary_per_eV": 0.2637532649576493,
+          "absolute_per_eV": 3.0335733924857777e-12,
+          "relative": 1.1501557688671178e-11
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.00309822239905562,
+          "primary_per_eV": 0.0030982223990519454,
+          "absolute_per_eV": 3.674578002987872e-15,
+          "relative": 1.1860278345777536e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.004801461586608093,
+          "primary_per_eV": 0.0048014615866005346,
+          "absolute_per_eV": 7.558190184830949e-15,
+          "relative": 1.574143632831226e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.007327122300227604,
+          "primary_per_eV": 0.00732712230021367,
+          "absolute_per_eV": 1.3934166320783703e-14,
+          "relative": 1.9017242718027734e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.009783114857211046,
+          "primary_per_eV": 0.009783114857190979,
+          "absolute_per_eV": 2.0067281170099704e-14,
+          "relative": 2.051215943289213e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.04293656322318678,
+          "primary_per_eV": 0.042936563223030105,
+          "absolute_per_eV": 1.566732854563213e-13,
+          "relative": 3.648947975703041e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.3686782933840435,
+          "primary_per_eV": 0.36867829338276636,
+          "absolute_per_eV": 1.2771450563775488e-12,
+          "relative": 3.464117848271585e-12
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.0018080845619879349,
+          "primary_per_eV": 0.0018080845619863196,
+          "absolute_per_eV": 1.6152443965689045e-15,
+          "relative": 8.93345604806467e-13
+        },
+        {
+          "k_index": 17,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.0024793975403384167,
+          "primary_per_eV": 0.0024793975403360428,
+          "absolute_per_eV": 2.3739690768742605e-15,
+          "relative": 9.574781930906115e-13
+        },
+        {
+          "k_index": 17,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.0032849308490091075,
+          "primary_per_eV": 0.003284930849004984,
+          "absolute_per_eV": 4.1234377023968705e-15,
+          "relative": 1.2552586011501194e-12
+        },
+        {
+          "k_index": 17,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.003922995765448294,
+          "primary_per_eV": 0.003922995765443036,
+          "absolute_per_eV": 5.257946855685702e-15,
+          "relative": 1.3402886900878178e-12
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.007640340129902149,
+          "primary_per_eV": 0.007640340129887816,
+          "absolute_per_eV": 1.433315272025837e-14,
+          "relative": 1.87598359190703e-12
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.015738533891539126,
+          "primary_per_eV": 0.015738533891496174,
+          "absolute_per_eV": 4.2951753265185744e-14,
+          "relative": 2.72908223607749e-12
+        }
+      ]
+    },
+    {
+      "periods": 27,
+      "nodes_per_period": 768,
+      "artifact_sha256": "c0612668f45ccff95aa780918b690c322a304b4ba4ec372a20e2dfd6e29fe09d",
+      "artifact_path": "../waves/C-window-a01/cases/C_B27_Z768/operator.toml",
+      "maximum_relative": 2.7653104094867514e-12,
+      "status": "pass",
+      "trials": [
+        {
+          "k_index": 1,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.026919322880875705,
+          "primary_per_eV": 0.026919322880867357,
+          "absolute_per_eV": 8.347489366400396e-15,
+          "relative": 3.1009284309797e-13
+        },
+        {
+          "k_index": 1,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.2006540992275935,
+          "primary_per_eV": 0.20065409922755267,
+          "absolute_per_eV": 4.082845173059013e-14,
+          "relative": 2.034767886017043e-13
+        },
+        {
+          "k_index": 1,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 130.9324789310916,
+          "primary_per_eV": 130.93247893113673,
+          "absolute_per_eV": 4.5133674575481564e-11,
+          "relative": 3.4470953993943235e-13
+        },
+        {
+          "k_index": 1,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.29639727397896787,
+          "primary_per_eV": 0.2963972739788837,
+          "absolute_per_eV": 8.415490526658687e-14,
+          "relative": 2.839260433703663e-13
+        },
+        {
+          "k_index": 1,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.22136727150208244,
+          "primary_per_eV": 0.2213672715014703,
+          "absolute_per_eV": 6.121492202026957e-13,
+          "relative": 2.7653104094867514e-12
+        },
+        {
+          "k_index": 1,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.07209425752073874,
+          "primary_per_eV": 0.07209425752083574,
+          "absolute_per_eV": 9.700573677662305e-14,
+          "relative": 1.345540409353515e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.010262481710622731,
+          "primary_per_eV": 0.010262481710621798,
+          "absolute_per_eV": 9.332812300755222e-16,
+          "relative": 9.09410858301033e-14
+        },
+        {
+          "k_index": 8,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.030351336535576257,
+          "primary_per_eV": 0.030351336535565435,
+          "absolute_per_eV": 1.0821205043143323e-14,
+          "relative": 3.565314176679873e-13
+        },
+        {
+          "k_index": 8,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.7224928558079293,
+          "primary_per_eV": 0.7224928558076973,
+          "absolute_per_eV": 2.320366121466577e-13,
+          "relative": 3.2116111637845436e-13
+        },
+        {
+          "k_index": 8,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.7179079415134815,
+          "primary_per_eV": 0.7179079415138859,
+          "absolute_per_eV": 4.0445424787094453e-13,
+          "relative": 5.633789856371459e-13
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 5.951641925637627,
+          "primary_per_eV": 5.951641925627878,
+          "absolute_per_eV": 9.749534513048275e-12,
+          "relative": 1.6381251820722955e-12
+        },
+        {
+          "k_index": 8,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.2635609269829281,
+          "primary_per_eV": 0.26356092698226874,
+          "absolute_per_eV": 6.593614543248805e-13,
+          "relative": 2.501742052110932e-12
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.0030982809845986675,
+          "primary_per_eV": 0.003098280984598621,
+          "absolute_per_eV": 4.640385298237959e-17,
+          "relative": 1.4977290056341085e-14
+        },
+        {
+          "k_index": 14,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.004801578226172832,
+          "primary_per_eV": 0.004801578226172537,
+          "absolute_per_eV": 2.949029909160572e-16,
+          "relative": 6.141792906936186e-14
+        },
+        {
+          "k_index": 14,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.0073273489272570776,
+          "primary_per_eV": 0.0073273489272568885,
+          "absolute_per_eV": 1.8908485888147197e-16,
+          "relative": 2.5805357539081866e-14
+        },
+        {
+          "k_index": 14,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.009783472233196429,
+          "primary_per_eV": 0.009783472233195957,
+          "absolute_per_eV": 4.718447854656915e-16,
+          "relative": 4.8228765229658597e-14
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.04294084574098519,
+          "primary_per_eV": 0.04294084574096567,
+          "absolute_per_eV": 1.9519108551691033e-14,
+          "relative": 4.5455808368184414e-13
+        },
+        {
+          "k_index": 14,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.36878924014898373,
+          "primary_per_eV": 0.36878924014898934,
+          "absolute_per_eV": 5.6066262743570405e-15,
+          "relative": 1.520279244614617e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1,
+          "energy_eV": -0.06,
+          "lapack_per_eV": 0.0018081058794703615,
+          "primary_per_eV": 0.0018081058794702952,
+          "absolute_per_eV": 6.635317295611287e-17,
+          "relative": 3.66976147301461e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 441,
+          "energy_eV": -0.018749999999999996,
+          "lapack_per_eV": 0.002479432579888033,
+          "primary_per_eV": 0.002479432579888121,
+          "absolute_per_eV": 8.803721640582296e-17,
+          "relative": 3.550700152927548e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 775,
+          "energy_eV": 0.012562500000000004,
+          "lapack_per_eV": 0.0032849853715410868,
+          "primary_per_eV": 0.0032849853715410057,
+          "absolute_per_eV": 8.109832250191573e-17,
+          "relative": 2.468757492940434e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 961,
+          "energy_eV": 0.03,
+          "lapack_per_eV": 0.003923067816839207,
+          "primary_per_eV": 0.003923067816839008,
+          "absolute_per_eV": 1.9949319973733282e-16,
+          "relative": 5.085132581217356e-14
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1517,
+          "energy_eV": 0.082125,
+          "lapack_per_eV": 0.007640545413199323,
+          "primary_per_eV": 0.007640545413198415,
+          "absolute_per_eV": 9.081277396738585e-16,
+          "relative": 1.18856402332894e-13
+        },
+        {
+          "k_index": 17,
+          "energy_index": 1921,
+          "energy_eV": 0.12,
+          "lapack_per_eV": 0.015739179351350743,
+          "primary_per_eV": 0.01573917935134893,
+          "absolute_per_eV": 1.8110513089197866e-15,
+          "relative": 1.1506643824886396e-13
+        }
+      ]
+    }
+  ]
+}
