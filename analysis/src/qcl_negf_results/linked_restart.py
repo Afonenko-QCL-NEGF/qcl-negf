@@ -82,6 +82,7 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
 
         return {
             "binding": binding,
+            "producer_core": tomllib.loads(file["producer_core_toml"].asstr()[()]),
             "state_sha256": state_digest,
             "energy_axis": axis,
             "energy_weights": energy_weights,

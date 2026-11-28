@@ -189,7 +189,7 @@ function _execute_linked_run(directory, options)
             event["archive_comparisons"] = comparison
             if !isnothing(next)
                 receipt = _write_linked_restart(options.checkpoint,checkpoint,p,next,
-                    previous_step+1,recipe)
+                    previous_step+1,recipe;producer_core=event["core"])
                 event["linked_step"]["receipt"] = receipt
             end
             passed = all(report["transfer_gate_passed"] for report in comparison)

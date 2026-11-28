@@ -13,7 +13,8 @@ function _linked_state_digest(payload, arrays)
     return bytes2hex(SHA.digest!(context))
 end
 
-function _write_linked_restart(path, original, p, next, step, recipe)
+function _write_linked_restart(path, original, p, next, step, recipe;
+        producer_core=_linked_package_revision(QCLNEGF))
     arrays = (p.en,p.we,p.wk,next)
     binding = Dict(
         "schema"=>_LINKED_RESTART_SCHEMA, "input_id"=>original.identity["id"],
@@ -37,6 +38,7 @@ function _write_linked_restart(path, original, p, next, step, recipe)
         HDF5.h5open(temporary,"w") do file
             file["binding_toml"] = payload
             file["state_sha256"] = digest
+            file["producer_core_toml"] = sprint(io->TOML.print(io,producer_core;sorted=true))
             for (name,values) in zip(_LINKED_RESTART_ARRAYS,arrays)
                 file[name] = values
             end

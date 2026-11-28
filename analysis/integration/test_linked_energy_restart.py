@@ -38,6 +38,8 @@ def test_linked_refined_energy_restart(tmp_path):
     first_result = json.loads(first.read_bytes())
     first_read = read_linked_restart(first_checkpoint, block_bytes=128)
     assert first_read["binding"]["step"] == 1
+    assert first_read["producer_core"] == first_result["core"]
+    assert "source_tree_sha256" not in first_read["producer_core"]
     assert first_read["state_sha256"] == first_result["linked_step"]["receipt"]["state_sha256"]
     assert first_read["disk_shape"][2] > 5
     np.testing.assert_array_equal(first_read["radial_nodes_per_nm"], [0.0])
