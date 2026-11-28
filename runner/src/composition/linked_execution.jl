@@ -109,6 +109,29 @@ function _linked_current_state(p, current_midpoints, projected)
     )
 end
 
+function _linked_package_revision(package)
+    identity = Dict("version"=>string(Base.pkgversion(package)))
+    directory = pkgdir(package)
+    try
+        if success(pipeline(`git -C $directory ls-files --error-unmatch Project.toml`;stdout=devnull,stderr=devnull))
+            identity["commit"] = readchomp(`git -C $directory rev-parse HEAD`)
+            return identity
+        end
+    catch error
+        error isa Base.IOError || error isa ProcessFailedException || rethrow()
+    end
+    project = Base.active_project()
+    isnothing(project) && return identity
+    manifest_path = joinpath(dirname(project),"Manifest.toml")
+    isfile(manifest_path) || return identity
+    entries = get(get(TOML.parsefile(manifest_path),"deps",Dict()),string(nameof(package)),[])
+    if length(entries) == 1
+        commit = get(only(entries),"repo-rev","")
+        occursin(r"^[0-9a-fA-F]{40}$",commit) && (identity["commit"]=commit)
+    end
+    return identity
+end
+
 function _execute_linked_run(directory, options)
     start = time_ns()
     former_blas_threads = BLAS.get_num_threads()
@@ -117,9 +140,10 @@ function _execute_linked_run(directory, options)
         event = Dict{String,Any}(
             "schema"=>"qcl-negf-linked-run/v1",
             "input"=>Dict{String,Any}("directory"=>abspath(directory)),
-            "core"=>_package_source_identity(QCLNEGF),
-            "runner"=>_package_source_identity(@__MODULE__),
-            "environment"=>_runtime_toolchain_provenance(),
+            "core"=>_linked_package_revision(QCLNEGF),
+            "runner"=>_linked_package_revision(@__MODULE__),
+            "environment"=>Dict("julia_version"=>string(VERSION),"architecture"=>string(Sys.ARCH),
+                "julia_threads"=>Threads.nthreads(:default),"blas_backend"=>string(BLAS.get_config())),
             "mode"=>merge(copy(options.recipe),Dict("requested_workers"=>options.workers,
                 "requested_chunk_workers"=>options.chunks)),
             "archive_comparisons"=>[], "metrics"=>nothing, "state"=>nothing, "error"=>nothing,
@@ -128,7 +152,7 @@ function _execute_linked_run(directory, options)
             checkpoint = _read_linked_checkpoint(directory)
             merge!(event["input"],checkpoint.identity)
             restored = isnothing(options.resume) ? nothing :
-                _restore_linked_restart(options.resume,checkpoint,event["core"])
+                _restore_linked_restart(options.resume,checkpoint)
             p, seed, previous_step, recipe = isnothing(restored) ?
                 (checkpoint.problem,checkpoint.seed,0,options.recipe) :
                 (restored.p,restored.seed,restored.step,restored.recipe)
@@ -157,8 +181,7 @@ function _execute_linked_run(directory, options)
                     Dict(string(key)=>value for (key,value) in pairs(advanced.adaptation))
                 next = advanced.next
                 event["linked_step"] = Dict(
-                    "energy_axis"=>p.en,"energy_weights"=>p.we,"energy_adaptation"=>adaptation,
-                    "fresh_sha256"=>_linked_array_digest(result.source))
+                    "energy_axis"=>p.en,"energy_weights"=>p.we,"energy_adaptation"=>adaptation)
             end
             event["metrics"] = result.summary
             event["state"] = _linked_current_state(p,checkpoint.current_midpoints,result.projected)
@@ -166,7 +189,7 @@ function _execute_linked_run(directory, options)
             event["archive_comparisons"] = comparison
             if !isnothing(next)
                 receipt = _write_linked_restart(options.checkpoint,checkpoint,p,next,
-                    previous_step+1,recipe,event["core"])
+                    previous_step+1,recipe)
                 event["linked_step"]["receipt"] = receipt
             end
             passed = all(report["transfer_gate_passed"] for report in comparison)

@@ -8,10 +8,9 @@ import h5py
 import numpy as np
 
 
-def _checked_digest(dataset, *, block_bytes: int) -> str:
+def _update_state_digest(digest, dataset, *, block_bytes: int) -> None:
     if dataset.dtype.kind != "f" or dataset.dtype.itemsize != 8:
         raise ValueError(f"expected a float64 restart dataset at {dataset.name}")
-    digest = hashlib.sha256()
 
     def update(values):
         block = np.asarray(values, dtype="<f8", order="C")
@@ -29,7 +28,6 @@ def _checked_digest(dataset, *, block_bytes: int) -> str:
             for ring in range(dataset.shape[1]):
                 for start in range(0, dataset.shape[2], length):
                     update(dataset[channel, ring, start : start + length, :, :])
-    return digest.hexdigest()
 
 
 def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
@@ -38,9 +36,6 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
         raise ValueError("block_bytes must be positive")
     with h5py.File(path, "r") as file:
         payload = file["binding_toml"].asstr()[()]
-        binding_digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-        if binding_digest != file["binding_sha256"].asstr()[()]:
-            raise ValueError("linked restart binding fails SHA-256 validation")
         binding = tomllib.loads(payload)
         if binding["schema"] != "qcl-negf-linked-restart/v1":
             raise ValueError("unsupported linked restart schema")
@@ -57,10 +52,12 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
             raise ValueError("invalid linked radial or source axes")
         if source.shape[:4] != (5, radial.size, energy.size, 2) or source.shape[-1] < 1:
             raise ValueError("linked source differs from its declared axes")
+        digest = hashlib.sha256(payload.encode("utf-8") + b"\0")
         for dataset in (energy, weights, radial, source):
-            key = dataset.name.removeprefix("/")
-            if _checked_digest(dataset, block_bytes=block_bytes) != binding["array_sha256"][key]:
-                raise ValueError(f"linked restart dataset {key} fails SHA-256 validation")
+            _update_state_digest(digest, dataset, block_bytes=block_bytes)
+        state_digest = digest.hexdigest()
+        if state_digest != file["state_sha256"].asstr()[()]:
+            raise ValueError("linked restart state failed SHA-256 validation")
 
         axis = energy[:]
         energy_weights, radial_weights = weights[:], radial[:]
@@ -74,7 +71,7 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
 
         return {
             "binding": binding,
-            "binding_sha256": binding_digest,
+            "state_sha256": state_digest,
             "energy_axis": axis,
             "energy_weights": energy_weights,
             "radial_weights": radial_weights,

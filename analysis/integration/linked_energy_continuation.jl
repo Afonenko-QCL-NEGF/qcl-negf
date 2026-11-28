@@ -64,7 +64,16 @@ first = LT.advance_linked(original.problem,original.seed;mixing=0.4,energy_refin
 second = LT.advance_linked(first.problem,first.next;mixing=0.4,energy_refinement=refinement,
     subdivisions=3,workers=1)
 current = QCLNEGFRunner._linked_current_state(second.problem,original.current_midpoints,second.result.projected)
-continuous = (;fresh=QCLNEGFRunner._linked_array_digest(second.result.source),
-    next=QCLNEGFRunner._linked_array_digest(second.next),
-    profile=second.result.summary["projected_fresh"]["raw_profile_A_cm2"],current)
+recipe = Dict("projector"=>"resonance","solve"=>"full","collision_measure"=>"projected",
+    "order"=>12,"subdivisions"=>3,"mixing"=>0.4,"lo_displacement"=>0.35,"shape_rtol"=>0.3,
+    "shape_atol"=>1e-5,"max_nodes"=>36)
+first_path, second_path = expected*".step1.h5", expected*".step2.h5"
+QCLNEGFRunner._write_linked_restart(first_path,original,first.problem,first.next,1,recipe)
+restored = QCLNEGFRunner._restore_linked_restart(first_path,original)
+restarted = LT.advance_linked(restored.p,restored.seed;mixing=0.4,energy_refinement=refinement,
+    subdivisions=3,workers=1,chunk_workers=2)
+@assert second.result.source == restarted.result.source
+@assert second.next == restarted.next
+QCLNEGFRunner._write_linked_restart(second_path,original,second.problem,second.next,2,recipe)
+continuous = (;profile=second.result.summary["projected_fresh"]["raw_profile_A_cm2"],current)
 open(io->QCLNEGFRunner._light_json(io,continuous),expected,"w")

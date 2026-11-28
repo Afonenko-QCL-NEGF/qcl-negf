@@ -38,7 +38,7 @@ def test_linked_refined_energy_restart(tmp_path):
     first_result = json.loads(first.read_bytes())
     first_read = read_linked_restart(first_checkpoint, block_bytes=128)
     assert first_read["binding"]["step"] == 1
-    assert first_read["binding_sha256"] == first_result["linked_step"]["receipt"]["binding_sha256"]
+    assert first_read["state_sha256"] == first_result["linked_step"]["receipt"]["state_sha256"]
     assert first_read["disk_shape"][2] > 5
     assert first_result["linked_step"]["energy_adaptation"]["inserted_nodes"] > 0
 
@@ -48,8 +48,8 @@ def test_linked_refined_energy_restart(tmp_path):
     second_read = read_linked_restart(second_checkpoint)
     result = json.loads(second.read_bytes())
     assert second_read["binding"]["step"] == 2
-    assert second_read["binding"]["array_sha256"]["next"] == continuous["next"]
-    assert result["linked_step"]["fresh_sha256"] == continuous["fresh"]
+    expected_check = read_linked_restart(expected.with_suffix(".json.step2.h5"))
+    assert second_read["state_sha256"] == expected_check["state_sha256"]
     assert result["state"] == continuous["current"]
     profile = linked_current_profile(second)["current_density"]
     np.testing.assert_allclose(profile, continuous["profile"], atol=1e-13, rtol=1e-11)
@@ -59,10 +59,10 @@ def test_linked_refined_energy_restart(tmp_path):
     shutil.copyfile(first_checkpoint, damaged)
     with h5py.File(damaged, "r+") as file:
         file["next"][0, 0, 0, 0, 0] += 0.5
-    with pytest.raises(ValueError, match="next fails SHA-256"):
+    with pytest.raises(ValueError, match="state failed SHA-256"):
         read_linked_restart(damaged)
     new_checkpoint = tmp_path / "rejected.h5"
     failure = invoke(cli, "run-linked", archive, tmp_path / "rejected.json",
                      "--checkpoint", new_checkpoint, "--resume", damaged, ok=False)
-    assert "next failed SHA-256" in failure.stderr
+    assert "state failed SHA-256" in failure.stderr
     assert not new_checkpoint.exists()
