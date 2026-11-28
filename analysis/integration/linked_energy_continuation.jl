@@ -51,6 +51,7 @@ function fixture(directory)
         density_scale = 1
         target_dimless = 0.05
         coordinates_of_current_midpoints_nm = [0,1,2,3]
+        radial_nodes_per_nm = [0.0]
         """)
 end
 

@@ -21,7 +21,12 @@ function _write_linked_restart(path, original, p, next, step, recipe)
         "representation"=>"affine-causal-source/finite-volume-LO",
         "julia_next_order"=>["packed_hermitian","kinetic_component","energy","ring","channel"],
         "channels"=>string.(collect(COLLISION_CHANNELS)),
+        "kinetic_components"=>["lesser","greater"],
+        "current_cuts_nm"=>original.current_midpoints,
     )
+    if !isnothing(original.radial_nodes)
+        binding["radial_nodes_per_nm"] = original.radial_nodes
+    end
     payload = sprint(io->TOML.print(io,binding;sorted=true))
     digest = _linked_state_digest(payload,arrays)
     target = abspath(path)
@@ -53,6 +58,11 @@ function _restore_linked_restart(path, original)
         binding["julia_next_order"] == ["packed_hermitian","kinetic_component","energy","ring","channel"] &&
             binding["channels"] == string.(collect(COLLISION_CHANNELS)) ||
             error("Linked restart has incompatible packed axes")
+        binding["kinetic_components"] == ["lesser","greater"] ||
+            error("Linked restart has incompatible kinetic components")
+        binding["current_cuts_nm"] == original.current_midpoints &&
+            get(binding,"radial_nodes_per_nm",nothing) == original.radial_nodes ||
+            error("Linked restart coordinate grid differs")
         binding["representation"] == "affine-causal-source/finite-volume-LO" ||
             error("Unsupported linked restart representation")
         recipe = binding["recipe"]

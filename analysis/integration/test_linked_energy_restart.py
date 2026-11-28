@@ -40,6 +40,8 @@ def test_linked_refined_energy_restart(tmp_path):
     assert first_read["binding"]["step"] == 1
     assert first_read["state_sha256"] == first_result["linked_step"]["receipt"]["state_sha256"]
     assert first_read["disk_shape"][2] > 5
+    np.testing.assert_array_equal(first_read["radial_nodes_per_nm"], [0.0])
+    np.testing.assert_array_equal(first_read["current_cuts_nm"], [0, 1, 2, 3])
     assert first_result["linked_step"]["energy_adaptation"]["inserted_nodes"] > 0
 
     invoke(cli, "run-linked", archive, second, "--checkpoint", second_checkpoint, "--resume", first_checkpoint,

@@ -88,6 +88,14 @@ function _read_linked_checkpoint(directory)
     length(current_midpoints) == nz+1 && all(isfinite,current_midpoints) &&
         issorted(current_midpoints) ||
         throw(ArgumentError("Archive current cut coordinates do not match the linked geometry"))
+    radial_nodes = if haskey(spec,"radial_nodes_per_nm")
+        nodes = Float64.(spec["radial_nodes_per_nm"])
+        length(nodes)==nk && all(x->isfinite(x) && x>=0,nodes) && all(>(0),diff(nodes)) ||
+            throw(ArgumentError("Linked radial nodes differ from their declared measure"))
+        nodes
+    else
+        nothing
+    end
     identity = Dict{String,Any}("device"=>spec["device"],"temperature_K"=>spec["physical_T_K"],
         "input_spec_sha256"=>spec_digest,"input_seed_sha256"=>seed_digest,
         "source_geometry_model_sha256"=>spec["source_model_sha"],
@@ -111,7 +119,7 @@ function _read_linked_checkpoint(directory)
         get(restart,"next_seed_sha256",seed_digest) == seed_digest ||
             error("Packed seed SHA-256 differs from the archived restart")
     end
-    return (;problem,seed,identity,current_midpoints)
+    return (;problem,seed,identity,current_midpoints,radial_nodes)
 end
 
 function _linked_packed_reference_errors(reference_file, source, problem)
