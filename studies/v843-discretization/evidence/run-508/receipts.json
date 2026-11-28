@@ -1,0 +1,327 @@
+{
+  "launches": [
+    {
+      "cases": 2,
+      "cpus_requested_per_host": {
+        "dell": [
+          0,
+          0
+        ],
+        "qcl-condor": [
+          10,
+          22528
+        ]
+      },
+      "dag_id": "500.0",
+      "dag_sha256": "57821020e69e3ad229beff6394f6a288179a6cbcead01dd9b0869603699c4c82",
+      "frozen_plan_sha256": "100f4a283b76f3b57db5ca19aaa819809b137196cbfee44d4c8f6e7241e12a82",
+      "manifest_sha256": "2f005f5ca3a757dd5714b419b5996f9f621dcfafb05755e9d35defc5800dcaeb",
+      "package_sha256": "f5496e014dd0bd4e41fe1fda751a4ba9bb4ce14c94afaffb7d498debea5e6c95",
+      "stage": "A-first-paired-a01",
+      "submit_exit_code": 0,
+      "submitted_minsk": "2026-11-28T18:15:57+03:00",
+      "submitted_utc": "2026-11-28T15:15:57+00:00"
+    },
+    {
+      "cases": 1,
+      "cpus_requested_per_host": {
+        "dell": [
+          0,
+          0
+        ],
+        "qcl-condor": [
+          1,
+          4096
+        ]
+      },
+      "dag_id": "503.0",
+      "dag_sha256": "4209fce90403e34fbac57fc9dd027ced5376ddc0d55e8d754b7c33ee6701999d",
+      "frozen_plan_sha256": "100f4a283b76f3b57db5ca19aaa819809b137196cbfee44d4c8f6e7241e12a82",
+      "manifest_sha256": "5a21ec2f2872fdb8ec65d0cd4a4d72cf8e550f2de96b507c1ee8b46cd3e3f770",
+      "package_sha256": "6bf9b3437a0975b429e984d5182912c6429e81ff4f27bcfd04726dc06a13fb61",
+      "stage": "A-native-seed-a01",
+      "submit_exit_code": 0,
+      "submitted_minsk": "2026-11-28T18:20:05+03:00",
+      "submitted_utc": "2026-11-28T15:20:05+00:00"
+    },
+    {
+      "cases": 2,
+      "cpus_requested_per_host": {
+        "dell": [
+          0,
+          0
+        ],
+        "qcl-condor": [
+          10,
+          22528
+        ]
+      },
+      "dag_id": "505.0",
+      "dag_sha256": "57821020e69e3ad229beff6394f6a288179a6cbcead01dd9b0869603699c4c82",
+      "frozen_plan_sha256": "100f4a283b76f3b57db5ca19aaa819809b137196cbfee44d4c8f6e7241e12a82",
+      "manifest_sha256": "ef86ee55f91ca8f89f7fd6e9318978f39ab96174f5714f673cb6024fe1cfe641",
+      "package_sha256": "c9138b29016847e1f0ac29fa7e54f41da954560285d1592b0583f44aee7606bc",
+      "stage": "A-first-paired-a02",
+      "submit_exit_code": 0,
+      "submitted_minsk": "2026-11-28T18:22:35+03:00",
+      "submitted_utc": "2026-11-28T15:22:35+00:00"
+    },
+    {
+      "cases": 2,
+      "cpus_requested_per_host": {
+        "dell": [
+          0,
+          0
+        ],
+        "qcl-condor": [
+          10,
+          36864
+        ]
+      },
+      "dag_id": "508.0",
+      "dag_sha256": "dc346acf613a8ddac7b65a804c7669e9db46c465dd0dafeb825be38a8ed505ad",
+      "frozen_plan_sha256": "100f4a283b76f3b57db5ca19aaa819809b137196cbfee44d4c8f6e7241e12a82",
+      "manifest_sha256": "ddcf55f02d107a2a984ee8092f49aad2bee77c4287ed65e351e87a94d69f82db",
+      "package_sha256": "07033b3929cbcea4819cd8e0f24433472e91422a89594211524647210c968b65",
+      "stage": "A-first-paired-a03",
+      "submit_exit_code": 0,
+      "submitted_minsk": "2026-11-28T18:32:56+03:00",
+      "submitted_utc": "2026-11-28T15:32:56+00:00"
+    }
+  ],
+  "terminal_waves": {
+    "A-first-paired-a01": {
+      "missing": [],
+      "returns": [
+        {
+          "case": "a2-first-s32_n256",
+          "content_sha256": {
+            "./exit-code.txt": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+            "./runtime.txt": "32c7f10cbf22f900dcd3b089924df5c10ab6fb6095127f992dc9b4322402a21d",
+            "./stderr.log": "22d58e9053413018e798295cab803114dbbf67cfde37308b11f5ed2232bfeb3a",
+            "./stdout.log": "a6f4adf4fcc780af060a7a590b5ae9fb9a165dc6ca97730f8edc39b1068a9404",
+            "./time.txt": "3d2a0c8f69594fb45446444f9f6d40740a1a135d7347fb797688570f7d638bd2"
+          },
+          "exit_code": 1,
+          "packet_sha256": "d548ac6e0b29a86e8385142641852215b38aea6c35f5c4fa49b67b8c25b04552",
+          "runtime": {
+            "assigned": "qcl-condor",
+            "case": "a2-first-s32_n256",
+            "ended": "2026-11-28T15:16:52Z",
+            "host": "qcl-condor",
+            "started": "2026-11-28T15:16:04Z"
+          },
+          "scheduler": {
+            "ClusterId": 502,
+            "CompletionDate": 1795879012,
+            "ExitCode": 1,
+            "JobCurrentStartDate": 1795878963,
+            "JobCurrentStartExecutingDate": 1795878964,
+            "JobStatus": 4,
+            "LastRemoteHost": "slot1_4@qcl-condor",
+            "MemoryUsage": "/Expr(((ResidentSetSize + 1023) / 1024))/",
+            "ProcId": 0,
+            "QclV843MatrixCase": "a2-first-s32_n256",
+            "RemoteSysCpu": 0.0,
+            "RemoteUserCpu": 45.0,
+            "RequestCpus": 5,
+            "RequestMemory": 11264,
+            "ResidentSetSize": 250000
+          },
+          "timing": {
+            "system_seconds": 0.793,
+            "user_seconds": 45.289,
+            "wall_seconds": 46.076
+          }
+        },
+        {
+          "case": "a2-first-u32",
+          "content_sha256": {
+            "./exit-code.txt": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+            "./runtime.txt": "a2a6b5b7ce57744fd3d06448b142a4aa6ad22334b1dea3054c993cff19dbbfe0",
+            "./stderr.log": "51d06fea3114d34f2ae4f74e783016f805369378f245896d0d9dc995831a15a1",
+            "./stdout.log": "a6f4adf4fcc780af060a7a590b5ae9fb9a165dc6ca97730f8edc39b1068a9404",
+            "./time.txt": "32c42e98220377511698ff789b00c8d026ca92d58fd421275f802baabd2b6e5a"
+          },
+          "exit_code": 1,
+          "packet_sha256": "a278103dd2a88502af8120eb278b3a7835111e1109f1922169b5754ec9c13fdd",
+          "runtime": {
+            "assigned": "qcl-condor",
+            "case": "a2-first-u32",
+            "ended": "2026-11-28T15:16:51Z",
+            "host": "qcl-condor",
+            "started": "2026-11-28T15:16:04Z"
+          },
+          "scheduler": {
+            "ClusterId": 501,
+            "CompletionDate": 1795879011,
+            "ExitCode": 1,
+            "JobCurrentStartDate": 1795878963,
+            "JobCurrentStartExecutingDate": 1795878963,
+            "JobStatus": 4,
+            "LastRemoteHost": "slot1_1@qcl-condor",
+            "MemoryUsage": "/Expr(((ResidentSetSize + 1023) / 1024))/",
+            "ProcId": 0,
+            "QclV843MatrixCase": "a2-first-u32",
+            "RemoteSysCpu": 0.0,
+            "RemoteUserCpu": 45.0,
+            "RequestCpus": 5,
+            "RequestMemory": 11264,
+            "ResidentSetSize": 250000
+          },
+          "timing": {
+            "system_seconds": 0.828,
+            "user_seconds": 45.14,
+            "wall_seconds": 45.96
+          }
+        }
+      ]
+    },
+    "A-first-paired-a02": {
+      "missing": [
+        "a2-first-s32_n256",
+        "a2-first-u32"
+      ],
+      "returns": []
+    },
+    "A-first-paired-a03": {
+      "missing": [],
+      "returns": [
+        {
+          "case": "a2-first-s32_n256",
+          "content_sha256": {
+            "./checkpoint.h5": "9fc3516c6cb34a7ba57b0ebcce87b5cc11f69c17fcd1204d67ea7ec37db3bcd1",
+            "./exit-code.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+            "./runtime.txt": "82e2dc5780493f8f56ccf4dcaa5e276aca671f661061283f2ea34e030a0ceac3",
+            "./stderr.log": "5042bc1bf32b123e957b186a88a628535930e5f08596c479ff0f5e96a3e116ac",
+            "./stdout.log": "a6f4adf4fcc780af060a7a590b5ae9fb9a165dc6ca97730f8edc39b1068a9404",
+            "./time.txt": "d863dc9727c451e6031f8a2670bc9f83f45e39fefc634a50c0d114fe68fd0208",
+            "./trajectory.jsonl": "f6bdd4b33d6c55b94c4fb56bf93196dbc73488120b587bc3b8c4aa01eb1848be"
+          },
+          "exit_code": 0,
+          "packet_sha256": "f2d38e6c08fc6e86e78345cf7794964de40dc396dbcf8271a43f4751b7ede4a2",
+          "runtime": {
+            "assigned": "qcl-condor",
+            "case": "a2-first-s32_n256",
+            "ended": "2026-11-28T15:41:15Z",
+            "host": "qcl-condor",
+            "started": "2026-11-28T15:33:05Z"
+          },
+          "scheduler": {
+            "ClusterId": 510,
+            "CompletionDate": 1795880484,
+            "ExitCode": 0,
+            "JobCurrentStartDate": 1795879983,
+            "JobCurrentStartExecutingDate": 1795879985,
+            "JobStatus": 4,
+            "LastRemoteHost": "slot1_2@qcl-condor",
+            "MemoryUsage": "/Expr(((ResidentSetSize + 1023) / 1024))/",
+            "ProcId": 0,
+            "QclV843MatrixCase": "a2-first-s32_n256",
+            "RemoteSysCpu": 14.0,
+            "RemoteUserCpu": 1796.0,
+            "RequestCpus": 5,
+            "RequestMemory": 18432,
+            "ResidentSetSize": 12500000
+          },
+          "timing": {
+            "system_seconds": 14.137,
+            "user_seconds": 1789.45,
+            "wall_seconds": 488.659
+          }
+        },
+        {
+          "case": "a2-first-u32",
+          "content_sha256": {
+            "./checkpoint.h5": "6d1cbd8aaa6ee379cddbab90165e8383f15405a9f2b9beb1a5d1924fde0f0bea",
+            "./exit-code.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+            "./runtime.txt": "9fed8eb673c9b55775a9d777d366ce9714ad35c9fbc3a4dae81cae2dfdb05080",
+            "./stderr.log": "9799f2fa915e6abf1296b0cf0c2c1af0ec4f971d0fd98a4b7c7cbc423bcac5a2",
+            "./stdout.log": "a6f4adf4fcc780af060a7a590b5ae9fb9a165dc6ca97730f8edc39b1068a9404",
+            "./time.txt": "696f0ff767f9d587dab6fad5253ee1de54898f3442b2a7ff018aec612b745768",
+            "./trajectory.jsonl": "09fb9152f1543a008c9e98ea2f38e09a5dc2ba8e4dee595c170ad88d08543391"
+          },
+          "exit_code": 0,
+          "packet_sha256": "306f073ff85c0ca6073beb1a3bc966f6c9ce793b3f49876508af9da9b24ac68c",
+          "runtime": {
+            "assigned": "qcl-condor",
+            "case": "a2-first-u32",
+            "ended": "2026-11-28T15:41:17Z",
+            "host": "qcl-condor",
+            "started": "2026-11-28T15:33:05Z"
+          },
+          "scheduler": {
+            "ClusterId": 509,
+            "CompletionDate": 1795880486,
+            "ExitCode": 0,
+            "JobCurrentStartDate": 1795879983,
+            "JobCurrentStartExecutingDate": 1795879984,
+            "JobStatus": 4,
+            "LastRemoteHost": "slot1_1@qcl-condor",
+            "MemoryUsage": "/Expr(((ResidentSetSize + 1023) / 1024))/",
+            "ProcId": 0,
+            "QclV843MatrixCase": "a2-first-u32",
+            "RemoteSysCpu": 17.0,
+            "RemoteUserCpu": 1802.0,
+            "RequestCpus": 5,
+            "RequestMemory": 18432,
+            "ResidentSetSize": 12500000
+          },
+          "timing": {
+            "system_seconds": 17.475,
+            "user_seconds": 1794.954,
+            "wall_seconds": 490.744
+          }
+        }
+      ]
+    },
+    "A-native-seed-a01": {
+      "missing": [],
+      "returns": [
+        {
+          "case": "a2-native-common-seed",
+          "content_sha256": {
+            "./checkpoint.h5": "271bfa35c69948340bf9778fb3dff78b3fb734f17bd0052dd430f2ba39219690",
+            "./exit-code.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+            "./runtime.txt": "499cb7e369122bed9757b55200bbb557427cdcce937b9d5deb28a3b5f302f0d1",
+            "./seed.toml": "a4bc17f0a5b23ef985504957aa42fafe5942a11dfc7c9797f3f264f46b55c937",
+            "./stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "./stdout.log": "a6f4adf4fcc780af060a7a590b5ae9fb9a165dc6ca97730f8edc39b1068a9404",
+            "./time.txt": "f008c0e6994fc46e084ed71f5887b03bf36b22954159608b867ca23e6172268a"
+          },
+          "exit_code": 0,
+          "packet_sha256": "b18eb71a81c018b904ba5042764ce97f4f3fe3abe8abcd1c28810a95e78e50b0",
+          "runtime": {
+            "assigned": "qcl-condor",
+            "case": "a2-native-common-seed",
+            "ended": "2026-11-28T15:21:15Z",
+            "host": "qcl-condor",
+            "started": "2026-11-28T15:20:23Z"
+          },
+          "scheduler": {
+            "ClusterId": 504,
+            "CompletionDate": 1795879279,
+            "ExitCode": 0,
+            "JobCurrentStartDate": 1795879223,
+            "JobCurrentStartExecutingDate": 1795879223,
+            "JobStatus": 4,
+            "LastRemoteHost": "slot1_1@qcl-condor",
+            "MemoryUsage": "/Expr(((ResidentSetSize + 1023) / 1024))/",
+            "ProcId": 0,
+            "QclV843MatrixCase": "a2-native-common-seed",
+            "RemoteSysCpu": 0.0,
+            "RemoteUserCpu": 50.0,
+            "RequestCpus": 1,
+            "RequestMemory": 4096,
+            "ResidentSetSize": 250000
+          },
+          "timing": {
+            "system_seconds": 0.809,
+            "user_seconds": 48.506,
+            "wall_seconds": 52.165
+          }
+        }
+      ]
+    }
+  }
+}
