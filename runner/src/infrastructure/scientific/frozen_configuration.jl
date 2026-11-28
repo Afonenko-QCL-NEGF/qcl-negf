@@ -49,6 +49,10 @@ function _freeze_configuration(config::ResolvedRunConfiguration)
     data["production"]["physics_markers"] = _frozen_fields(config.production.physics_markers)
     data["kernel_construction"]["impurity_angular_tolerance"] =
         config.kernels.impurity_angular_tolerance
+    if !isnothing(config.kernels.longitudinal_relative_tolerance)
+        data["kernel_construction"]["longitudinal_relative_tolerance"] =
+            config.kernels.longitudinal_relative_tolerance
+    end
     for field in (:occupation_normalization, :embedding, :embedding_periods)
         data["algorithms"][String(field)] = _frozen_scalar(getproperty(config.algorithms, field))
     end

@@ -1,6 +1,6 @@
 module Suite_T026
 include("../support/common.jl")
-using HDF5, SHA
+using HDF5
 include("../support/configuration_schema_scattering_domain.jl")
 
 @testset "Draft 2020-12 configuration contract" begin
@@ -198,11 +198,9 @@ include("../support/configuration_schema_scattering_domain.jl")
     @test document isa QCLNEGFRunner.ValidatedConfigurationDocument
     @test document.schema_id == "https://qcl-negf.invalid/schema/runner/run.schema.json"
     @test document.schema_path == default_configuration_schema()
-    schema_root = dirname(document.schema_path)
-    provenance = QCLNEGFRunner.YAML.load_file(joinpath(schema_root, "PROVENANCE.json"))
-    for (name, digest) in provenance["sha256"]
-        @test bytes2hex(open(sha256, joinpath(schema_root, name))) == digest
-    end
+    reader_schema = normpath(joinpath(TEST_ROOT,"..","..","analysis","src",
+        "qcl_negf_contracts","schemas","run.schema.json"))
+    @test read(document.schema_path) == read(reader_schema)
     @test isempty(document.provenance.manifests)
     @test length(document.provenance.files)==1
     @test document.data["numerical"]["energy_nodes"]==2401

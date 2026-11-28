@@ -60,6 +60,14 @@ The nullable `converged` field mirrors the solver's joint convergence and
 final validation flag. The iterative field reports the iteration assessment.
 Payloads use the `qcl-negf.results.v1` contract set and native HDF5 `4.0`.
 
+## Состояние продолжения LinkedTransport
+
+`qcl_negf_results.linked_restart.read_linked_restart` проверяет сохранённые
+оси и меру, схему смешанного состояния `/next` и одну контрольную сумму
+checkpoint. Читатель проходит матрицу порциями. Ток свежего поля
+включён в JSON шага и независимо восстанавливается функцией
+`qcl_negf_results.current.linked_current_profile`.
+
 ## Modules
 
 - `export`, `multipart`, `diagnostic_archive`: verified snapshots and transport.

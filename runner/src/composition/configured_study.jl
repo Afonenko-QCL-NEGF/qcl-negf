@@ -761,7 +761,15 @@ end
 function _numerical_with_axis(n::NumericalParameters, axis::Symbol, value::Int)
     axis in (:spatial_nodes, :energy_nodes, :momentum_nodes, :angular_nodes) ||
         throw(ArgumentError("unknown convergence axis: $(axis)"))
+    if axis === :spatial_nodes && !isnothing(n.spatial_layer_cells) && value != n.N_z
+        throw(ArgumentError("spatial convergence with a fitted mesh requires explicit cell counts for each level"))
+    end
+    if axis === :momentum_nodes && !isnothing(n.radial_fractions) && value != n.N_k
+        throw(ArgumentError("radial convergence with a nonuniform mesh requires explicit fractions for each level"))
+    end
     return NumericalParameters(
+        spatial_layer_cells=n.spatial_layer_cells,
+        radial_fractions=n.radial_fractions,
         N_z = axis === :spatial_nodes ? value : n.N_z,
         N_b = n.N_b,
         P_basis = n.P_basis,

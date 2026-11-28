@@ -530,9 +530,18 @@ function _parse_numerical(mapping)
             "longitudinal_momentum_nodes",
             "seed_broadening",
         ),
+        optional=("radial_fractions","spatial_layer_cells"),
     )
+    radial = get(mapping,"radial_fractions",nothing)
+    cells = get(mapping,"spatial_layer_cells",nothing)
     return try
         NumericalParameters(
+            radial_fractions = isnothing(radial) ? nothing :
+                [_real(value,"$path.radial_fractions[$i]") for (i,value) in
+                    pairs(_array(radial,"$path.radial_fractions"))],
+            spatial_layer_cells = isnothing(cells) ? nothing :
+                [_integer(value,"$path.spatial_layer_cells[$i]";minimum=1) for (i,value) in
+                    pairs(_array(cells,"$path.spatial_layer_cells"))],
             N_z = _integer(mapping["spatial_nodes"], "$path.spatial_nodes"),
             N_b = _integer(mapping["basis_states"], "$path.basis_states"),
             P_basis = _integer(mapping["basis_periods"], "$path.basis_periods"),
@@ -993,7 +1002,7 @@ function _parse_kernels(mapping)
             "angular_validation_pairs",
             "strict",
         ),
-        optional = ("impurity_angular_tolerance",),
+        optional = ("impurity_angular_tolerance","longitudinal_relative_tolerance"),
     )
     fractions_input = _array(mapping["validation_fractions"], "$path.validation_fractions")
     length(fractions_input) == 3 || _configuration_error(
@@ -1004,7 +1013,11 @@ function _parse_kernels(mapping)
         _real(value, "$path.validation_fractions[$index]") for
         (index, value) in pairs(fractions_input)
     )
+    longitudinal = get(mapping,"longitudinal_relative_tolerance",nothing)
     options = ProductionKernelOptions(
+        longitudinal_relative_tolerance = isnothing(longitudinal) ? nothing :
+            _real(longitudinal,"$path.longitudinal_relative_tolerance";
+                minimum=0.0,minimum_open=true,maximum=1.0,maximum_open=true),
         impurity_angular_tolerance = _real(
             get(mapping, "impurity_angular_tolerance", 1e-5),
             "$path.impurity_angular_tolerance";
@@ -1107,7 +1120,7 @@ function _parse_algorithms(mapping, solver_backend::Symbol)
         kernel_build = _choice(
             mapping["kernel_build"],
             "$path.kernel_build",
-            (:direct, :tabulated, :adaptive_direct),
+            (:direct, :tabulated, :adaptive_direct, :adaptive_all_angles),
         ),
         mixing = _choice(mapping["mixing"], "$path.mixing", (:linear, :anderson)),
         localization = _choice(
@@ -1788,6 +1801,20 @@ function _resolve_configuration(mapping::Dict{String,Any}, provenance)
         execution.solver_backend,
     )
     impact = algorithm_impact(algorithms)
+    if !isnothing(kernels.longitudinal_relative_tolerance)
+        scattering.LO || _configuration_error("kernel_construction.longitudinal_relative_tolerance",
+            "adaptive qz requires enabled LO scattering")
+        isodd(numerical.N_qz) && numerical.N_qz >= 5 ||
+            _configuration_error("numerical.N_qz","adaptive qz requires an odd N_qz of at least five")
+        impact === :physics_preserving && (impact = :controlled_numerical)
+    end
+    if !isnothing(numerical.spatial_layer_cells)
+        length(numerical.spatial_layer_cells) == length(physical.layers) ||
+            _configuration_error("numerical.spatial_layer_cells","cell counts must match the physical layers")
+    end
+    if !isnothing(numerical.radial_fractions) || !isnothing(numerical.spatial_layer_cells)
+        impact === :physics_preserving && (impact = :controlled_numerical)
+    end
     classification = run[3]
     if classification in (:reference, :computationally_equivalent) &&
        impact !== :physics_preserving
