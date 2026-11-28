@@ -24,7 +24,7 @@ include("composition/production_solver_adapter.jl")
 include("composition/production_workflow.jl")
 
 module QCLConfiguration
-using Unitful
+using Unitful: Unitful, @u_str
 import ..QCLDomain:
     AlgorithmOptions,
     DomainAdaptationPolicy,
@@ -878,8 +878,11 @@ include("infrastructure/persistence/linked_archive.jl")
 include("infrastructure/persistence/linked_historical_checkpoint.jl")
 include("infrastructure/persistence/linked_restart.jl")
 include("composition/linked_execution.jl")
+include("composition/linked_cold_input.jl")
 include("composition/linked_study.jl")
-export resolve_linked_study, run_linked_study
+include("infrastructure/scientific/author_inputs.jl")
+export scientific_variant_grid
+export resolve_linked_study, run_linked_study, freeze_linked_input
 include("cli.jl")
 export execute_scientific_plan_staged, stage_result_tree, main
 end # module QCLNEGFRunner

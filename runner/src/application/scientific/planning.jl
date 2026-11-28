@@ -65,7 +65,9 @@ end
 function _resolved_lo_temperature(definition, configuration, temperature, index)
     definition.lo_temperatures === nothing || return definition.lo_temperatures[index]
     physical = configuration.physical
-    return physical.Tᴸᴼ == physical.Tᴸ ? temperature : _kelvin(physical.Tᴸᴼ)
+    definition.lo_thermostat === :fixed && return _kelvin(physical.Tᴸᴼ)
+    tied = definition.lo_thermostat === :lattice || physical.Tᴸᴼ == physical.Tᴸ
+    return tied ? temperature : _kelvin(physical.Tᴸᴼ)
 end
 
 """Собрать паспорт точки по физическим осям. Шаблон запуска может охватывать всю ветвь."""

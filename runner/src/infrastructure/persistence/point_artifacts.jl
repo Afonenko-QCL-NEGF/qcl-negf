@@ -602,6 +602,7 @@ function commit_point_artifacts(
     terminal_status = _point_process(solution),
     scientific_status = _solution_point_status(terminal_status, solution),
     checkpoint_metadata = Dict{String,Any}(),
+    strict_build::Bool = false,
 )
     _validate_point_scientific_status(scientific_status; process = terminal_status)
     checkpoint_started=time_ns()
@@ -646,6 +647,7 @@ function commit_point_artifacts(
                 algorithms,
                 identity,
                 artifact_role = role,
+                strict_build,
             )
             push!(
                 artifacts,

@@ -67,8 +67,9 @@ function execute_scientific_plan_staged(
     output::AbstractString;
     execution_id::Union{Nothing,AbstractString}=nothing,
     scratch_root::Union{Nothing,AbstractString}=nothing,
+    strict_build::Bool=false,
 )
-    scratch_root === nothing && return execute_scientific_plan(plan, output; execution_id)
+    scratch_root === nothing && return execute_scientific_plan(plan, output; execution_id, strict_build)
     isabspath(scratch_root) || throw(ArgumentError("scratch root must be absolute"))
     destination = abspath(output)
     (ispath(destination) || islink(destination)) &&
@@ -77,7 +78,7 @@ function execute_scientific_plan_staged(
     workspace = mktempdir(scratch_root; prefix="qcl-negf-", cleanup=false)
     local_result = joinpath(workspace, "result")
     try
-        result = execute_scientific_plan(plan, local_result; execution_id, resume=false)
+        result = execute_scientific_plan(plan, local_result; execution_id, resume=false, strict_build)
         stage_result_tree(local_result, destination)
         rm(workspace; recursive=true)
         return result

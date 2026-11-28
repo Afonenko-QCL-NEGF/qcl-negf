@@ -256,6 +256,7 @@ function _parse_scientific_definition(document, source)
             ScientificVariant[],
             Float64[],
             nothing,
+            :inferred,
             ScientificBranch[],
             policies,
             outputs,
@@ -323,13 +324,18 @@ function _parse_scientific_definition(document, source)
         throw(ArgumentError("duplicate variant id"))
     axes=_keys_input(
         _mapping_input(get(data, "axes", Dict()), "axes"),
-        ("temperatures", "lo_temperatures", "voltages", "branches"),
+        ("temperatures", "lo_temperatures", "lo_thermostat", "voltages", "branches"),
         "axes",
     )
     temperatures=_axis_values(
         get(axes, "temperatures", nothing),
         :temperature,
     )
+    lo_thermostat = Symbol(get(axes,"lo_thermostat","inferred"))
+    lo_thermostat in (:fixed,:lattice,:inferred) ||
+        throw(ArgumentError("unknown LO thermostat mode"))
+    haskey(axes,"lo_thermostat") && haskey(axes,"lo_temperatures") &&
+        throw(ArgumentError("choose either LO thermostat mode or an explicit LO temperature axis"))
     lo_temperatures = if haskey(axes, "lo_temperatures")
         values = _axis_values(axes["lo_temperatures"], :temperature)
         length(values) in (1, length(temperatures)) ||
@@ -392,6 +398,7 @@ function _parse_scientific_definition(document, source)
         variants,
         temperatures,
         lo_temperatures,
+        lo_thermostat,
         branches,
         policies,
         outputs,
@@ -445,7 +452,9 @@ function resolve_scientific_configuration(
     physical = raw["physical"]
     lattice = _untyped_quantity(physical["lattice_temperature"], "physical.lattice_temperature")
     phonon = _untyped_quantity(physical["lo_temperature"], "physical.lo_temperature")
-    if definition.lo_temperatures !== nothing || lattice == phonon
+    tied = definition.lo_thermostat === :lattice ||
+        (definition.lo_thermostat === :inferred && lattice == phonon)
+    if definition.lo_temperatures !== nothing || tied
         lo_K = definition.lo_temperatures === nothing ?
                first(definition.temperatures) : first(definition.lo_temperatures)
         _deep_merge!(raw, Dict{String,Any}(

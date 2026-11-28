@@ -218,6 +218,7 @@ struct ScientificDefinition
     variants::Vector{ScientificVariant}
     temperatures::Vector{Float64}
     lo_temperatures::Union{Nothing,Vector{Float64}}
+    lo_thermostat::Symbol
     branches::Vector{ScientificBranch}
     policies::ScientificPolicies
     outputs::ScientificOutputs
