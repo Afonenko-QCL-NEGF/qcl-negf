@@ -12,7 +12,7 @@ function _linked_study_options(source)
         key isa String && occursin(r"^[a-z][a-z0-9-]*$", key) ||
             throw(ArgumentError("invalid linked study option: $key"))
         key in ("checkpoint", "resume", "action", "historical-recipe", "reference",
-            "spatial-target", "radial-target") &&
+            "spatial-target", "radial-target","kernel-target") &&
             throw(ArgumentError("linked study sets $key through declared input or dependencies"))
         value isa Union{AbstractString,Integer,AbstractFloat} && !(value isa Bool) ||
             throw(ArgumentError("linked study option $key requires a scalar value"))
@@ -24,7 +24,7 @@ end
 function _linked_cold_settings(raw)
     raw isa AbstractDict || throw(ArgumentError("linked cold input must be a table"))
     allowed = ("study","causal_anchor","localization","local_rank","projection_tolerance",
-        "roughness","angular_tolerance","angular_depth","numerical")
+        "roughness","angular_tolerance","angular_depth","longitudinal_tolerance","numerical")
     all(in(allowed),keys(raw)) || throw(ArgumentError("unknown linked cold input field"))
     get(raw,"causal_anchor",nothing) == "zero" ||
         throw(ArgumentError("linked cold study must explicitly declare the zero causal anchor"))
@@ -36,6 +36,10 @@ function _linked_cold_settings(raw)
     angular = get(raw,"angular_tolerance",nothing)
     isnothing(angular) || (angular isa Real && !(angular isa Bool) && 0 < angular < 1) ||
         throw(ArgumentError("invalid linked cold angular tolerance"))
+    longitudinal = get(raw,"longitudinal_tolerance",nothing)
+    isnothing(longitudinal) ||
+        (longitudinal isa Real && !(longitudinal isa Bool) && 0 < longitudinal < 1) ||
+        throw(ArgumentError("invalid linked cold longitudinal tolerance"))
     depth = get(raw,"angular_depth",14)
     depth isa Int && depth>=1 || throw(ArgumentError("invalid linked cold angular depth"))
     numerical = get(raw,"numerical",Dict{String,Any}())
@@ -45,7 +49,7 @@ function _linked_cold_settings(raw)
     return (;numerical=Dict{String,Any}(numerical),local_rank=rank,projection_tolerance=Float64(tolerance),
         localization=Symbol(get(raw,"localization","pzp_tails")),
         roughness=Symbol(get(raw,"roughness","gaussian")),
-        angular_tolerance=angular,angular_depth=depth)
+        angular_tolerance=angular,angular_depth=depth,longitudinal_tolerance=longitudinal)
 end
 
 """

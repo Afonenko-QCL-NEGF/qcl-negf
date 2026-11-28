@@ -7,8 +7,11 @@ configuration:
   catalog: ../v843-spectrum/devices.yaml
   device: dupont-v843
   overrides:
+    run:
+      classification: controlled_numerical
     numerical:
       spatial_nodes: 144
+      spatial_layer_cells: [18, 25, 4, 27, 9, 34, 4, 23]
       basis_states: 11
       basis_periods: 5
       energy_min: -650 meV

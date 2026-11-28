@@ -1,0 +1,129 @@
+added_rank = 1
+cells = 32
+hop_tolerance = 1.0e-10
+mode = "small_control"
+old_rank = 2
+orthogonality = 9.118082636317643e-15
+periods = 3
+spectral_residual = 5.333405382757445e-14
+
+[[comparisons]]
+added_overlap_minimum = 0.9821005090112673
+direction = -1
+old_overlap_minimum = 0.9989928274482421
+radial_ring = 1
+
+    [comparisons.added]
+    absolute_eV = 0.0025487233155126326
+    reference_norm_eV = 0.0027821940747403268
+    relative_with_floor = 0.9160839420415038
+
+    [comparisons.couplings]
+    absolute_eV = 0.00016302807527087573
+    reference_norm_eV = 0.010686142525018457
+    relative_with_floor = 0.015256026661556637
+
+    [comparisons.old]
+    absolute_eV = 8.547636114658678e-5
+    reference_norm_eV = 0.03066095654520189
+    relative_with_floor = 0.0027877917318258915
+[[comparisons]]
+added_overlap_minimum = 0.9821005090112673
+direction = -1
+old_overlap_minimum = 0.9989928274482421
+radial_ring = 2
+
+    [comparisons.added]
+    absolute_eV = 0.0025717575115469654
+    reference_norm_eV = 0.05307163607500496
+    relative_with_floor = 0.04845822932446171
+
+    [comparisons.couplings]
+    absolute_eV = 0.00016826176205307825
+    reference_norm_eV = 0.010850293702166142
+    relative_with_floor = 0.015507576722968028
+
+    [comparisons.old]
+    absolute_eV = 7.751653606998653e-5
+    reference_norm_eV = 0.06489201714970659
+    relative_with_floor = 0.0011945465632722595
+[[comparisons]]
+added_overlap_minimum = 0.9821005090112673
+direction = -1
+old_overlap_minimum = 0.9989928274482421
+radial_ring = 3
+
+    [comparisons.added]
+    absolute_eV = 0.0026408600996499776
+    reference_norm_eV = 0.20393996207579887
+    relative_with_floor = 0.012949203641944596
+
+    [comparisons.couplings]
+    absolute_eV = 0.0001953060434747859
+    reference_norm_eV = 0.011346681098408827
+    relative_with_floor = 0.01721261413631993
+
+    [comparisons.old]
+    absolute_eV = 5.467590353946008e-5
+    reference_norm_eV = 0.2731747772463513
+    relative_with_floor = 0.00020014989703882102
+[[comparisons]]
+added_overlap_minimum = 0.7421360551410694
+direction = 1
+old_overlap_minimum = 0.988131890902771
+radial_ring = 1
+
+    [comparisons.added]
+    absolute_eV = 0.03340210902944162
+    reference_norm_eV = 0.0027821940747403268
+    relative_with_floor = 12.005671830265534
+
+    [comparisons.couplings]
+    absolute_eV = 0.002535687937431239
+    reference_norm_eV = 0.010686142525018457
+    relative_with_floor = 0.23728748998945803
+
+    [comparisons.old]
+    absolute_eV = 0.0037007916248176075
+    reference_norm_eV = 0.03066095654520189
+    relative_with_floor = 0.12070046214512971
+[[comparisons]]
+added_overlap_minimum = 0.7421360551410694
+direction = 1
+old_overlap_minimum = 0.988131890902771
+radial_ring = 2
+
+    [comparisons.added]
+    absolute_eV = 0.03339432064209203
+    reference_norm_eV = 0.05307163607500496
+    relative_with_floor = 0.6292310377410748
+
+    [comparisons.couplings]
+    absolute_eV = 0.0027288299980178375
+    reference_norm_eV = 0.010850293702166142
+    relative_with_floor = 0.25149826105380507
+
+    [comparisons.old]
+    absolute_eV = 0.0037756477759472787
+    reference_norm_eV = 0.06489201714970659
+    relative_with_floor = 0.058183547711836696
+[[comparisons]]
+added_overlap_minimum = 0.7421360551410694
+direction = 1
+old_overlap_minimum = 0.988131890902771
+radial_ring = 3
+
+    [comparisons.added]
+    absolute_eV = 0.03337095548004321
+    reference_norm_eV = 0.20393996207579887
+    relative_with_floor = 0.16363127236259925
+
+    [comparisons.couplings]
+    absolute_eV = 0.003352638029501614
+    reference_norm_eV = 0.011346681098408827
+    relative_with_floor = 0.2954730110438869
+
+    [comparisons.old]
+    absolute_eV = 0.0040003266059643085
+    reference_norm_eV = 0.2731747772463513
+    relative_with_floor = 0.014643835885173177

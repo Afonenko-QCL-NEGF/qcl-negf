@@ -87,6 +87,19 @@ import QCLNEGFRunner as Runner
         restored = YAML.load_file(third)
         @test restored["metrics"]["dimensions"][2] == 3
         @test restored["continuation"]["source_step"] == 2
+        definition["configuration"]["overrides"]["numerical"]["angular_nodes"] = 16
+        YAML.write_file(joinpath(directory,"point.yaml"),definition)
+        angle = Runner.freeze_linked_input(card,joinpath(directory,"angle"))
+        angular_result = joinpath(directory,"after_angle.json")
+        @test Runner.main(["run-linked",target,angular_result,"--resume",continued,
+            "--checkpoint",joinpath(directory,"after_angle.h5"),"--kernel-target",angle]) == 0
+        angular = YAML.load_file(angular_result)
+        @test angular["kernel_transition"]["source_step"] == restored["continuation"]["source_step"]
+        @test angular["metrics"]["projected_input"]["raw_sheet_cm2"] ==
+            restored["metrics"]["projected_input"]["raw_sheet_cm2"]
+        @test Runner.main(["run-linked",target,joinpath(directory,"invalid_angle.json"),
+            "--resume",continued,"--checkpoint",joinpath(directory,"invalid_angle.h5"),
+            "--kernel-target",baseline]) == 1
     end
 end
 end

@@ -1,6 +1,6 @@
 import QCLNEGF.LinkedTransport as LinkedCore
 
-function _linked_cold_checkpoint(path, settings)
+function _resolve_linked_cold_configuration(path, settings)
     definition = _load_yaml_mapping(path)
     if !isempty(settings.numerical)
         configuration = definition["configuration"]
@@ -21,6 +21,11 @@ function _linked_cold_checkpoint(path, settings)
     models.screening === :fixed && models.dispersion === :parabolic &&
         models.lo_population === :thermal && models.electron_electron.mode === :none ||
         throw(ArgumentError("linked cold builder requires fixed screening, parabolic dispersion, thermal LO and no electron-electron channel"))
+    return (;plan,point,execution,configuration,raw)
+end
+
+function _linked_cold_checkpoint(path, settings)
+    (;plan,point,execution,configuration,raw) = _resolve_linked_cold_configuration(path,settings)
     p,n,s = configuration.physical,configuration.numerical,configuration.scales
     grids = build_grids(p,n,s)
     profiles = build_profiles(p,n,s,grids)
@@ -29,7 +34,8 @@ function _linked_cold_checkpoint(path, settings)
         projection_tolerance=settings.projection_tolerance)
     kernels = LinkedCore.linked_reference_kernels(p,s,grids,profiles,geometry.local_frame,
         configuration.scattering;roughness=settings.roughness,
-        angular_tolerance=settings.angular_tolerance,angular_depth=settings.angular_depth)
+        angular_tolerance=settings.angular_tolerance,angular_depth=settings.angular_depth,
+        longitudinal_tolerance=settings.longitudinal_tolerance)
     rank = size(geometry.local_frame,2)
     nk = length(grids.κ)
     anchor = zeros(ComplexF64,rank,rank,nk,length(COLLISION_CHANNELS))
@@ -70,7 +76,7 @@ function _linked_cold_checkpoint(path, settings)
         "seed_broadening_eV"=>seed_broadening*s.E₀_eV,
         "seed_chemical_potential_eV"=>cold.chemical_potential*s.E₀_eV,
         "seed_sheet_density_cm2"=>cold.sheet_density_cm2,
-        "geometry_diagnostics"=>diagnostics,
+        "geometry_diagnostics"=>diagnostics,"longitudinal_quadrature"=>kernels.longitudinal,
         "core"=>_package_revision(QCLNEGF),"runner"=>_package_revision(@__MODULE__),
     )
     identity = Dict{String,Any}(

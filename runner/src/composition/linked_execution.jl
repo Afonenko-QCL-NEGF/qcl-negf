@@ -10,7 +10,7 @@ const _LINKED_USAGE =
     "[--quadrature-rtol R --quadrature-kinetic-atol A --quadrature-seam-atol A --quadrature-depth N] " *
     "[--checkpoint FILE --mixing ALPHA [--lo-displacement D --shape-rtol R --shape-atol A --max-energy-nodes N] " *
     "| --checkpoint FILE --mixing ALPHA --uniform-storage-subdivisions N --lo-displacement D " *
-    "| --checkpoint FILE --resume FILE [--radial-target ARCHIVE " *
+    "| --checkpoint FILE --resume FILE [--kernel-target ARCHIVE | --radial-target ARCHIVE " *
     "[--radial-shape-rtol R --radial-shape-atol A --max-radial-nodes N] | " *
     "--spatial-target ARCHIVE [--spatial-target ARCHIVE ...] --spatial-loss-tol L " *
     "[--spatial-density-rtol R --spatial-density-atol A --spatial-current-rtol R " *
@@ -26,7 +26,7 @@ function _linked_options(arguments)
     supported = (recipe_keys...,refinement_keys...,quadrature_keys...,radial_keys...,spatial_keys...,
         "--spatial-loss-tol","--historical-recipe",
         "--workers","--chunk-workers","--checkpoint","--resume","--mixing","--radial-target",
-        "--uniform-storage-subdivisions","--action","--direct-lo-displacement","--strict-build")
+        "--uniform-storage-subdivisions","--action","--direct-lo-displacement","--strict-build","--kernel-target")
     iseven(length(arguments)) || throw(ArgumentError(_LINKED_USAGE))
     options = Dict{String,String}()
     references = String[]
@@ -67,6 +67,9 @@ function _linked_options(arguments)
         throw(ArgumentError("the distance-tiered GL9/13/18 projector uses order 18 near the poles"))
     checkpoint, resume = get(options,"--checkpoint",nothing), get(options,"--resume",nothing)
     radial_target = get(options,"--radial-target",nothing)
+    kernel_target = get(options,"--kernel-target",nothing)
+    isnothing(kernel_target) || (!isnothing(resume) && isnothing(radial_target) && isempty(spatial_targets)) ||
+        throw(ArgumentError("kernel target requires a restart and the same radial and spatial grids"))
     isnothing(radial_target) || !isnothing(resume) ||
         throw(ArgumentError("--radial-target requires a linked restart"))
     radial_refinement = nothing
@@ -169,7 +172,7 @@ function _linked_options(arguments)
     end
     strict_option = get(options,"--strict-build","false")
     strict_option in ("true","false") || throw(ArgumentError("strict build option must be true or false"))
-    return (;recipe,workers,chunks,references,checkpoint,resume,radial_target,radial_refinement,
+    return (;recipe,workers,chunks,references,checkpoint,resume,radial_target,radial_refinement,kernel_target,
         spatial_targets,spatial_selection,spatial_loss,historical_recipe,
         action=get(options,"--action",nothing),strict_build=strict_option=="true")
 end
@@ -300,6 +303,29 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
     return target,refined,moved.seed,evidence
 end
 
+function _linked_kernel_target(directory, original, active, recipe, radial_nodes)
+    target = _read_linked_checkpoint(directory)
+    identity_fields = ("source_geometry_model_sha256","device","temperature_K")
+    all(key -> original.identity[key] == target.identity[key], identity_fields) &&
+        original.current_midpoints == target.current_midpoints && original.spatial == target.spatial &&
+        radial_nodes == target.radial_nodes ||
+        throw(ArgumentError("kernel target differs in physical point or geometry"))
+    candidate = _linked_target_on_energy(target.problem,active,recipe)
+    actual = (active.en,active.we,active.wk,active.support,active.geo.modes,active.v.coordinate_frame,
+        active.h,active.hops,active.const_by_channel,active.v.bose,active.v.lo_plus,active.v.lo_minus,
+        active.geo.offsets,active.geo.voltage,active.geo.reach,active.nb,
+        active.v.acoustic,active.v.alloy,active.v.interface_probes,
+        active.spin_degeneracy,active.current_scale,active.density_scale,active.target_dimless)
+    expected = (candidate.en,candidate.we,candidate.wk,candidate.support,candidate.geo.modes,candidate.v.coordinate_frame,
+        candidate.h,candidate.hops,candidate.const_by_channel,candidate.v.bose,candidate.v.lo_plus,candidate.v.lo_minus,
+        candidate.geo.offsets,candidate.geo.voltage,candidate.geo.reach,candidate.nb,
+        candidate.v.acoustic,candidate.v.alloy,candidate.v.interface_probes,
+        candidate.spin_degeneracy,candidate.current_scale,candidate.density_scale,candidate.target_dimless)
+    actual == expected ||
+        throw(ArgumentError("kernel target must preserve the Green input, bands, measures, LO translations and physical scales"))
+    return target,candidate
+end
+
 function _execute_linked_run(directory, options; prepared_input=nothing)
     start = time_ns()
     former_blas_threads = BLAS.get_num_threads()
@@ -340,6 +366,15 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
                     options.radial_target,checkpoint,p,seed,recipe,radial_nodes,options.radial_refinement)
                 radial_transition["source_step"] = previous_step
                 push!(radial_history,radial_transition)
+            end
+            if !isnothing(options.kernel_target)
+                target,p = _linked_kernel_target(options.kernel_target,checkpoint,p,recipe,radial_nodes)
+                event["kernel_transition"] = Dict(
+                    "from_input_id"=>checkpoint.identity["id"],"target_input_id"=>target.identity["id"],
+                    "source_step"=>previous_step,
+                    "target_asset_sha256"=>target.identity["asset_sha256"],
+                )
+                checkpoint = target
             end
             merge!(event["mode"],recipe)
             workers = min(options.workers,Threads.nthreads(:default),p.nk)
@@ -385,7 +420,7 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             end
             if !isnothing(restored)
                 event["continuation"] = (;source_step=restored.step, producer=restored.producer,
-                    previous_confirmations_reused=false)
+                    state_sha256=restored.state_sha256,previous_confirmations_reused=false)
             end
             event["metrics"] = result.summary
             event["active_input_id"] = checkpoint.identity["id"]

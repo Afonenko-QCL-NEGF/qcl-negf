@@ -76,10 +76,10 @@ def read_case(root: Path, name: str) -> tuple:
     return result, current, action
 
 
-def compare(candidate: tuple, reference: tuple) -> dict:
+def compare(candidate: tuple, reference: tuple, *, require_matching_input=True) -> dict:
     _, j_test, (test_id, test_axis, test_wk, test_lo) = candidate
     _, j_ref, (ref_id, ref_axis, ref_wk, ref_lo) = reference
-    if (test_id != ref_id or j_test["z_nm"] != j_ref["z_nm"]
+    if ((require_matching_input and test_id != ref_id) or j_test["z_nm"] != j_ref["z_nm"]
             or not np.array_equal(test_wk, ref_wk)
             or test_axis[0] != ref_axis[0] or test_axis[-1] != ref_axis[-1]
             or test_lo.shape[-1] != ref_lo.shape[-1]):
@@ -109,9 +109,32 @@ def compare(candidate: tuple, reference: tuple) -> dict:
     }
 
 
+def compare_kernels(candidate: tuple, reference: tuple) -> dict:
+    def origin(record):
+        event = record[0]
+        continuation = event["continuation"]
+        initial_id = event["input"]["id"]
+        active_id = event["active_input_id"]
+        transition = event.get("kernel_transition")
+        if transition is None:
+            if initial_id != active_id:
+                raise ValueError("unrecorded change of the active linked input")
+        elif (transition["from_input_id"] != initial_id or transition["target_input_id"] != active_id
+              or transition["source_step"] != continuation["source_step"]):
+            raise ValueError("kernel transition receipt differs from the restored input")
+        return initial_id, continuation["source_step"], continuation["state_sha256"]
+
+    if origin(candidate) != origin(reference):
+        raise ValueError("kernel comparison requires the same sealed source and logical step")
+    return compare(candidate,reference,require_matching_input=False)
+
+
 def compare_mesh(candidate: tuple, reference: tuple) -> dict:
     test_event, test_current, (_, test_axis, test_weights, _) = candidate
     ref_event, ref_current, (_, ref_axis, ref_weights, _) = reference
+    if any(test_event["continuation"][key] != ref_event["continuation"][key]
+           for key in ("source_step", "state_sha256")):
+        raise ValueError("mesh comparison requires the same sealed source and logical step")
     key = "source_geometry_model_sha256"
     if (test_event["input"][key] != ref_event["input"][key]
             or test_axis[0] != ref_axis[0] or test_axis[-1] != ref_axis[-1]):
@@ -143,7 +166,7 @@ def main() -> None:
     modes = parser.add_subparsers(dest="mode",required=True)
     for mode in ("input","results"):
         modes.add_parser(mode).add_argument("path",type=Path)
-    for mode in ("linked-results","mesh-results"):
+    for mode in ("linked-results","mesh-results","kernel-results"):
         linked = modes.add_parser(mode)
         linked.add_argument("path",type=Path)
         linked.add_argument("--reference",required=True)
@@ -151,9 +174,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.mode == "input":
         report = verify_input(args.path)
-    elif args.mode in ("linked-results","mesh-results"):
+    elif args.mode in ("linked-results","mesh-results","kernel-results"):
         reference = read_case(args.path,args.reference)
-        compare_cases = compare_mesh if args.mode == "mesh-results" else compare
+        compare_cases = {"linked-results":compare,"mesh-results":compare_mesh,
+                         "kernel-results":compare_kernels}[args.mode]
         report = {
             f"{name} / {args.reference}": compare_cases(read_case(args.path,name),reference)
             for name in args.case

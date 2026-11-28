@@ -6,6 +6,9 @@
 закреплённый Core. Сохранить `runner/Project.toml`, `runner/Manifest.toml`,
 планы, вывод и первичные результаты. Все каталоги ниже должны быть новыми;
 команды не проверялись на кластере в рамках подготовки этой памятки.
+Первым физическим опытом выполнить сравнение на общем состоянии V843 из
+раздела 5. Остальные разделы содержат самостоятельные контроли и следующие
+контрасты. Раздел 9 использует исходное состояние из раздела 7.
 
 ```sh
 export OPENBLAS_NUM_THREADS=1 JULIA_NUM_THREADS=1
@@ -107,7 +110,8 @@ julia --startup-file=no runner/bin/qcl-negf linked-study studies/solver-adaptivi
 
 ```sh
 uv run --project analysis python studies/solver-adaptivity/read_q28.py linked-results \
-  "$QCL_RESULTS/v843-linked-cold" --reference direct --case uniform --case local \
+  "$QCL_RESULTS/v843-linked-cold" --reference reference --case reference_check \
+  --case direct --case uniform --case local \
   > "$QCL_RESULTS/v843-linked-cold/independent.json"
 ```
 
@@ -163,6 +167,89 @@ uv run --project analysis python studies/solver-adaptivity/read_q28.py mesh-resu
 без переноса из одного сохранённого источника. Порог потери
 подпространства 1% задан заранее. Отказ по нему завершает переход z и
 сохраняется в результате.
+
+Из тех же сохранённых источников запустить отдельно селекторы. Следующие
+пороги задают диагностическую пробу для выбора сетки. Точность принятой
+сетки определять по независимому чтению и сравнению с равномерным сгущением.
+
+```sh
+qcl run-linked "$QCL_RESULTS/input-base" "$QCL_RESULTS/mesh/k-local.json" \
+  --resume "$QCL_RESULTS/mesh/base.h5" --radial-target "$QCL_RESULTS/input-k" \
+  --radial-shape-rtol 0.01 --radial-shape-atol 1e-10 --max-radial-nodes 25 \
+  --checkpoint "$QCL_RESULTS/mesh/k-local.h5" --action "$QCL_RESULTS/mesh/k-local.lo.h5"
+qcl run-linked "$QCL_RESULTS/input-k" "$QCL_RESULTS/mesh/z-local.json" \
+  --resume "$QCL_RESULTS/mesh/k.h5" --spatial-target "$QCL_RESULTS/input-z" \
+  --spatial-loss-tol 0.01 --spatial-density-rtol 0.01 --spatial-density-atol 1e-10 \
+  --spatial-current-rtol 0.01 --spatial-current-atol 1e-10 --max-spatial-cells 288 \
+  --checkpoint "$QCL_RESULTS/mesh/z-local.h5" --action "$QCL_RESULTS/mesh/z-local.lo.h5"
+```
+
+Записать флаги и фактические выбранные кольца или грани. Для k отдельно
+учесть нарушение допуска при исчерпании бюджета. Для z этот опыт даёт
+селектору один вложенный кандидат; локальный набор альтернатив можно
+передать повторными `--spatial-target`. Для завершившихся карт повторить
+независимую проверку с теми же `k-control` и `z-control`.
+
+## 8. Состав блоков H в B43
+
+```sh
+julia --startup-file=no --project=runner studies/solver-adaptivity/v843-b43-blocks.jl \
+  > "$QCL_RESULTS/b43-blocks.toml"
+```
+
+Разбиение Z768 берётся из опубликованного плана DAG 494. Начальное
+спектральное подпространство содержит 17 мод на период. Первые 14 и три
+добавленные локализуются отдельно. На всех 17 кольцах для обоих соседних
+периодов измеряются абсолютная разность в эВ, норма сравнения, относительная
+разность с полом из плана и минимум перекрытия для каждого подпространства.
+Ранее зарегистрированный порог HOP составляет 10⁻¹⁰.
+
+Если старый блок проходит и нарушения сосредоточены в добавленном блоке
+или связях, наблюдение поддержит объяснение через добавленные моды. Если
+изменился и старый блок, нужно сверить выбор подпространства и калибровку
+переноса. При недостаточном перекрытии результат разбиения остаётся
+неопределённым. Этот контроль измеряет перенос H. Для допуска к транспорту
+нужны отдельные измерения проекции и следующего профиля тока.
+
+## 9. Квадратуры угла и qz на одном обновлённом источнике
+
+Используется сохранённая `mesh/base.h5` из этапа 7. Каждый вариант
+пересчитывает G из этого же источника и меняет только операторы столкновения.
+Runner проверяет совпадение окна, источника при вычислении G, мер хранения,
+базисов, H, швов, констант причинной части, сдвига LO и физических масштабов.
+
+```sh
+mkdir -p "$QCL_RESULTS/kernels"
+qcl run-linked "$QCL_RESULTS/input-base" "$QCL_RESULTS/kernels/qz-control.json" \
+  --resume "$QCL_RESULTS/mesh/base.h5" --checkpoint "$QCL_RESULTS/kernels/qz-control.h5" \
+  --action "$QCL_RESULTS/kernels/qz-control.lo.h5"
+for rule in uniform reference adaptive qz qz-uniform qz-reference; do
+  qcl linked-freeze "studies/solver-adaptivity/v843-kernel-$rule.toml" "$QCL_RESULTS/kernel-$rule"
+  qcl run-linked "$QCL_RESULTS/input-base" "$QCL_RESULTS/kernels/$rule.json" \
+    --resume "$QCL_RESULTS/mesh/base.h5" --kernel-target "$QCL_RESULTS/kernel-$rule" \
+    --checkpoint "$QCL_RESULTS/kernels/$rule.h5" --action "$QCL_RESULTS/kernels/$rule.lo.h5"
+done
+uv run --project analysis python studies/solver-adaptivity/read_q28.py kernel-results \
+  "$QCL_RESULTS/kernels" --reference reference --case uniform --case adaptive \
+  > "$QCL_RESULTS/kernels/independent-angular.json"
+uv run --project analysis python studies/solver-adaptivity/read_q28.py kernel-results \
+  "$QCL_RESULTS/kernels" --reference qz-reference --case qz-control --case qz-uniform --case qz \
+  > "$QCL_RESULTS/kernels/independent-qz.json"
+```
+
+Фиксированные 256 и 512 углов задают оценку уточнения. Локальная
+квадратура угла использует предел 0,001. Сравниваются абсолютная и
+относительная ошибки обеих компонент действия LO и следующий J, как в
+карточке энергии. Вывод неопределён, если отличие не превосходит изменения
+прямой оценки на 256→512 или достигается предел глубины. Контроль qz
+использует бюджет 513 узлов и порог 0,03 при неизменном отсечении.
+Независимую оценку уточняют прямыми правилами 513→1025, а исходный
+`qz-control` сохраняет 161 узел. Для тока и действия LO применяются
+допуски из того же независимого reader. Если разница двух прямых правил
+сопоставима с измеряемым эффектом, вывод остаётся неопределённым.
+Вариант с изменённым отсечением является отдельным опытом. Этот набор
+использует новые равномерные реальные углы, а исторический
+секторный S32_N256 привязан к отдельной постановке.
 
 ## Следующие физические проверки
 

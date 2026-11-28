@@ -106,7 +106,8 @@ function _restore_linked_restart(path, original; strict_build=nothing)
             size(dataset) == shape && eltype(dataset) == Float64 || error("Invalid linked restart dataset $name")
             return name == "energy" ? axis : read(dataset)
         end
-        _linked_state_digest(payload,data) == read(file,"state_sha256") ||
+        state_sha256 = read(file,"state_sha256")
+        _linked_state_digest(payload,data) == state_sha256 ||
             error("Linked restart state failed SHA-256 validation")
         if !isnothing(strict_build)
             stored = get(binding,"strict_build_json",nothing)
@@ -118,7 +119,7 @@ function _restore_linked_restart(path, original; strict_build=nothing)
         radial_history = Dict{String,Any}[get(binding,"radial_history",[])...]
         spatial_history = Dict{String,Any}[get(binding,"spatial_history",[])...]
         producer = get(binding, "producer", nothing)
-        return (;p, seed=data[4], step, recipe,radial_history,radial_nodes,spatial_history,producer)
+        return (;p, seed=data[4], step, recipe,radial_history,radial_nodes,spatial_history,producer,state_sha256)
     end
 end
 

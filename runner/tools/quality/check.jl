@@ -10,7 +10,7 @@ JET.JET_AVAILABLE || error("JET is unavailable for this Julia build")
 # Analyze concrete entry points without executing a transport calculation.
 @testset "JET selected solver and authoring entry points" begin
     JET.@test_call QCLNEGF.QCLDomain.current_density_A_per_cm2(1.0)
-    JET.@test_call QCLNEGF.LinkedTransport.linked_energy_transfers([-1.,0.,1.],0.35)
+    JET.@test_call target_modules=(JET.LastFrameModule(QCLNEGF),) QCLNEGF.LinkedTransport.linked_energy_transfers([-1.,0.,1.],0.35)
     JET.@test_call QCLNEGFRunner.VoltageContinuation(:independent,:stop_branch)
     JET.@test_call QCLNEGFRunner._linked_upper_bound(2.,0.5,3.)
 end

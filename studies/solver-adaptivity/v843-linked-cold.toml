@@ -26,6 +26,22 @@ order = 12
 subdivisions = 2
 
 [[cases]]
+id = "reference_check"
+[cases.options]
+projector = "uniform"
+order = 20
+subdivisions = 3
+direct-lo-displacement = 0.367
+
+[[cases]]
+id = "reference"
+[cases.options]
+projector = "uniform"
+order = 20
+subdivisions = 6
+direct-lo-displacement = 0.367
+
+[[cases]]
 id = "local"
 checkpoint = true
 [cases.options]
@@ -41,3 +57,8 @@ lo-displacement = 0.367
 shape-rtol = 0.01
 shape-atol = 1e-12
 max-energy-nodes = 477
+
+[cases.current_gate]
+reference = "reference"
+reference_check = "reference_check"
+tolerance_A_cm2 = 1.0
