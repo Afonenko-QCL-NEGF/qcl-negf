@@ -104,6 +104,12 @@ function _read_linked_checkpoint(directory)
         "input_spec_sha256"=>spec_digest,"input_seed_sha256"=>seed_digest,
         "source_geometry_model_sha256"=>spec["source_model_sha"],
         "id"=>_linked_input_id(spec_digest,asset_digests),"asset_sha256"=>asset_digests)
+    if haskey(spec,"cold_origin_json")
+        origin = YAML.load(spec["cold_origin_json"];dicttype=Dict{String,Any})
+        identity["cold_origin"] = origin
+        identity["input_kind"] = "declared_cold"
+        identity["scientific_fingerprint"] = spec["scientific_fingerprint"]
+    end
     local_source = spec["source_fresh_sha"]
     if occursin(r"^[0-9a-fA-F]{64}$",local_source)
         identity["input_local_archive_sha256"] = lowercase(local_source)
@@ -231,4 +237,62 @@ function _linked_compare_archive(directory, result, problem, identity)
         "normalization_relative_charge"=>norm_new["physical_sheet_cm2"]/norm_old["physical_sheet_cm2"]-1,
         "rK_reference_and_candidate"=>[reference["weighted_rK"],summary["weighted_rK"]],
         "scaled_residual_differences"=>residual_differences)
+end
+
+function _write_linked_cold_archive(directory, input)
+    Base.ENDIAN_BOM == 0x04030201 || error("The packed archive requires a little-endian host")
+    destination = abspath(directory)
+    (ispath(destination) || islink(destination)) &&
+        throw(ArgumentError("linked input archive already exists: $destination"))
+    mkpath(dirname(destination))
+    stage = mktempdir(dirname(destination))
+    try
+        p,ker = input.problem,input.problem.v
+        assets = (
+            energy=p.en, weights_E=p.we, weights_k=p.wk,
+            Q=ker.coordinate_frame, W=p.geo.modes, H=p.h, hop=p.hops,
+            anchor_by_channel=p.const_by_channel, acoustic=ker.acoustic, alloy=ker.alloy,
+            ifr_sites=input.interface_sites, ifr_pair=ker.interface_pair,
+            lo_covariance=ker.lo_covariance, impurity_covariance=ker.impurity_covariance,
+            LO_plus=Matrix(ker.lo_plus), LO_minus=Matrix(ker.lo_minus), seed_packed_LG=input.seed,
+        )
+        manifest = Dict{String,String}()
+        for (name,array) in pairs(assets)
+            filename = string(name,".bin")
+            bytes = reinterpret(UInt8,vec(array))
+            open(io->write(io,bytes),joinpath(stage,filename),"w")
+            manifest[filename] = bytes2hex(sha256(bytes))
+        end
+        spec = Dict(
+            "device"=>input.identity["device"],"physical_T_K"=>input.identity["temperature_K"],
+            "source_model_sha"=>input.identity["source_geometry_model_sha256"],
+            "source_fresh_sha"=>"declared_cold","scientific_fingerprint"=>input.identity["scientific_fingerprint"],
+            "cold_origin_json"=>sprint(_light_json,input.identity["cold_origin"]),
+            "channels"=>string.(collect(COLLISION_CHANNELS)),
+            "ne"=>p.ne,"nk"=>p.nk,"r"=>p.r,"nb"=>p.nb,"nz"=>p.nz,
+            "n_modes"=>size(p.geo.modes,2),"n_interfaces"=>size(assets.ifr_sites,1),
+            "periods"=>p.geo.offsets,"voltage"=>p.geo.voltage,"reach"=>p.geo.reach,
+            "bose"=>ker.bose,"g_s"=>p.spin_degeneracy,"J0"=>p.current_scale,
+            "density_scale"=>p.density_scale,"target_dimless"=>p.target_dimless,
+            "coordinates_of_current_midpoints_nm"=>input.current_midpoints,
+            "radial_nodes_per_nm"=>input.radial_nodes,
+        )
+        if !isnothing(input.spatial)
+            spec["physical_model_id"] = input.spatial.model
+            spec["spatial_faces_nm"] = input.spatial.faces
+            spec["heterointerfaces_nm"] = input.spatial.interfaces
+        end
+        spec_path = joinpath(stage,"spec.toml")
+        open(io->TOML.print(io,spec;sorted=true),spec_path,"w")
+        manifest["spec.toml"] = _linked_file_digest(spec_path)
+        open(joinpath(stage,"files.sha256"),"w") do io
+            for name in sort!(collect(keys(manifest)))
+                println(io,manifest[name],"  ",name)
+            end
+        end
+        mv(stage,destination;force=false)
+    finally
+        isdir(stage) && rm(stage;recursive=true)
+    end
+    return destination
 end

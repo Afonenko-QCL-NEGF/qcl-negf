@@ -346,6 +346,7 @@ include("../support/production_backend.jl")
             dataset = file["numerical_inputs/Nz"]
             HDF5.write(dataset, problem.numerical.N_z - 1)
         end
+        QCLNEGFRunner._seal_production_checkpoint!(mismatch_path)
         mismatch_bytes = read(mismatch_path)
         @test_throws ArgumentError load_production_restart(mismatch_path, problem)
         @test isfile(mismatch_path)
@@ -385,11 +386,12 @@ include("../support/production_backend.jl")
         # A self-identifying foreign package is an incompatible restart, not
         # an old-format payload to be guessed or translated.
         foreign_path = joinpath(directory, "foreign-package.h5")
-        HDF5.h5open(foreign_path, "w") do file
+        HDF5.h5open(foreign_path, "w";userblock=512) do file
             metadata = HDF5.create_group(file, "metadata")
             HDF5.attributes(metadata)["package"] = "ForeignNEGF"
             HDF5.attributes(metadata)["schema_version"] = "1.3"
         end
+        QCLNEGFRunner._seal_production_checkpoint!(foreign_path)
         @test_throws ArgumentError load_production_restart(foreign_path, problem)
         @test isnothing(
             load_production_restart(foreign_path, problem; incompatible = :ignore),
@@ -419,6 +421,7 @@ include("../support/production_backend.jl")
             dataset = file["inputs/T_L_K"]
             HDF5.write(dataset, read(dataset) + 1.0)
         end
+        QCLNEGFRunner._seal_production_checkpoint!(physical_path)
         @test_throws ArgumentError load_production_restart(physical_path, problem)
 
         numerical_path = joinpath(directory, "changed_numerical.h5")
@@ -427,6 +430,7 @@ include("../support/production_backend.jl")
             dataset = file["numerical_inputs/M_E_eV"]
             HDF5.write(dataset, read(dataset) * (1 + 1e-6))
         end
+        QCLNEGFRunner._seal_production_checkpoint!(numerical_path)
         @test_throws ArgumentError load_production_restart(numerical_path, problem)
 
         missing_window_path = joinpath(directory, "missing_window.h5")
@@ -434,6 +438,7 @@ include("../support/production_backend.jl")
         HDF5.h5open(missing_window_path, "r+") do file
             HDF5.delete_object(file["numerical_inputs"], "energy_tail_window_fraction")
         end
+        QCLNEGFRunner._seal_production_checkpoint!(missing_window_path)
         missing_window_error = try
             load_production_restart(missing_window_path, problem)
             nothing
@@ -458,6 +463,7 @@ include("../support/production_backend.jl")
             dataset = file["numerical_inputs/energy_tail_window_fraction"]
             HDF5.write(dataset, 1.0)
         end
+        QCLNEGFRunner._seal_production_checkpoint!(invalid_window_path)
         invalid_window_error = try
             load_production_restart(invalid_window_path, problem)
             nothing
@@ -473,6 +479,7 @@ include("../support/production_backend.jl")
             dataset = file["numerical_inputs/momentum_tail_window_fraction"]
             HDF5.write(dataset, NaN)
         end
+        QCLNEGFRunner._seal_production_checkpoint!(nonfinite_window_path)
         nonfinite_window_error = try
             load_production_restart(nonfinite_window_path, problem)
             nothing
@@ -493,6 +500,7 @@ include("../support/production_backend.jl")
             values[1] = NaN
             HDF5.write(dataset, values)
         end
+        QCLNEGFRunner._seal_production_checkpoint!(nonfinite_path)
         @test_throws ArgumentError load_production_restart(nonfinite_path, problem)
         @test_throws ArgumentError load_production_restart(
             nonfinite_path,

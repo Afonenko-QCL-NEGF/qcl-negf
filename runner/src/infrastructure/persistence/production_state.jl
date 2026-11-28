@@ -6,20 +6,8 @@ function _checkpoint_boundary(status::Symbol)
     return "returned_solution"
 end
 
-function _atomic_checkpoint(path::AbstractString, solution::NEGFSolution)
-    directory = dirname(abspath(path))
-    mkpath(directory)
-    temporary, stream = mktemp(directory)
-    close(stream)
-    try
-        save_checkpoint(temporary, solution; include_kernels = false)
-        _atomic_replace_file(temporary, path)
-        _sync_artifact_directory(directory)
-    catch
-        isfile(temporary) && rm(temporary; force = true)
-        rethrow()
-    end
-    return path
+function _atomic_checkpoint(path::AbstractString, solution::NEGFSolution; strict_build=false)
+    return save_checkpoint(path,solution;include_kernels=false,strict_build)
 end
 
 function _read_restart_family(parent, name::AbstractString)
@@ -337,12 +325,23 @@ function _load_production_restart(
     problem::NEGFProblem;
     algorithms::Union{Nothing,AlgorithmOptions} = nothing,
     solver_options::Union{Nothing,SolverOptions} = nothing,
+    strict_build::Bool = false,
+    for_analysis::Bool = false,
+    archive_sha256::Union{Nothing,AbstractString} = nothing,
 )
-    return h5open(path, "r") do file
+    facts = _historical_file_facts(path)
+    seal = if isnothing(archive_sha256)
+        _verify_production_checkpoint(path)
+    else
+        actual = bytes2hex(open(sha256,path))
+        actual == archive_sha256 || throw(ArgumentError("production archive SHA-256 differs from its receipt"))
+        actual
+    end
+    _historical_file_facts(path) == facts ||
+        throw(ArgumentError("production checkpoint changed during verification"))
+    restored = h5open(path, "r") do file
         _validate_restart_metadata(file, problem)
         metadata = file["metadata"]
-        String(read_attribute(metadata, "package_version")) == _software_version() ||
-            _restart_mismatch("exact restart requires the same package version")
         haskey(metadata, "restart_contract_yaml") || _restart_mismatch(
             "checkpoint lacks the required exact numerical restart contract; start a new run",
         )
@@ -359,11 +358,22 @@ function _load_production_restart(
             throw(ArgumentError("invalid exact restart contract"))
         _matches_restart_contract_fields(contract, expected_contract) ||
             _restart_mismatch("checkpoint does not contain the complete exact restart contract")
-        haskey(attributes(metadata), "core_source_sha256") ||
-            _restart_mismatch("checkpoint lacks the loaded Core source identity")
-        String(read_attribute(metadata, "core_source_sha256")) ==
-        _package_source_identity(QCLNEGF)["source_tree_sha256"] ||
-            _restart_mismatch("exact restart requires the same loaded Core source")
+        read_build(name) = YAML.load(String(read(metadata[name]));dicttype=Dict{String,Any})
+        producer = if haskey(metadata,"producer_build_yaml")
+            read_build("producer_build_yaml")
+        elseif !isnothing(archive_sha256)
+            Dict("legacy_core_version"=>String(read_attribute(metadata,"package_version")))
+        else
+            throw(ArgumentError("production checkpoint has no build provenance"))
+        end
+        consumer = _production_build_record()
+        if strict_build
+            haskey(metadata,"strict_build_yaml") ||
+                _restart_mismatch("checkpoint has no strict build identity")
+            read_build("strict_build_yaml") == _production_build_record(;strict=true) ||
+                _restart_mismatch("strict restart requires the same Core, Runner and toolchain")
+        end
+        changed_build = !strict_build && !for_analysis && !_same_production_build(producer,consumer)
         haskey(metadata, "kernel_identity_yaml") ||
             _restart_mismatch("checkpoint lacks the exact scattering-operator identity")
         kernel_identity = YAML.load(
@@ -504,12 +514,12 @@ function _load_production_restart(
             embedding,
             plus,
             minus,
-            history,
-            !resume_scba && scba_converged,
-            resume_scba ? :restart : scba_status,
-            resume_scba && stored_quality === :strictly_converged ? :unresolved : stored_quality,
+            changed_build ? SCBAIteration[] : history,
+            !changed_build && !resume_scba && scba_converged,
+            changed_build || resume_scba ? :restart : scba_status,
+            changed_build || (resume_scba && stored_quality === :strictly_converged) ? :unresolved : stored_quality,
             contract,
-            mixer,
+            changed_build ? SCBAMixerState(method,Vector{SelfEnergyFamily}[],Vector{SelfEnergyFamily}[]) : mixer,
         )
         Uᴴ = Float64.(read(state["UH"]))
         length(Uᴴ) == problem.numerical.N_z ||
@@ -547,25 +557,41 @@ function _load_production_restart(
             Dict(zip(metric_names, metric_values)),
             String.(read(convergence["report_messages"])),
         )
+        transition = changed_build ? Dict(
+            "producer"=>producer, "consumer"=>consumer, "checkpoint_sha256"=>seal,
+            "previous_scba_iterations"=>length(history), "previous_outer_iterations"=>length(outer_history),
+            "previous_status"=>String(stored_status),
+        ) : nothing
+        if changed_build
+            push!(warnings,Dict{String,Any}(
+                "code"=>"RESTART_BUILD_TRANSITION","scope"=>"point",
+                "message"=>"Fresh convergence confirmations required after a build change",
+                "transition"=>transition,
+            ))
+        end
         return (;
             Uᴴ,
             scba,
-            outer_history,
+            outer_history = changed_build ? OuterIteration[] : outer_history,
             warnings,
             adaptation,
-            status = stored_status,
-            resume_scba,
-            resume_outer,
-            poisson_streak = Int(poisson_streak),
-            completed,
-            converged = Bool(read_attribute(metadata, "converged")),
-            report,
+            status = changed_build ? :restart : stored_status,
+            resume_scba = !changed_build && resume_scba,
+            resume_outer = !changed_build && resume_outer,
+            poisson_streak = changed_build ? 0 : Int(poisson_streak),
+            completed = !changed_build && completed,
+            converged = !changed_build && Bool(read_attribute(metadata, "converged")),
+            report = changed_build ? ConvergenceReport(false,Dict{Symbol,Float64}(),String[]) : report,
             measurement_context,
+            transition,
         )
     end
+    _historical_file_facts(path) == facts ||
+        throw(ArgumentError("production checkpoint changed during loading"))
+    return restored
 end
 
-function _quarantine_production_restart(path::AbstractString)
+function _quarantine_production_restart(path::AbstractString,expected)
     absolute = abspath(path)
     stem, extension = splitext(absolute)
     token = "$(getpid()).$(time_ns())"
@@ -574,6 +600,8 @@ function _quarantine_production_restart(path::AbstractString)
         discriminator = suffix == 0 ? token : "$token.$suffix"
         candidate = "$stem.incompatible.$discriminator$extension"
         try
+            _historical_file_facts(absolute) == expected ||
+                throw(ArgumentError("production checkpoint changed before quarantine"))
             mv(absolute, candidate; force = false)
             return candidate
         catch error
@@ -588,11 +616,15 @@ end
 
 """
     load_production_restart(path, problem; incompatible=:error,
-                            algorithms=nothing, solver_options=nothing)
+                            algorithms=nothing, solver_options=nothing, strict_build=false)
 
 Загружает полное состояние функций Грина и самоэнергий для точного возобновления.
 Передайте заново собранную задачу `problem`. Загрузка проверяет размеры массивов,
-имена механизмов, идентичность Core, численный контракт и сохранённую историю. Если заданы
+имена механизмов, контрольную сумму файла, численный контракт и историю.
+Для строгого режима сохраните файл с `strict_build=true` и включите этот же
+параметр при чтении. Для опубликованного архива `archive_sha256` может
+передать контрольную сумму всего файла из его квитанции. При переходе версии физические поля служат
+начальным приближением, а проверки сходимости начинаются заново. Если заданы
 `algorithms` или `solver_options`, сохранённые значения должны совпасть с ними.
 Возобновление на той же стадии линейного смешивания сохраняет логический счётчик
 итераций и продолжает расчёт в пределах оставшегося лимита. Для смешивания
@@ -617,11 +649,15 @@ function load_production_restart(
     incompatible::Symbol = :error,
     algorithms::Union{Nothing,AlgorithmOptions} = nothing,
     solver_options::Union{Nothing,SolverOptions} = nothing,
+    strict_build::Bool = false,
+    for_analysis::Bool = false,
+    archive_sha256::Union{Nothing,AbstractString} = nothing,
 )
     incompatible in (:error, :ignore, :quarantine) ||
         throw(ArgumentError("incompatible must be :error, :ignore, or :quarantine"))
+    before = incompatible === :quarantine ? _historical_file_facts(path) : nothing
     try
-        return _load_production_restart(path, problem; algorithms, solver_options)
+        return _load_production_restart(path, problem; algorithms, solver_options, strict_build, for_analysis, archive_sha256)
     catch error
         error isa _ProductionRestartMismatch || rethrow(error)
         message = error.message
@@ -631,7 +667,7 @@ function load_production_restart(
                 path,
             ) reason=message
         else
-            quarantined = _quarantine_production_restart(path)
+            quarantined = _quarantine_production_restart(path,before)
             @warn "quarantined metadata-incompatible production checkpoint; starting fresh" checkpoint=abspath(
                 path,
             ) quarantined reason=message

@@ -1,0 +1,92 @@
+module LinkedColdStudyTests
+using Test
+using YAML
+using TOML
+import QCLNEGFRunner as Runner
+
+@testset "Three linked discretizations share one declared cold physical input" begin
+    mktempdir() do directory
+        reference = normpath(joinpath(@__DIR__,"..","..","examples","config","reference-2019-70k.yaml"))
+        definition = Dict(
+            "schema"=>"qcl-negf-study-v2","id"=>"cold-control","kind"=>"study",
+            "purpose"=>"diagnostic","operation"=>"stationary",
+            "configuration"=>Dict("sources"=>[reference],"overrides"=>Dict(
+                "numerical"=>Dict("spatial_nodes"=>18,"basis_states"=>2,"basis_periods"=>1,
+                    "energy_min"=>"-0.8 eV","energy_max"=>"1.2 eV","energy_nodes"=>41,
+                    "energy_trust_margin"=>"80 meV","momentum_nodes"=>2,
+                    "angular_nodes"=>8,"longitudinal_momentum_nodes"=>33,
+                    "seed_broadening"=>"30 meV"),
+                "scattering"=>Dict("lo_phonon"=>true,"acoustic_phonon"=>true,
+                    "ionized_impurity"=>false,"interface_roughness"=>false,"alloy_disorder"=>false),
+            )),
+            "axes"=>Dict("temperatures"=>Dict("values"=>[70],"unit"=>"K"),
+                "voltages"=>Dict("values"=>[56],"unit"=>"mV"),"lo_thermostat"=>"fixed"),
+        )
+        YAML.write_file(joinpath(directory,"point.yaml"),definition)
+        authored = Dict(
+            "schema"=>"qcl-negf-linked-study/v1",
+            "cold"=>Dict("study"=>"point.yaml","causal_anchor"=>"zero","local_rank"=>18,
+                "projection_tolerance"=>1e-12),
+            "common"=>Dict("workers"=>1),
+            "cases"=>[
+                Dict("id"=>"fixed","options"=>Dict("projector"=>"fixed","order"=>6)),
+                Dict("id"=>"uniform","options"=>Dict("projector"=>"uniform","order"=>6,"subdivisions"=>2),
+                    "assertion"=>Dict("measurement"=>"fresh-charge","unit"=>"cm^-2","maximum"=>1e15)),
+                Dict("id"=>"local","checkpoint"=>true,"options"=>Dict(
+                    "projector"=>"resonance","order"=>6,"mixing"=>0.35,
+                    "lo-displacement"=>0.367,"shape-rtol"=>0.05,"shape-atol"=>1e-9,"max-energy-nodes"=>65)),
+                Dict("id"=>"local_resume","resume"=>"local",
+                    "requires"=>Dict("case"=>"uniform","status"=>"pass")),
+            ],
+        )
+        plan=Runner.resolve_linked_study(authored;base_directory=directory,output_directory=directory)
+        observations = Dict("fresh-charge"=>event->(;
+            value=event["metrics"]["projected_fresh"]["raw_sheet_cm2"],
+            uncertainty=1.0,unit="cm^-2",
+        ))
+        @test Runner.run_linked_study(plan;observations) == 0
+        events = [YAML.load_file(case.result) for case in plan]
+        @test all(e -> e["input"]["input_kind"]=="declared_cold",events)
+        @test length(unique(e["input"]["id"] for e in events)) == 1
+        @test events[2]["assertion"]["status"] == "pass"
+        @test events[2]["assertion"]["unit"] == "cm^-2"
+        @test events[3]["linked_step"]["energy_adaptation"]["inserted_nodes"] > 0
+        @test events[4]["continuation"]["source_step"] == 1
+        @test all(e -> all(isfinite,e["metrics"]["projected_fresh"]["raw_profile_A_cm2"]),events)
+
+        card = joinpath(directory,"card.toml")
+        open(io -> TOML.print(io,authored),card,"w")
+        baseline = Runner.freeze_linked_input(card,joinpath(directory,"baseline"))
+        loaded = Runner._read_linked_checkpoint(baseline)
+        @test loaded.identity["input_seed_sha256"] == events[1]["input"]["input_seed_sha256"]
+        @test length(loaded.radial_nodes) == 2
+        @test loaded.identity["input_kind"] == "declared_cold"
+        @test loaded.identity["cold_origin"]["physics"]["causal_anchor"] == "zero"
+
+        definition["configuration"]["overrides"]["numerical"]["momentum_nodes"] = 3
+        YAML.write_file(joinpath(directory,"point.yaml"),definition)
+        target = Runner.freeze_linked_input(card,joinpath(directory,"refined"))
+        refined = Runner._read_linked_checkpoint(target)
+        @test refined.identity["source_geometry_model_sha256"] == loaded.identity["source_geometry_model_sha256"]
+        @test length(refined.radial_nodes) == 3
+
+        saved, continued = joinpath.(directory,["from_archive.h5","after_radial.h5"])
+        first_result, next_result = joinpath.(directory,["from_archive.json","after_radial.json"])
+        @test Runner.main(["run-linked",baseline,first_result,"--projector","uniform",
+            "--subdivisions","2","--order","6","--checkpoint",saved,"--mixing","0.35",
+            "--strict-build","true"]) == 0
+        @test Runner.main(["run-linked",baseline,next_result,"--resume",saved,
+            "--checkpoint",continued,"--radial-target",target,"--strict-build","true"]) == 0
+        radial = YAML.load_file(next_result)
+        @test radial["linked_step"]["radial_transition"]["selected"]
+        @test radial["metrics"]["dimensions"][2] == 3
+        @test radial["continuation"]["source_step"] == 1
+        third = joinpath(directory,"restored_radial.json")
+        @test Runner.main(["run-linked",target,third,"--resume",continued,
+            "--checkpoint",joinpath(directory,"restored_radial.h5")]) == 0
+        restored = YAML.load_file(third)
+        @test restored["metrics"]["dimensions"][2] == 3
+        @test restored["continuation"]["source_step"] == 2
+    end
+end
+end

@@ -78,7 +78,8 @@ function _scientific_checkpoint_payload(root, old, commit_path, commit)
     physical = _scientific_checkpoint_file(commit_path, commit, "physics.full")
     normpath(joinpath(root, old.data["full_state"])) == physical ||
         throw(ArgumentError("point history and recovery payload refer to different commits"))
-    return physical, _scientific_checkpoint_file(commit_path, commit, "model")
+    receipt = only(item["sha256"] for item in commit["artifacts"] if item["role"] == "physics.full")
+    return physical, _scientific_checkpoint_file(commit_path, commit, "model"), receipt
 end
 
 function _initialization(
@@ -383,9 +384,10 @@ function execute_scientific_plan(
     output_directory::AbstractString;
     resume::Bool = true,
     execution_id::Union{Nothing,AbstractString} = nothing,
+    strict_build::Bool = false,
 )
     # Re-decode the frozen raw contract, rejecting mutation and stale typed aliases.
-    plan=load_scientific_plan(scientific_plan_dict(plan))
+    plan=load_scientific_plan(scientific_plan_dict(plan);strict_build)
     selected_executions=execution_id===nothing ? plan.executions :
                         [e for e in plan.executions if e.id==execution_id]
     isempty(selected_executions) && throw(ArgumentError("unknown selected execution"))
@@ -633,7 +635,7 @@ function execute_scientific_plan(
                 source_path = joinpath(root, old.data["result_commit"])
                 source_commit = verify_point_artifacts(source_path)
                 _scientific_validate_checkpoint_identity(source_commit, old, point, plan.fingerprint)
-                recovery, saved_inputs = _scientific_checkpoint_payload(root, old, source_path, source_commit)
+                recovery, saved_inputs, archive_sha256 = _scientific_checkpoint_payload(root, old, source_path, source_commit)
                 raw=load_resolved_configuration_envelope(saved_inputs)
                 restored_config=_resolve_configuration(
                     raw,
@@ -647,6 +649,9 @@ function execute_scientific_plan(
                 saved=load_production_restart(
                     recovery,
                     saved_problem;
+                    for_analysis = true,
+                    strict_build,
+                    archive_sha256,
                     algorithms = config.algorithms,
                     solver_options = config.solver,
                 )
@@ -812,7 +817,7 @@ function execute_scientific_plan(
                         plan.fingerprint,
                     )
                     history_prefix = scientific_history_prefix(source_path, source_commit)
-                    recovery, saved_inputs = _scientific_checkpoint_payload(root, old, source_path, source_commit)
+                    recovery, saved_inputs, archive_sha256 = _scientific_checkpoint_payload(root, old, source_path, source_commit)
                     inputs=load_resolved_configuration_envelope(saved_inputs)
                     restored_config=_resolve_configuration(
                         inputs,
@@ -828,11 +833,17 @@ function execute_scientific_plan(
                         recovery,
                         problem;
                         incompatible = :error,
+                        strict_build,
+                        archive_sha256,
                         algorithms = config.algorithms,
                         solver_options = config.solver,
                     )
                     restart.completed &&
                         throw(ArgumentError("returned result requires reuse through its completed point record"))
+                    if restart.transition !== nothing
+                        restart.transition["previous_checkpoint"] = replace(relpath(recovery,root), '\\'=>'/')
+                        history_prefix = (paths=String[], scba=0, outer=0)
+                    end
                     history_prefix.scba >= length(restart.scba.history) &&
                     history_prefix.outer >= length(restart.outer_history) ||
                         throw(ArgumentError("checkpoint history does not cover its accepted logical state"))
@@ -899,6 +910,7 @@ function execute_scientific_plan(
                         directory,
                         state;
                         identity,
+                        strict_build,
                         algorithms = config.algorithms,
                         configuration = _point_resolved_raw(config, point),
                         history_paths = history_paths(),
@@ -1074,6 +1086,7 @@ function execute_scientific_plan(
                     directory,
                     solution;
                     identity,
+                    strict_build,
                     algorithms = config.algorithms,
                     configuration = _point_resolved_raw(config, point),
                     history_paths = history_paths(),
@@ -1114,6 +1127,7 @@ function execute_scientific_plan(
                         optics_commit = commit_point_artifacts(
                             directory, solution;
                             identity,
+                            strict_build,
                             algorithms = config.algorithms,
                             configuration = _point_resolved_raw(config, point),
                             history_paths = history_paths(),

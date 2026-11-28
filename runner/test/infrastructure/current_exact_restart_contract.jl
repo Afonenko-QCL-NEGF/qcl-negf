@@ -1,6 +1,7 @@
 module CurrentExactRestartContract
 include("../support/common.jl")
 using HDF5
+using SHA
 include("../support/native_physics_fixture.jl")
 
 function edit_contract!(path, change)
@@ -12,6 +13,7 @@ function edit_contract!(path, change)
         HDF5.delete_object(group,"restart_contract_yaml")
         group["restart_contract_yaml"] = QCLNEGFRunner.YAML.write(contract)
     end
+    QCLNEGFRunner._seal_production_checkpoint!(path)
 end
 
 @testset "Exact restart requires the complete current numerical contract" begin
@@ -35,7 +37,6 @@ end
         for (field, invalid) in (
             ("checkpoint_boundary", "after_poisson_evaluation"),
             ("poisson_convergence_streak", 1),
-            ("core_source_sha256", repeat("0", 64)),
         )
             corrupted = joinpath(directory, field * ".h5")
             cp(modern, corrupted)
@@ -69,6 +70,56 @@ end
                 incompatible=:ignore) === nothing
             @test read(rejected) == bytes
         end
+
+        strict = joinpath(directory,"strict.h5")
+        save_checkpoint(strict,solution;include_kernels=false,algorithms=hilbert,strict_build=true)
+        @test load_production_restart(strict,problem;strict_build=true).completed
+        @test_throws ArgumentError load_production_restart(modern,problem;strict_build=true)
+        h5open(strict,"r+") do file
+            group = file["metadata"]
+            build = QCLNEGFRunner.YAML.load(String(read(group["strict_build_yaml"])))
+            build["core"]["source_tree_sha256"] = repeat("0",64)
+            HDF5.delete_object(group,"strict_build_yaml")
+            group["strict_build_yaml"] = QCLNEGFRunner.YAML.write(build)
+            producer = QCLNEGFRunner.YAML.load(String(read(group["producer_build_yaml"])))
+            producer["runner"]["version"] = "synthetic-prior-version"
+            HDF5.delete_object(group,"producer_build_yaml")
+            group["producer_build_yaml"] = QCLNEGFRunner.YAML.write(producer)
+        end
+        QCLNEGFRunner._seal_production_checkpoint!(strict)
+        transitioned = load_production_restart(strict,problem)
+        @test transitioned.scba.green.Gᴿ == solution.scba.green.Gᴿ
+        @test !transitioned.completed && !transitioned.converged
+        @test isempty(transitioned.scba.history) && isempty(transitioned.outer_history)
+        @test transitioned.poisson_streak == 0
+        @test transitioned.transition["producer"]["runner"]["version"] == "synthetic-prior-version"
+        @test load_production_restart(strict,problem;for_analysis=true).completed
+        @test_throws ArgumentError load_production_restart(strict,problem;strict_build=true)
+
+        corrupt_data = joinpath(directory,"changed_array.h5")
+        cp(modern,corrupt_data)
+        h5open(corrupt_data,"r+") do file
+            dataset = file["state_dimensionless/GR/real"]
+            first_index = ntuple(_ -> 1,ndims(dataset))
+            dataset[first_index...] = dataset[first_index...] + 0.125
+        end
+        @test_throws ArgumentError load_production_restart(corrupt_data,problem;incompatible=:ignore)
+
+        legacy = joinpath(directory,"legacy-v4.h5")
+        h5open(modern,"r") do source
+            h5open(legacy,"w") do target
+                for key in keys(source)
+                    HDF5.copy_object(source,key,target,key)
+                end
+                HDF5.delete_object(target["metadata"],"producer_build_yaml")
+            end
+        end
+        @test_throws ArgumentError load_production_restart(legacy,problem)
+        legacy_sha = bytes2hex(open(sha256,legacy))
+        @test_throws ArgumentError load_production_restart(legacy,problem;archive_sha256=repeat("0",64))
+        archived = load_production_restart(legacy,problem;archive_sha256=legacy_sha,for_analysis=true)
+        @test archived.completed && archived.scba.green.Gᴿ == solution.scba.green.Gᴿ
+        @test !load_production_restart(legacy,problem;archive_sha256=legacy_sha).completed
 
         modern_direct = joinpath(directory,"explicit_direct_green.h5")
         save_checkpoint(modern_direct,solution;include_kernels=false,algorithms=direct)

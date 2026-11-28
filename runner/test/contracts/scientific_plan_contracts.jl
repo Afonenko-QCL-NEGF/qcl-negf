@@ -221,6 +221,13 @@ end
         fixed_lo = scientific_plan_dict(resolve_scientific_plan(definition; base_directory=directory))
         @test [point["lo_temperature_K"] for point in fixed_lo["points"]] == [70, 70]
         delete!(definition["axes"], "lo_temperatures")
+        definition["axes"]["lo_thermostat"] = "lattice"
+        coupled = scientific_plan_dict(resolve_scientific_plan(definition;base_directory=directory))
+        @test [p["lo_temperature_K"] for p in coupled["points"]] == [70,160]
+        definition["axes"]["lo_thermostat"] = "fixed"
+        separate = scientific_plan_dict(resolve_scientific_plan(definition;base_directory=directory))
+        @test [p["lo_temperature_K"] for p in separate["points"]] == [200,200]
+        delete!(definition["axes"], "lo_thermostat")
         definition["axes"]["temperatures"]["values"] = [70]
         original["physical"]["field_bias"] = "21 kV/cm"
         delete!(original["physical"], "voltage_per_period")

@@ -96,6 +96,7 @@ function run_production_sweep(
     photon_energies = nothing,
     optical_edge_tolerance::Real = 1e-4,
     incompatible_checkpoint::Symbol = :error,
+    strict_build::Bool = false,
     observation_sink::Union{Nothing,Function} = nothing,
     checkpoint_observer::Union{Nothing,Function} = nothing,
     checkpoint_request::Union{Nothing,Function} = nothing,
@@ -170,10 +171,19 @@ function run_production_sweep(
                         checkpoint,
                         problem;
                         incompatible = incompatible_checkpoint,
+                        strict_build,
                         algorithms = production_options.algorithms,
                         solver_options = options,
                     )
                     if restart !== nothing
+                        if restart.transition !== nothing
+                            original = checkpoint * ".prior-" * restart.transition["checkpoint_sha256"] * ".h5"
+                            isfile(original) || hardlink(checkpoint,original)
+                            _verify_production_checkpoint(original) == restart.transition["checkpoint_sha256"] ||
+                                throw(ArgumentError("previous checkpoint changed before preservation"))
+                            _sync_artifact_directory(dirname(original))
+                            restart.transition["previous_checkpoint"] = basename(original)
+                        end
                         initial_Uᴴ = restart.Uᴴ
                         initial_scba = restart.scba
                         initial_outer_history = restart.outer_history
@@ -194,7 +204,7 @@ function run_production_sweep(
                             checkpoint_observer(state, analysis, it, iv)
                         if save_full_state &&
                            (checkpoint_observer === nothing || !(state.status in (:running, :running_scba)))
-                            _atomic_checkpoint(checkpoint, state)
+                            _atomic_checkpoint(checkpoint, state; strict_build)
                         end
                         return nothing
                     end

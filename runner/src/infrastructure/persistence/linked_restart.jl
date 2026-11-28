@@ -15,7 +15,7 @@ end
 
 function _write_linked_restart(path, original, p, next, step, recipe;
         producer_core=_package_revision(QCLNEGF),producer_runner=_package_revision(@__MODULE__),
-        radial_history=[],radial_nodes=original.radial_nodes,spatial_history=[])
+        radial_history=[],radial_nodes=original.radial_nodes,spatial_history=[],strict_build=nothing)
     arrays = (p.en,p.we,p.wk,next)
     binding = Dict(
         "schema"=>_LINKED_RESTART_SCHEMA, "input_id"=>original.identity["id"],
@@ -37,6 +37,7 @@ function _write_linked_restart(path, original, p, next, step, recipe;
         binding["spatial_faces_nm"] = original.spatial.faces
         binding["heterointerfaces_nm"] = original.spatial.interfaces
     end
+    isnothing(strict_build) || (binding["strict_build_json"] = sprint(_light_json,strict_build))
     payload = sprint(io->TOML.print(io,binding;sorted=true))
     digest = _linked_state_digest(payload,arrays)
     target = abspath(path)
@@ -60,7 +61,7 @@ function _write_linked_restart(path, original, p, next, step, recipe;
     return (;step,state_sha256=digest)
 end
 
-function _restore_linked_restart(path, original)
+function _restore_linked_restart(path, original; strict_build=nothing)
     return HDF5.h5open(path,"r") do file
         payload = read(file,"binding_toml")
         binding = TOML.parse(payload)
@@ -107,6 +108,11 @@ function _restore_linked_restart(path, original)
         end
         _linked_state_digest(payload,data) == read(file,"state_sha256") ||
             error("Linked restart state failed SHA-256 validation")
+        if !isnothing(strict_build)
+            stored = get(binding,"strict_build_json",nothing)
+            !isnothing(stored) && YAML.load(stored;dicttype=Dict{String,Any}) == strict_build ||
+                throw(ArgumentError("strict linked restart requires the same Core, Runner and toolchain"))
+        end
         data[2] == p.we && data[3] == p.wk || error("Linked restart measures differ")
         all(isfinite,data[4]) || error("Nonfinite linked restart source")
         radial_history = Dict{String,Any}[get(binding,"radial_history",[])...]

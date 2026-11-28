@@ -2,7 +2,7 @@
 function main(arguments::AbstractVector{<:AbstractString}=ARGS)
     try
         isempty(arguments) && throw(ArgumentError(
-            "usage: qcl-negf plan CONFIG [--max-runs N] | run-plan PLAN OUTPUT [--execution-id ID] [--scratch-root DIRECTORY] | compare-plans LEFT RIGHT | run-linked INPUT OUTPUT [OPTIONS] | linked-study CARD OUTPUT [--input PATH] [--historical-recipe TOML] [--check true] | analyze RESULTS [OUTPUT]"))
+            "usage: qcl-negf plan CONFIG [--max-runs N] | run-plan PLAN OUTPUT [--execution-id ID] [--scratch-root DIRECTORY] | compare-plans LEFT RIGHT | run-linked INPUT OUTPUT [OPTIONS] | linked-study CARD OUTPUT [--input PATH] [--historical-recipe TOML] [--check true] | linked-freeze CARD OUTPUT | analyze RESULTS [OUTPUT]"))
         command = first(arguments)
         strict_build = command in ("plan", "run-plan") && "--strict-build" in arguments[2:end]
         if strict_build
@@ -34,6 +34,7 @@ function main(arguments::AbstractVector{<:AbstractString}=ARGS)
                 options[flag] = arguments[index+1]
             end
             result = execute_scientific_plan_staged(load_scientific_plan(arguments[2]; strict_build), arguments[3];
+                strict_build,
                 execution_id=get(options, "--execution-id", nothing),
                 scratch_root=get(options, "--scratch-root", nothing))
             write_scientific_result(stdout, result)
@@ -58,6 +59,9 @@ function main(arguments::AbstractVector{<:AbstractString}=ARGS)
                 return 0
             end
             return run_linked_study(plan)
+        elseif command == "linked-freeze"
+            length(arguments) == 3 || throw(ArgumentError("linked-freeze expects CARD OUTPUT"))
+            println(freeze_linked_input(arguments[2],arguments[3]))
         elseif command == "analyze"
             length(arguments) in (2, 3) || throw(ArgumentError("analyze expects RESULTS [OUTPUT]"))
             output = length(arguments) == 3 ? arguments[3] : joinpath(arguments[2], "analysis")

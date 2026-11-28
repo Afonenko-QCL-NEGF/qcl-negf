@@ -4,7 +4,7 @@ using QCLNEGF.LinkedTransport: linked_fresh_map, project_linked, project_linked_
     linked_spatial_probe, select_linked_spatial_target, transfer_linked_spatial_source, linked_energy_transfers
 
 const _LINKED_USAGE =
-    "run-linked INPUT OUTPUT [--action HDF5] [--direct-lo-displacement D] [--historical-recipe TOML] [--projector fixed|uniform|resonance|distance] [--solve full|selected] " *
+    "run-linked INPUT OUTPUT [--strict-build true] [--action HDF5] [--direct-lo-displacement D] [--historical-recipe TOML] [--projector fixed|uniform|resonance|distance] [--solve full|selected] " *
     "[--collision-measure projected|normalized-nodal] [--order N] [--subdivisions N] " *
     "[--workers N | --chunk-workers N] [--reference ARCHIVE ...] " *
     "[--quadrature-rtol R --quadrature-kinetic-atol A --quadrature-seam-atol A --quadrature-depth N] " *
@@ -26,7 +26,7 @@ function _linked_options(arguments)
     supported = (recipe_keys...,refinement_keys...,quadrature_keys...,radial_keys...,spatial_keys...,
         "--spatial-loss-tol","--historical-recipe",
         "--workers","--chunk-workers","--checkpoint","--resume","--mixing","--radial-target",
-        "--uniform-storage-subdivisions","--action","--direct-lo-displacement")
+        "--uniform-storage-subdivisions","--action","--direct-lo-displacement","--strict-build")
     iseven(length(arguments)) || throw(ArgumentError(_LINKED_USAGE))
     options = Dict{String,String}()
     references = String[]
@@ -167,9 +167,11 @@ function _linked_options(arguments)
         recipe["quadrature_seam_atol"] = parse(Float64,options["--quadrature-seam-atol"])
         recipe["quadrature_depth"] = parse(Int,options["--quadrature-depth"])
     end
+    strict_option = get(options,"--strict-build","false")
+    strict_option in ("true","false") || throw(ArgumentError("strict build option must be true or false"))
     return (;recipe,workers,chunks,references,checkpoint,resume,radial_target,radial_refinement,
         spatial_targets,spatial_selection,spatial_loss,historical_recipe,
-        action=get(options,"--action",nothing))
+        action=get(options,"--action",nothing),strict_build=strict_option=="true")
 end
 
 function _linked_current_state(p, current_midpoints, projected)
@@ -298,7 +300,7 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
     return target,refined,moved.seed,evidence
 end
 
-function _execute_linked_run(directory, options)
+function _execute_linked_run(directory, options; prepared_input=nothing)
     start = time_ns()
     former_blas_threads = BLAS.get_num_threads()
     BLAS.set_num_threads(1)
@@ -315,11 +317,18 @@ function _execute_linked_run(directory, options)
             "archive_comparisons"=>[], "metrics"=>nothing, "state"=>nothing, "error"=>nothing,
         )
         try
-            checkpoint = isnothing(options.historical_recipe) ? _read_linked_checkpoint(directory) :
+            checkpoint = if !isnothing(prepared_input)
+                prepared_input
+            elseif isnothing(options.historical_recipe)
+                _read_linked_checkpoint(directory)
+            else
                 _read_linked_historical_checkpoint(directory,options.historical_recipe)
+            end
             merge!(event["input"],checkpoint.identity)
+            strict_build = options.strict_build ? _production_build_record(;strict=true) : nothing
+            options.strict_build && (event["strict_build"] = strict_build)
             restored = isnothing(options.resume) ? nothing :
-                _restore_linked_restart(options.resume,checkpoint)
+                _restore_linked_restart(options.resume,checkpoint;strict_build)
             p, seed, previous_step, recipe = isnothing(restored) ?
                 (checkpoint.problem,checkpoint.seed,get(checkpoint.identity,"historical_map_number",0),options.recipe) :
                 (restored.p,restored.seed,restored.step,restored.recipe)
@@ -388,7 +397,8 @@ function _execute_linked_run(directory, options)
             event["archive_comparisons"] = comparison
             if !isnothing(next)
                 receipt = _write_linked_restart(options.checkpoint,checkpoint,p,next,
-                    previous_step+1,recipe;producer_core=event["core"],producer_runner=event["runner"],radial_history,radial_nodes,spatial_history)
+                    previous_step+1,recipe;producer_core=event["core"],producer_runner=event["runner"],strict_build,
+                    radial_history,radial_nodes,spatial_history)
                 event["linked_step"]["receipt"] = receipt
             end
             passed = all(report["transfer_gate_passed"] for report in comparison)

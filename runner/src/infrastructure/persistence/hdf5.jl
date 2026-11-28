@@ -252,6 +252,81 @@ function _require_current_checkpoint(file)
     return identity.metadata
 end
 
+const _PRODUCTION_SEAL_BLOCK = 512
+const _PRODUCTION_SEAL_PREFIX = "qcl-negf-production-sha256/v1 "
+
+function _seal_production_checkpoint!(path)
+    open(path, "r+") do io
+        seek(io, _PRODUCTION_SEAL_BLOCK)
+        digest = bytes2hex(sha256(io))
+        seekstart(io)
+        write(io, _PRODUCTION_SEAL_PREFIX, digest, '\n')
+    end
+    return path
+end
+
+function _verify_production_checkpoint(path)
+    open(path, "r") do io
+        header = read(io, _PRODUCTION_SEAL_BLOCK)
+        prefix = codeunits(_PRODUCTION_SEAL_PREFIX)
+        offset = length(prefix)
+        length(header) == _PRODUCTION_SEAL_BLOCK && header[1:offset] == prefix ||
+            throw(ArgumentError("production checkpoint has no integrity seal"))
+        expected = String(header[offset+1:offset+64])
+        header[offset+65] == UInt8('\n') && all(iszero, view(header,offset+66:length(header))) &&
+            occursin(r"^[0-9a-f]{64}$", expected) ||
+            throw(ArgumentError("invalid production checkpoint integrity seal"))
+        bytes2hex(sha256(io)) == expected ||
+            throw(ArgumentError("production checkpoint failed SHA-256 validation"))
+        return expected
+    end
+end
+
+const _PRODUCTION_BUILD_SESSION = Ref{Union{Nothing,String}}(nothing)
+const _PRODUCTION_BUILD_LOCK = ReentrantLock()
+
+function _production_build_package(package)
+    record = _package_revision(package)
+    if record["source_status"] == "working_copy_unverified"
+        root = pkgdir(package)
+        # Git checks the tracked stat cache and changed paths. A dirty or
+        # unavailable check never establishes a cross-process match.
+        try
+            status = readchomp(`git --no-optional-locks -C $root status --porcelain -- Project.toml src ext schema`)
+            record["source_status"] = isempty(status) ? "working_copy_clean" : "working_copy_changed"
+        catch error
+            error isa Union{Base.IOError,SystemError,ProcessFailedException} || rethrow()
+        end
+    end
+    return record
+end
+
+function _production_build_record(;strict=false)
+    identify = strict ? _package_source_identity : _production_build_package
+    record = Dict{String,Any}("core"=>identify(QCLNEGF),"runner"=>identify(@__MODULE__))
+    if strict
+        record["toolchain"] = _runtime_toolchain_provenance()
+    else
+        record["session"] = lock(_PRODUCTION_BUILD_LOCK) do
+            if isnothing(_PRODUCTION_BUILD_SESSION[])
+                _PRODUCTION_BUILD_SESSION[] = string(getpid(),"-",time_ns())
+            end
+            _PRODUCTION_BUILD_SESSION[]
+        end
+    end
+    return record
+end
+
+function _same_production_build(producer,consumer)
+    all(key -> get(producer,key,nothing) == consumer[key], ("core","runner")) || return false
+    get(producer,"session",nothing) == consumer["session"] && return true
+    return all(("core","runner")) do key
+        package = consumer[key]
+        haskey(package,"commit") &&
+            package["source_status"] in ("working_copy_clean","unknown")
+    end
+end
+
 """
     save_checkpoint(path, solution; include_kernels=true)
 
@@ -268,9 +343,10 @@ function _write_checkpoint(
     algorithms::Union{Nothing,AlgorithmOptions} = nothing,
     artifact_role::String = "recovery",
     identity::AbstractDict = Dict{String,Any}(),
+    strict_build::Bool = false,
 )
     problem = solution.problem
-    h5open(path, "w") do file
+    h5open(path, "w"; userblock=_PRODUCTION_SEAL_BLOCK) do file
         metadata = create_group(file, "metadata")
         metadata["toolchain_json"] = sprint(_light_json, _runtime_toolchain_provenance())
         attributes(metadata)["package"] = _CHECKPOINT_PACKAGE
@@ -309,8 +385,8 @@ function _write_checkpoint(
             _solver_restart_contract(solution.options, algorithms)
         if contract !== nothing
             metadata["restart_contract_yaml"] = YAML.write(contract)
-            attributes(metadata)["core_source_sha256"] =
-                _package_source_identity(QCLNEGF)["source_tree_sha256"]
+            metadata["producer_build_yaml"] = YAML.write(_production_build_record())
+            strict_build && (metadata["strict_build_yaml"] = YAML.write(_production_build_record(;strict=true)))
         end
         metadata["physical_models_identity_yaml"] = YAML.write(
             Dict(String(k)=>v for (k, v) in pairs(physical_model_identity(problem.models))),
@@ -635,7 +711,7 @@ function _write_checkpoint(
         _annotate_physics_tree!(file)
         _attach_native_dimensions!(file)
     end
-    return path
+    return _seal_production_checkpoint!(path)
 end
 
 """

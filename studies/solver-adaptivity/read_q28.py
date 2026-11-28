@@ -109,14 +109,55 @@ def compare(candidate: tuple, reference: tuple) -> dict:
     }
 
 
+def compare_mesh(candidate: tuple, reference: tuple) -> dict:
+    test_event, test_current, (_, test_axis, test_weights, _) = candidate
+    ref_event, ref_current, (_, ref_axis, ref_weights, _) = reference
+    key = "source_geometry_model_sha256"
+    if (test_event["input"][key] != ref_event["input"][key]
+            or test_axis[0] != ref_axis[0] or test_axis[-1] != ref_axis[-1]):
+        raise ValueError("mesh comparison requires the same declared physics and energy band")
+    source_cuts = np.asarray(ref_current["z_nm"])
+    target_cuts = np.asarray(test_current["z_nm"])
+    locations = np.searchsorted(target_cuts,source_cuts).clip(0,len(target_cuts)-1)
+    left = np.maximum(0,locations-1)
+    locations = np.where(abs(target_cuts[left]-source_cuts) < abs(target_cuts[locations]-source_cuts),
+                         left,locations)
+    tolerance = 16*np.finfo(float).eps*max(abs(target_cuts).max(),np.ptp(target_cuts))
+    if (len(np.unique(locations)) != len(source_cuts)
+            or not np.all(abs(target_cuts[locations]-source_cuts) <= tolerance)):
+        raise ValueError("target current does not contain all reference cuts")
+    difference = np.asarray(test_current["current_density"])[locations]-ref_current["current_density"]
+    return {
+        "num_reference_cuts": len(source_cuts),
+        "max_raw_current_difference_A_cm2": float(abs(difference).max()),
+        "signed_seam_differences_A_cm2": difference[[0,-1]].tolist(),
+        "source_radial_measure": float(sum(ref_weights)),
+        "target_radial_measure": float(sum(test_weights)),
+        "radial_measure_difference": float(sum(test_weights)-sum(ref_weights)),
+        "transitions": test_event.get("linked_step"),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode",required=True)
     for mode in ("input","results"):
         modes.add_parser(mode).add_argument("path",type=Path)
+    for mode in ("linked-results","mesh-results"):
+        linked = modes.add_parser(mode)
+        linked.add_argument("path",type=Path)
+        linked.add_argument("--reference",required=True)
+        linked.add_argument("--case",action="append",required=True)
     args = parser.parse_args()
     if args.mode == "input":
         report = verify_input(args.path)
+    elif args.mode in ("linked-results","mesh-results"):
+        reference = read_case(args.path,args.reference)
+        compare_cases = compare_mesh if args.mode == "mesh-results" else compare
+        report = {
+            f"{name} / {args.reference}": compare_cases(read_case(args.path,name),reference)
+            for name in args.case
+        }
     else:
         names = ("fixed","uniform","uniform_check","direct_lo","direct_lo_check",
                  "local","uniform_storage","direct_lo_storage","direct_lo_storage_check",

@@ -431,12 +431,20 @@ function _recompute_optics(rows, root, output, photon_energies)
             built.problem;
             V_period = coordinates["voltage_per_period_V"]*u"V",
             Tᴸ = coordinates["temperature_K"]*u"K",
-            Tᴸᴼ = coordinates["temperature_K"]*u"K",
+            Tᴸᴼ = config.physical.Tᴸᴼ,
             energy_shift = config.algorithms.energy_shift,
         )
+        commit_path = _result_path(root,point["data"]["result_commit"])
+        commit = verify_point_artifacts(commit_path)
+        physical = only(a for a in commit["artifacts"] if a["role"] == "physics.full")
+        saved_path = _result_path(root,path)
+        normpath(joinpath(dirname(commit_path),physical["path"])) == saved_path ||
+            throw(ArgumentError("optical input differs from its committed native state"))
         saved=load_production_restart(
-            _result_path(root, path),
+            saved_path,
             problem;
+            for_analysis = true,
+            archive_sha256 = physical["sha256"],
             algorithms = config.algorithms,
             solver_options = config.solver,
         )
