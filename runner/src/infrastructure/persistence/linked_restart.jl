@@ -60,10 +60,10 @@ function _restore_linked_restart(path, original)
         binding["julia_next_order"] == ["packed_hermitian","kinetic_component","energy","ring","channel"] &&
             binding["channels"] == string.(collect(COLLISION_CHANNELS)) ||
             error("Linked restart has incompatible packed axes")
-        binding["kinetic_components"] == ["lesser","greater"] ||
+        get(binding,"kinetic_components",["lesser","greater"]) == ["lesser","greater"] ||
             error("Linked restart has incompatible kinetic components")
-        binding["current_cuts_nm"] == original.current_midpoints &&
-            get(binding,"radial_nodes_per_nm",nothing) == original.radial_nodes ||
+        get(binding,"current_cuts_nm",original.current_midpoints) == original.current_midpoints &&
+            get(binding,"radial_nodes_per_nm",original.radial_nodes) == original.radial_nodes ||
             error("Linked restart coordinate grid differs")
         binding["representation"] == "affine-causal-source/finite-volume-LO" ||
             error("Unsupported linked restart representation")

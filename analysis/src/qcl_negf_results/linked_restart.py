@@ -64,16 +64,18 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
         widths = np.diff(axis)
         if np.any(widths <= 0) or np.any(energy_weights <= 0) or np.any(radial_weights <= 0):
             raise ValueError("linked restart measures must be positive")
-        cuts = np.asarray(binding["current_cuts_nm"], dtype=float)
-        if cuts.ndim != 1 or cuts.size < 3 or not np.isfinite(cuts).all() or np.any(np.diff(cuts) <= 0):
-            raise ValueError("invalid linked current cuts")
+        cuts = binding.get("current_cuts_nm")
+        if cuts is not None:
+            cuts = np.asarray(cuts, dtype=float)
+            if cuts.ndim != 1 or cuts.size < 3 or not np.isfinite(cuts).all() or np.any(np.diff(cuts) <= 0):
+                raise ValueError("invalid linked current cuts")
         radial_nodes = binding.get("radial_nodes_per_nm")
         if radial_nodes is not None:
             radial_nodes = np.asarray(radial_nodes, dtype=float)
             if (radial_nodes.shape != radial_weights.shape or not np.isfinite(radial_nodes).all()
                     or np.any(radial_nodes < 0) or np.any(np.diff(radial_nodes) <= 0)):
                 raise ValueError("invalid linked radial nodes")
-        if binding["kinetic_components"] != ["lesser", "greater"]:
+        if binding.get("kinetic_components", ["lesser", "greater"]) != ["lesser", "greater"]:
             raise ValueError("invalid linked kinetic component order")
         if "max_nodes" in binding["recipe"]:
             hats = np.r_[widths[0], widths[:-1] + widths[1:], widths[-1]] / 2
@@ -82,7 +84,8 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
 
         return {
             "binding": binding,
-            "producer_core": tomllib.loads(file["producer_core_toml"].asstr()[()]),
+            "producer_core": (tomllib.loads(file["producer_core_toml"].asstr()[()])
+                              if "producer_core_toml" in file else None),
             "state_sha256": state_digest,
             "energy_axis": axis,
             "energy_weights": energy_weights,
