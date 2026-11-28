@@ -177,18 +177,25 @@ qcl run-linked "$QCL_RESULTS/input-base" "$QCL_RESULTS/mesh/k-local.json" \
   --resume "$QCL_RESULTS/mesh/base.h5" --radial-target "$QCL_RESULTS/input-k" \
   --radial-shape-rtol 0.01 --radial-shape-atol 1e-10 --max-radial-nodes 25 \
   --checkpoint "$QCL_RESULTS/mesh/k-local.h5" --action "$QCL_RESULTS/mesh/k-local.lo.h5"
+for mesh in z-left z-right; do
+  qcl linked-freeze "studies/solver-adaptivity/v843-mesh-$mesh.toml" "$QCL_RESULTS/input-$mesh"
+done
 qcl run-linked "$QCL_RESULTS/input-k" "$QCL_RESULTS/mesh/z-local.json" \
-  --resume "$QCL_RESULTS/mesh/k.h5" --spatial-target "$QCL_RESULTS/input-z" \
-  --spatial-loss-tol 0.01 --spatial-density-rtol 0.01 --spatial-density-atol 1e-10 \
-  --spatial-current-rtol 0.01 --spatial-current-atol 1e-10 --max-spatial-cells 288 \
+  --resume "$QCL_RESULTS/mesh/k.h5" --spatial-target "$QCL_RESULTS/input-z-left" \
+  --spatial-target "$QCL_RESULTS/input-z-right" --spatial-loss-tol 0.01 \
+  --spatial-density-rtol 0.01 --spatial-density-atol 1e-10 \
+  --spatial-current-rtol 0.01 --spatial-current-atol 1e-10 --max-spatial-cells 220 \
   --checkpoint "$QCL_RESULTS/mesh/z-local.h5" --action "$QCL_RESULTS/mesh/z-local.lo.h5"
 ```
 
 Записать флаги и фактические выбранные кольца или грани. Для k отдельно
-учесть нарушение допуска при исчерпании бюджета. Для z этот опыт даёт
-селектору один вложенный кандидат; локальный набор альтернатив можно
-передать повторными `--spatial-target`. Для завершившихся карт повторить
-независимую проверку с теми же `k-control` и `z-control`.
+учесть нарушение допуска при исчерпании бюджета. Для z селектор выбирает
+между сгущением первых и последних четырёх слоёв, при бюджете 220 ячеек.
+Если флаги требуют сгущения в обеих областях, результат покажет оставшиеся
+непокрытые ячейки. Для завершившихся карт повторить независимую проверку
+с теми же `k-control` и `z-control`. Затем сравнить с равномерным
+сгущением, задав в `mesh-results` пары `--reference k-local --case k`
+и `--reference z-local --case z`.
 
 ## 8. Состав блоков H в B43
 
@@ -251,19 +258,110 @@ uv run --project analysis python studies/solver-adaptivity/read_q28.py kernel-re
 использует новые равномерные реальные углы, а исторический
 секторный S32_N256 привязан к отдельной постановке.
 
-## Следующие физические проверки
+Для полноразмерного уточнения углового эталона из того же checkpoint:
 
-После проверки общего состояния сравнить LO и следующий профиль тока на
-одинаковых сечениях и швах для прямого, равномерного и локального режимов;
-уточнить прямой эталон и оценить его неопределённость. При смене радиальных
-колец проверить меру k·dk/(2π), пересборку ядер и следующую G; угловую
-квадратуру сравнить с независимо уточнённой, а хвост и отсечение — отдельно.
-Для z сохранить реальные границы слоёв, измерить потери проекции и перенос H
-в обе стороны, отдельно сравнить старые 14 и добавленные три моды B43.
-Для стоимости нужны время, пиковая память и число решений Дайсона при одной
-достигнутой точности. Полный транспорт и стационарность требуют отдельной
-траектории и независимого чтения; команды этих последующих полноразмерных
-серий здесь не заявлены готовыми.
+```sh
+for rule in u2048 u4096; do
+  qcl linked-freeze "studies/solver-adaptivity/v843-kernel-$rule.toml" "$QCL_RESULTS/kernel-$rule"
+  qcl run-linked "$QCL_RESULTS/input-base" "$QCL_RESULTS/kernels/$rule.json" \
+    --resume "$QCL_RESULTS/mesh/base.h5" --kernel-target "$QCL_RESULTS/kernel-$rule" \
+    --checkpoint "$QCL_RESULTS/kernels/$rule.h5" --action "$QCL_RESULTS/kernels/$rule.lo.h5"
+done
+uv run --project analysis python studies/solver-adaptivity/read_q28.py kernel-results \
+  "$QCL_RESULTS/kernels" --reference u4096 --case u2048 --case adaptive \
+  > "$QCL_RESULTS/kernels/independent-angular-refined.json"
+```
+
+Архивный секторный контраст сверять отдельно с его
+[исходной очередью и квитанциями](../v843-discretization/checks.md).
+
+## 10. Стоимость режимов по отдельным процессам
+
+```sh
+julia --startup-file=no runner/bin/qcl-negf linked-freeze \
+  studies/solver-adaptivity/v843-linked-cold.toml "$QCL_RESULTS/cost-input"
+for mode in direct uniform reference_check reference local; do
+  uv run --project analysis python studies/solver-adaptivity/case_cost.py run \
+    "$mode" "$QCL_RESULTS/cost-input" "$QCL_RESULTS/cost" || break
+done
+uv run --project analysis python studies/solver-adaptivity/case_cost.py summary \
+  "$QCL_RESULTS/cost" --case direct --case uniform --case local > "$QCL_RESULTS/cost-summary.json"
+```
+
+Все процессы читают один замороженный вход. Пик резидентной памяти относится
+ко всему отдельному процессу и включает загрузку и компиляцию. Время в
+квитанции включает загрузку входа и исключает запуск Julia. Сравнивать
+стоимость только для режимов с достаточной точностью по одному эталону.
+Сводка присваивает статус «неопределённо», если разность двух эталонных
+расчётов превышает половину допуска или интервал ошибки пересекает допуск.
+Счётчик включает фактические узловые решения Дайсона, в том числе пробы
+квадратуры, прямые аргументы LO и пробы адаптации. Построение входа,
+поиск полюсов и отдельные диагностические обращения малых матриц
+в это число не входят.
+
+## 11. Траектория связанной модели при фиксированном Хартри
+
+После допуска одного шага по LO и току продолжить `local.h5` из
+раздела 10 с тем же входом и рецептом. Бюджет ниже ограничивает
+использование кластера и сам по себе ничего не говорит о сходимости.
+
+```sh
+qcl() { julia --startup-file=no runner/bin/qcl-negf "$@"; }
+trajectory="$QCL_RESULTS/cost"
+parent=local
+cases=(local)
+for index in 01 02 03 04 05 06 07 08 09 10 11 12; do
+  next="step-$index"
+  cases+=("$next")
+  qcl run-linked "$QCL_RESULTS/cost-input" "$trajectory/$next.json" \
+    --resume "$trajectory/$parent.h5" --checkpoint "$trajectory/$next.h5" \
+    --action "$trajectory/$next.lo.h5" || break
+  parent="$next"
+done
+uv run --project analysis python studies/solver-adaptivity/check-linked-trajectory.py \
+  "$trajectory" "${cases[@]}" --rk 1e-4 --sigma 1e-4 --charge 1e-4 \
+  > "$trajectory/independent-trajectory.json"
+```
+
+Кандидат на сходимость карты требует трёх последовательных подтверждений
+на неизменной сетке. Сохранить невязки, изменение профиля между картами
+и абсолютный разброс тока на всех сечениях. Для этой диагностической
+карточки заданы относительные пороги 10⁻⁴ для невязок и отклонения заряда
+и абсолютный предел 1 А/см² для тока. Результат относится к связанной
+модели с фиксированным потенциалом Хартри.
+
+## 12. Отдельная траектория V843 с самосогласованным Хартри
+
+```sh
+julia --startup-file=no --project=runner studies/solver-adaptivity/v843-stationary.jl \
+  > "$QCL_RESULTS/v843-stationary-plan.json"
+julia --startup-file=no runner/bin/qcl-negf run-plan \
+  "$QCL_RESULTS/v843-stationary-plan.json" "$QCL_RESULTS/v843-stationary"
+uv run --project analysis python studies/solver-adaptivity/check-v843-stationary.py \
+  "$QCL_RESULTS/v843-stationary" > "$QCL_RESULTS/v843-stationary-current.json"
+```
+
+Это отдельный холодный опыт с периодическим встраиванием и самосогласованным
+потенциалом Хартри. В нём действуют бюджеты 2000 итераций SCBA на внешний
+шаг и 100 внешних шагов. Требуются три последовательных подтверждения SCBA
+и два подтверждения внешней сходимости. Сохраняются контрольные точки,
+замороженный план, история и полный результат. Строгий режим завершает
+попытку при недопустимом внутреннем решении. В отчёте отдельно указываются
+исход при фиксированном Хартри, фактическая длина внешней траектории, итог
+физических условий и статус дискретизации. Если полного результата ещё нет,
+независимый профиль не измерен.
+
+Независимый читатель проверяет привязку к опубликованной контрольной точке
+и восстанавливает ток на внутренних сечениях и двух швах. Сравнить
+размах профиля с 1 А/см² и сверить фактические остатки и подтверждения
+по истории и допускам замороженного плана. Даже принятый кандидат
+подлежит отдельному сравнению сеток.
+
+## 13. Хвосты и отсечения по импульсу
+
+[Отдельная карточка и команды](cutoff-handoff.md) сравнивают увеличенные
+диапазоны k и qz при сопоставимом шаге. Для qz используется один сохранённый
+источник, для k явно учитывается изменение нормированного холодного входа.
 
 В отчёте отдельно записывать: инженерное завершение и проверку целостности;
 ошибку дискретизации с неопределённостью и условиями допуска; сходимость

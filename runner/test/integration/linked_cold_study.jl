@@ -48,6 +48,7 @@ import QCLNEGFRunner as Runner
         events = [YAML.load_file(case.result) for case in plan]
         @test all(e -> e["input"]["input_kind"]=="declared_cold",events)
         @test length(unique(e["input"]["id"] for e in events)) == 1
+        @test all(e -> e["dyson_node_solves"] > 0, events)
         @test events[2]["assertion"]["status"] == "pass"
         @test events[2]["assertion"]["unit"] == "cm^-2"
         @test events[3]["linked_step"]["energy_adaptation"]["inserted_nodes"] > 0
@@ -96,6 +97,18 @@ import QCLNEGFRunner as Runner
         angular = YAML.load_file(angular_result)
         @test angular["kernel_transition"]["source_step"] == restored["continuation"]["source_step"]
         @test angular["metrics"]["projected_input"]["raw_sheet_cm2"] ==
+            restored["metrics"]["projected_input"]["raw_sheet_cm2"]
+        definition["configuration"]["overrides"]["numerical"]["angular_nodes"] = 8
+        definition["configuration"]["overrides"]["numerical"]["longitudinal_momentum_max"] = "12 nm^-1"
+        definition["configuration"]["overrides"]["numerical"]["longitudinal_momentum_nodes"] = 65
+        YAML.write_file(joinpath(directory,"point.yaml"),definition)
+        longitudinal = Runner.freeze_linked_input(card,joinpath(directory,"longitudinal"))
+        longitudinal_result = joinpath(directory,"after_longitudinal.json")
+        @test Runner.main(["run-linked",target,longitudinal_result,"--resume",continued,
+            "--checkpoint",joinpath(directory,"after_longitudinal.h5"),"--kernel-target",longitudinal]) == 0
+        changed = YAML.load_file(longitudinal_result)
+        @test changed["continuation"]["state_sha256"] == angular["continuation"]["state_sha256"]
+        @test changed["metrics"]["projected_input"]["raw_sheet_cm2"] ==
             restored["metrics"]["projected_input"]["raw_sheet_cm2"]
         @test Runner.main(["run-linked",target,joinpath(directory,"invalid_angle.json"),
             "--resume",continued,"--checkpoint",joinpath(directory,"invalid_angle.h5"),

@@ -1,7 +1,8 @@
 using QCLNEGF.LinkedTransport: linked_fresh_map, project_linked, project_linked_uniform, project_linked_economical,
     LinkedEnergyRefinement, LinkedEnergyQuadrature, advance_linked, transfer_linked_radial_source,
     LinkedRadialRefinement, select_linked_radial, restrict_linked_radial,
-    linked_spatial_probe, select_linked_spatial_target, transfer_linked_spatial_source, linked_energy_transfers
+    linked_spatial_probe, select_linked_spatial_target, transfer_linked_spatial_source, linked_energy_transfers,
+    LinkedDysonCounter, linked_dyson_count
 
 const _LINKED_USAGE =
     "run-linked INPUT OUTPUT [--strict-build true] [--action HDF5] [--direct-lo-displacement D] [--historical-recipe TOML] [--projector fixed|uniform|resonance|distance] [--solve full|selected] " *
@@ -211,7 +212,7 @@ function _linked_target_on_energy(target, active, recipe)
     return regrid_linked_energy(target,active.en,displacement)
 end
 
-function _linked_radial_transition(directory, original, p, seed, recipe, old_nodes, options)
+function _linked_radial_transition(directory, original, p, seed, recipe, old_nodes, options; counter=nothing)
     target = _read_linked_checkpoint(directory)
     new_nodes = target.radial_nodes
     !isnothing(old_nodes) && !isnothing(new_nodes) ||
@@ -227,7 +228,7 @@ function _linked_radial_transition(directory, original, p, seed, recipe, old_nod
         transferred = transfer_linked_radial_source(p,refined,seed,old_nodes,new_nodes)
         (;problem=refined,seed=transferred,nodes=new_nodes,diagnostics=nothing)
     else
-        select_linked_radial(p,refined,seed,old_nodes,new_nodes,options)
+        select_linked_radial(p,refined,seed,old_nodes,new_nodes,options;counter)
     end
     accepted = chosen.nodes != old_nodes
     evidence = Dict{String,Any}("from_input_id"=>original.identity["id"],
@@ -246,9 +247,9 @@ end
 function _linked_spatial_selection(options, p, seed, spatial, candidates, map_options)
     isnothing(options) && return 1, nothing
     options.max_cells >= p.nz || throw(ArgumentError("spatial cell limit is below the active grid"))
-    (;projector,order,subdivisions,selected_rows,workers,chunk_workers,quadrature) = map_options
+    (;projector,order,subdivisions,selected_rows,workers,chunk_workers,quadrature,counter) = map_options
     probe = linked_spatial_probe(p,seed,spatial.faces;
-        projector,order,subdivisions,selected_rows,workers,chunk_workers,quadrature)
+        projector,order,subdivisions,selected_rows,workers,chunk_workers,quadrature,counter)
     decision = select_linked_spatial_target(spatial.faces,spatial.interfaces,probe,
         [c.faces for c in candidates];options...)
     diagnostics = Dict{String,Any}(
@@ -328,6 +329,7 @@ end
 
 function _execute_linked_run(directory, options; prepared_input=nothing)
     start = time_ns()
+    counter = LinkedDysonCounter()
     former_blas_threads = BLAS.get_num_threads()
     BLAS.set_num_threads(1)
     try
@@ -363,7 +365,7 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             radial_history = isnothing(restored) ? Dict{String,Any}[] : restored.radial_history
             if !isnothing(options.radial_target)
                 checkpoint,p,seed,radial_nodes,radial_transition = _linked_radial_transition(
-                    options.radial_target,checkpoint,p,seed,recipe,radial_nodes,options.radial_refinement)
+                    options.radial_target,checkpoint,p,seed,recipe,radial_nodes,options.radial_refinement;counter)
                 radial_transition["source_step"] = previous_step
                 push!(radial_history,radial_transition)
             end
@@ -386,7 +388,7 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             quadrature = haskey(recipe,"quadrature_rtol") ? LinkedEnergyQuadrature(
                 relative_tolerance=recipe["quadrature_rtol"],kinetic_atol=recipe["quadrature_kinetic_atol"],
                 seam_atol=recipe["quadrature_seam_atol"],max_depth=recipe["quadrature_depth"]) : nothing
-            map_options = (;projector, quadrature, selected_rows=recipe["solve"]=="selected",
+            map_options = (;projector, quadrature, counter, selected_rows=recipe["solve"]=="selected",
                 projection_for_collision=recipe["collision_measure"]=="projected",
                 order=recipe["order"], subdivisions=recipe["subdivisions"],workers,chunk_workers,
                 direct_lo_displacement=get(recipe,"direct_lo_displacement",nothing))
@@ -446,6 +448,7 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
         end
         event["elapsed_seconds"] = (time_ns()-start)*1e-9
         event["peak_rss_bytes"] = Int(Sys.maxrss())
+        event["dyson_node_solves"] = linked_dyson_count(counter)
         return event
     finally
         BLAS.set_num_threads(former_blas_threads)

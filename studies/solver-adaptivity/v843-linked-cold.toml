@@ -17,6 +17,7 @@ id = "direct"
 [cases.options]
 projector = "fixed"
 order = 12
+direct-lo-displacement = 0.367
 
 [[cases]]
 id = "uniform"
