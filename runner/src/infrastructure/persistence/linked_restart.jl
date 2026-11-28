@@ -1,0 +1,84 @@
+using QCLNEGF.LinkedTransport: regrid_linked_energy
+
+const _LINKED_RESTART_SCHEMA = "qcl-negf-linked-restart/v1"
+const _LINKED_RESTART_ARRAYS = ("energy", "energy_weights", "radial_weights", "next")
+
+_linked_array_digest(values) = bytes2hex(sha256(reinterpret(UInt8, vec(values))))
+
+function _write_linked_restart(path, original, p, next, step, recipe, core)
+    arrays = (p.en,p.we,p.wk,next)
+    binding = Dict(
+        "schema"=>_LINKED_RESTART_SCHEMA, "input_id"=>original.identity["id"],
+        "core_source_sha256"=>core["source_tree_sha256"], "step"=>step, "recipe"=>recipe,
+        "taper_edges"=>[first(p.support),last(p.support)],
+        "representation"=>"affine-causal-source/finite-volume-LO",
+        "julia_next_order"=>["packed_hermitian","kinetic_component","energy","ring","channel"],
+        "channels"=>string.(collect(COLLISION_CHANNELS)),
+        "array_sha256"=>Dict(name=>_linked_array_digest(values) for
+            (name,values) in zip(_LINKED_RESTART_ARRAYS,arrays)),
+    )
+    payload = sprint(io->TOML.print(io,binding;sorted=true))
+    digest = bytes2hex(sha256(payload))
+    target = abspath(path)
+    mkpath(dirname(target))
+    temporary,stream = mktemp(dirname(target))
+    close(stream)
+    try
+        HDF5.h5open(temporary,"w") do file
+            file["binding_toml"] = payload
+            file["binding_sha256"] = digest
+            for (name,values) in zip(_LINKED_RESTART_ARRAYS,arrays)
+                file[name] = values
+            end
+        end
+        chmod(temporary,0o640)
+        hardlink(temporary,target)
+    finally
+        rm(temporary;force=true)
+    end
+    return (; step, binding_sha256=digest, next_sha256=binding["array_sha256"]["next"])
+end
+
+function _restore_linked_restart(path, original, core)
+    return HDF5.h5open(path,"r") do file
+        payload = read(file,"binding_toml")
+        bytes2hex(sha256(payload)) == read(file,"binding_sha256") ||
+            error("Linked restart binding failed SHA-256 validation")
+        binding = TOML.parse(payload)
+        binding["schema"] == _LINKED_RESTART_SCHEMA || error("Unsupported linked restart schema")
+        binding["input_id"] == original.identity["id"] || error("Linked restart input geometry differs")
+        binding["core_source_sha256"] == core["source_tree_sha256"] || error("Linked restart Core source differs")
+        binding["julia_next_order"] == ["packed_hermitian","kinetic_component","energy","ring","channel"] &&
+            binding["channels"] == string.(collect(COLLISION_CHANNELS)) ||
+            error("Linked restart has incompatible packed axes")
+        binding["representation"] == "affine-causal-source/finite-volume-LO" ||
+            error("Unsupported linked restart representation")
+        recipe = binding["recipe"]
+        step = binding["step"]
+        step isa Int && 0 < step < typemax(Int) || error("Invalid linked restart step")
+        base, displacement = original.problem, get(recipe,"lo_displacement",nothing)
+        node_limit = get(recipe,"max_nodes",base.ne)
+        node_limit isa Int && node_limit >= base.ne || error("Invalid checkpoint node limit")
+        length(size(file["energy"])) == 1 && base.ne <= size(file["energy"],1) <= node_limit ||
+            error("Linked restart energy axis exceeds its declared study bounds")
+        axis = read(file,"energy")
+        if axis != base.en && isnothing(displacement)
+            error("Changed linked axis has no LO displacement recipe")
+        end
+        p = axis == base.en ? base : regrid_linked_energy(base,axis,displacement)
+        binding["taper_edges"] == [first(p.support),last(p.support)] ||
+            error("Linked restart causal taper differs")
+        shapes = ((p.ne,),(p.ne,),(p.nk,),(p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)))
+        data = map(_LINKED_RESTART_ARRAYS,shapes) do name,shape
+            dataset = file[name]
+            size(dataset) == shape && eltype(dataset) == Float64 || error("Invalid linked restart dataset $name")
+            values = name == "energy" ? axis : read(dataset)
+            _linked_array_digest(values) == binding["array_sha256"][name] ||
+                error("Linked restart dataset $name failed SHA-256 validation")
+            return values
+        end
+        data[2] == p.we && data[3] == p.wk || error("Linked restart measures differ")
+        all(isfinite,data[4]) || error("Nonfinite linked restart source")
+        return (;p, seed=data[4], step, recipe)
+    end
+end

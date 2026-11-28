@@ -875,6 +875,7 @@ export AbstractCheckpointCodec,
 
 include("composition/scratch_execution.jl")
 include("infrastructure/persistence/linked_archive.jl")
+include("infrastructure/persistence/linked_restart.jl")
 include("composition/linked_execution.jl")
 include("cli.jl")
 export execute_scientific_plan_staged, stage_result_tree, main
