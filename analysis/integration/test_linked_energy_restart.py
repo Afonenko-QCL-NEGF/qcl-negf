@@ -52,8 +52,12 @@ def test_linked_refined_energy_restart(tmp_path):
     second_read = read_linked_restart(second_checkpoint)
     result = json.loads(second.read_bytes())
     assert second_read["binding"]["step"] == 2
-    expected_check = read_linked_restart(expected.with_suffix(".json.step2.h5"))
-    assert second_read["state_sha256"] == expected_check["state_sha256"]
+    expected_checkpoint = expected.with_suffix(".json.step2.h5")
+    expected_check = read_linked_restart(expected_checkpoint)
+    assert second_read["binding"] == expected_check["binding"]
+    with h5py.File(expected_checkpoint) as direct, h5py.File(second_checkpoint) as restarted:
+        for dataset in ("energy","energy_weights","radial_weights","next"):
+            np.testing.assert_array_equal(direct[dataset][:],restarted[dataset][:])
     assert result["state"] == continuous["current"]
     profile = linked_current_profile(second)["current_density"]
     np.testing.assert_allclose(profile, continuous["profile"], atol=1e-13, rtol=1e-11)
