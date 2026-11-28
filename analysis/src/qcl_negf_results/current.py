@@ -16,11 +16,10 @@ def _read_current_profile(state, *, block_bytes: int) -> dict:
     import numpy as np
 
     grid = state["grids_dimensionless"]
-    z = grid["x"][:]
+    z, widths = grid["x"][:], grid["wx"][:]
     energy_weights, radial_weights = grid["wE"][:], grid["wk"][:]
-    faces = state["profiles_dimensionless/mz_relative"][:]
+    masses = state["profiles_dimensionless/mz_relative"][:]
     basis = _complex(state["basis_dimensionless/Phi"], slice(None))
-    step = float(grid["wx"][0])
     length = float(state["scales/L0_m"][()])
     energy = float(state["scales/E0_eV"][()])
     current_scale = float(state["scales/J0_A_per_m2"][()])
@@ -32,8 +31,24 @@ def _read_current_profile(state, *, block_bytes: int) -> dict:
     groups = [lesser, greater] + [side[name] for side in boundaries for name in ("SL", "SG")]
     if second_rank != rank or any(group[part].shape != expected for group in groups for part in ("real", "imag")):
         raise ValueError("native state and quadrature axes do not agree")
-    if basis.shape != (z.size, rank) or faces.shape != z.shape or np.any(faces <= 0) or step <= 0:
+    if (z.ndim != 1 or z.size == 0 or widths.shape != z.shape or masses.shape != z.shape
+            or basis.shape != (z.size, rank)
+            or not all(np.all(np.isfinite(array)) for array in (z, widths, masses, basis))
+            or np.any(widths <= 0) or np.any(masses <= 0) or np.any(np.diff(z) <= 0)):
         raise ValueError("native projected BDD geometry does not agree with the state")
+    if not all(array.ndim == 1 and array.size > 0 and np.all(np.isfinite(array)) and np.all(array > 0)
+               for array in (energy_weights, radial_weights)):
+        raise ValueError("invalid native E/k quadrature weights")
+    if not all(np.isfinite(value) and value > 0 for value in (length, energy, current_scale, spin)):
+        raise ValueError("invalid native current scales")
+
+    left, right = z - widths / 2, z + widths / 2
+    face_scale = max(float(np.max(np.abs(z))), float(np.max(widths)))
+    face_roundoff = 32 * np.finfo(float).eps * face_scale
+    cuts = np.r_[left[0], right]
+    if (not np.all(np.isfinite(cuts)) or np.any(np.diff(cuts) <= 0)
+            or np.any(np.abs(right[:-1] - left[1:]) > face_roundoff)):
+        raise ValueError("native cell centers and widths do not define consecutive faces")
 
     # Keep each matrix intact. Stream a bounded number of energy slabs at once.
     per_energy = 16 * nk * rank**2 * len(groups)
@@ -56,7 +71,13 @@ def _read_current_profile(state, *, block_bytes: int) -> dict:
     electron_mass = 9.1093837139e-31
     electron_charge = 1.602176634e-19
     kinetic_scale = hbar**2 / (2 * electron_mass * energy * electron_charge * length**2)
-    hopping = -2 * kinetic_scale / (step**2 * (faces[:-1] + faces[1:]))
+    # Two half-cell mass resistances meet at each physical face. Convert
+    # their coupling to the basis of cell-normalized amplitudes.
+    root_width = np.sqrt(widths)
+    mass_lengths = masses * widths
+    hopping = -2 * kinetic_scale / (
+        root_width[:-1] * root_width[1:] * (mass_lengths[:-1] + mass_lengths[1:])
+    )
     projected = np.einsum("ia,ab,ib->i", basis[1:], density, basis[:-1].conj())
     prefactor = current_scale * spin / (2 * np.pi)
     current = np.r_[-exterior[0], 2 * hopping * projected.real, exterior[1]] * prefactor
@@ -65,7 +86,7 @@ def _read_current_profile(state, *, block_bytes: int) -> dict:
     return {
         "orientation": "+z electron flow",
         "units": "A/m^2",
-        "z_nm": (np.r_[z[0] - step / 2, (z[:-1] + z[1:]) / 2, z[-1] + step / 2] * length * 1e9).tolist(),
+        "z_nm": (cuts * length * 1e9).tolist(),
         "current_density": current.tolist(),
     }
 
