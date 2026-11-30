@@ -1,0 +1,107 @@
+{
+  "path_base": "workspace/.build/next-campaign/ (local source; files not included in this publication)",
+  "files": [
+    {
+      "path": "fath-02/trajectory.jsonl",
+      "bytes": 8211060,
+      "sha256": "96837db19779bb42b9942f0f0bd51c8da4f9a96395b3bfa320f00a89432cfc57"
+    },
+    {
+      "path": "fath-02/evidence/fath-trajectory.jsonl",
+      "bytes": 8211060,
+      "sha256": "96837db19779bb42b9942f0f0bd51c8da4f9a96395b3bfa320f00a89432cfc57"
+    },
+    {
+      "path": "fath-02/evidence/fath-assessment.json",
+      "bytes": 46098,
+      "sha256": "a90660507372f41aea8fbc9578acbf014426f071be910cb361187d467cf88932"
+    },
+    {
+      "path": "fath-02/evidence/f13-replay.json",
+      "bytes": 10386,
+      "sha256": "fbfce93710cc6b509743b032084aa3ed390aab1a5ee0bce3e83073aecbdf6841"
+    },
+    {
+      "path": "fath-02/independent-rank-review.md",
+      "bytes": 4975,
+      "sha256": "fee8aa74a5cf160568f9864fcd26f1169b70ca52e2af48d8e2675ebbb3494346"
+    },
+    {
+      "path": "fath-02/bosco-trajectory-before-recovery.jsonl",
+      "bytes": 649327,
+      "sha256": "c123d9cf3996e828817ad53bf93874f2287fb9b8a2aa34a22c04fff9683a0578"
+    },
+    {
+      "path": "fath-02/bosco/trajectory.jsonl",
+      "bytes": 653743,
+      "sha256": "6f95fd2932458cf91238af4c6ffc059549433e71134878e50ad99832b809c161"
+    },
+    {
+      "path": "fath-02/evidence/bosco-trajectory.jsonl",
+      "bytes": 653743,
+      "sha256": "6f95fd2932458cf91238af4c6ffc059549433e71134878e50ad99832b809c161"
+    },
+    {
+      "path": "fath-02/bosco/density.csv",
+      "bytes": 4421171,
+      "sha256": "ac3c50262883d565c3474649394c2ee2dd033db265bde61f1a55455fe6120f24"
+    },
+    {
+      "path": "fath-02/evidence/bosco-density.csv",
+      "bytes": 4421171,
+      "sha256": "ac3c50262883d565c3474649394c2ee2dd033db265bde61f1a55455fe6120f24"
+    },
+    {
+      "path": "fath-02/evidence/bosco-summary.json",
+      "bytes": 63659,
+      "sha256": "924337ac0d49fe1aef2612e7d78154a8965675298a327fe996f4dd3955013855"
+    },
+    {
+      "path": "fath-02/bosco.errors",
+      "bytes": 5024,
+      "sha256": "9ce6e19413aa1b0d5ce22e104020d00b3f7dabe0491db8e206c173469dca8712"
+    },
+    {
+      "path": "fath-02/selected-bosco-scheme.json",
+      "bytes": 973,
+      "sha256": "d7d3a2f4196b7bdd959e9025f81f02b543b7e4d2f99567c9ee4f20fac424ec46"
+    },
+    {
+      "path": "fath-02/evidence/SHA256SUMS",
+      "bytes": 768,
+      "sha256": "6fb2d7811e7d997ba6f436efefda4c6f44b018b521d1ac53fa6bf0aae66949fb"
+    },
+    {
+      "path": "bosco-repeat-01/bosco/trajectory.jsonl",
+      "bytes": 684866,
+      "sha256": "aa50c5921b2f8ee4ed791d913c6e357a0d559aa979a1a2909de0c35bd25ff1a6"
+    },
+    {
+      "path": "bosco-repeat-01/bosco/density.csv",
+      "bytes": 4421171,
+      "sha256": "ac3c50262883d565c3474649394c2ee2dd033db265bde61f1a55455fe6120f24"
+    },
+    {
+      "path": "bosco-repeat-01/bosco/point.yaml",
+      "bytes": 1148,
+      "sha256": "ae3d239c5a8ac060731306131adb7f2bb8d0d34f9918f042551cd5ca31602abd"
+    },
+    {
+      "path": "bosco-repeat-01/selected-bosco-scheme.json",
+      "bytes": 973,
+      "sha256": "d7d3a2f4196b7bdd959e9025f81f02b543b7e4d2f99567c9ee4f20fac424ec46"
+    },
+    {
+      "path": "bosco-repeat-01/repeat-protocol.md",
+      "bytes": 4817,
+      "sha256": "388482cb5ec79cb4574cc0a43c2db88dda67592e97f221cfa723e0eb2c08fa51"
+    },
+    {
+      "path": "bosco-repeat-01/SHA256SUMS",
+      "bytes": 434,
+      "sha256": "ca7585ee1a06adc2a5ade375a8f3874e6dafb0d636c91f434ba49084e0fdad63"
+    }
+  ],
+  "verification": "Both archived SHA256SUMS checked with sha256sum -c; all entries OK. Raw first trajectory ends after independent step 120; recovery appended terminal record. Repeat is a reproduction of the same initial state, not an independent initial history.",
+  "extraction": "Fields copied from named records and assessments; no new physics calculation. Current profile is paired using cut coordinates from the repeat signed balance."
+}
