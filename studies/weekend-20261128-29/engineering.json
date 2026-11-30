@@ -1,0 +1,86 @@
+{
+  "date": "2026-11-28",
+  "purpose": "Кластерные проверки адаптации, сохранения состояния и переноса между сетками на малых задачах. Для V843 проверено чтение исторического поля.",
+  "runner_commit": "cd617bc678789eda0aa35371b3a60cb613f5b151",
+  "core_commit": "44123731bc3115c4798cc8b1fc0b26755913c8ef",
+  "julia": "1.13.4",
+  "source": "Конечная история HTCondor, campaign.dag и возвраты задач. Архив каждой задачи находится по её QclAdaptiveCase в returned/<QclAdaptiveCase>.tar.gz внутри кампании. Коды и SHA-256 прочитаны из истории и архива 30 ноября.",
+  "attempts": [
+    {
+      "attempt": "a02",
+      "dag": 530,
+      "status": "Снят после двух удержаний ABI-задач 531 и 532 по лимиту памяти 2048 МБ.",
+      "nodes_done": 0,
+      "nodes_total": 15,
+      "package_sha256": "bd924d85ecec2dd42c749309def63040c21df5d1cfe44eb5a9e803f6e5aaac30"
+    },
+    {
+      "attempt": "a04",
+      "dag": 533,
+      "finished_utc": "2026-11-28T19:03:30Z",
+      "exit_code": 1,
+      "nodes_done": 13,
+      "nodes_failed": 2,
+      "nodes_total": 15,
+      "dag_sha256": "cbf8b9eaa613160fdaa15a5c4276100c3aae9f745eda1153e222847018fb3d2c",
+      "package_sha256": "daf617f6eda7739ed891f9114c6f046692be24d0ab0412ec6dc1b6a8e751e5c1",
+      "failed_jobs": [540, 541],
+      "failure": "Оба процесса pytest завершились при импорте с ModuleNotFoundError для py. Численные проверки в этих двух процессах не начались."
+    },
+    {
+      "attempt": "a05",
+      "dag": 544,
+      "finished_utc": "2026-11-28T18:53:33Z",
+      "exit_code": 0,
+      "nodes_done": 2,
+      "nodes_failed": 0,
+      "nodes_total": 2,
+      "dag_sha256": "2cda7121f6335fa7b2dbed8c5fecbce0a743f474b4ccab27929c6fca9846ceed",
+      "package_sha256": "ec11d103cc245f899a4126e6c03a4a2220759d51a0277c839289c5f570364a1f",
+      "retry": "545 повторяет 541 (энергия и рестарт), 548 повторяет 540 (переход сеток). Обе группы включают проверки чтения тока. В каждом возврате 4 passed."
+    }
+  ],
+  "measurements": [
+    {"jobs": [534, 535], "result": "На двух узлах загружены заданные деревья Core и Runner, проверена запись и чтение HDF5."},
+    {"jobs": [536, 537], "passed_per_job": 72, "result": "Перенос LO на неравномерной E (8), использование уточнённой E в следующем образе (33), квадратура для двух узких пиков (10), полное и выборочное решение (16), настройки проектора (5)."},
+    {"jobs": [538], "result": "Импорт смешанного /next DAG 525, a2-s32_n256-a35. В памяти 784×2×239×5×5, 145 сечений и пять колец. Конечность поля и положительность мер проверены. Транспортная карта в этот опыт не входила."},
+    {"jobs": [539, 542], "result": "Нативный путь Runner через k, z и рестарт. Отрицательные примеры включают чужую геометрию, сдвиг гетерограницы и отсутствие физических радиальных координат."},
+    {"jobs": [543, 550], "passed_per_job": 53, "result": "Мера колец (6), BDD и электростатический поток (13), угловая квадратура (5), независимые угловые контроли (14), LO при фиксированном отсечении qz (11), изготовленное решение Пуассона (4)."},
+    {"jobs": [546, 547], "passed_per_job": 244, "result": "Радиальный перенос (16), выбор k (23), перенос по вложенным ячейкам z (178), индикаторы и физические грани (20), чтение сырой матричной плотности (7)."},
+    {"jobs": [551], "passed_per_job": 184, "result": "Контракты конфигурации и замороженного плана, история повторов, явные физические сетки через YAML и восстановление архивного поля."}
+  ],
+  "independent_cross_worker": {
+    "job": 549,
+    "states": {"radial": [2, 3], "spatial": [2, 3], "radial_then_spatial": [3, 4]},
+    "exact_axes": ["energy_axis", "energy_weights", "radial_nodes_per_nm", "current_cuts_nm"],
+    "radial_weights_tolerance": {"relative": 1e-14, "absolute": 1e-16},
+    "next_tolerance": {"relative": 1e-9, "absolute": 1e-12},
+    "current_tolerance": {"relative": 1e-9, "absolute_A_cm2": 1e-11},
+    "max_abs_next_error": 5.074586584274954e-14,
+    "max_abs_current_error_A_cm2": 4.410351478554425e-15,
+    "result_file": "cross-worker-results.json",
+    "result_sha256": "73b4b2170626139e1123284cfef97c843c6bf41546dad1b47001b05a747e544c"
+  },
+  "return_tar_gz_sha256_by_job": {
+    "534": "8476ade3dedb4e400558711c5fd65846d0c492f705bd033cbb60f739f75b7a29",
+    "535": "ccfdb73d116286eb477be1ab8d20d276e658a0706714630eb250416e50bcc78c",
+    "536": "6016af623d6dac8ea49ae318444605b3954854f3100d69ae2db165bc3562385d",
+    "537": "e22368ac492938979827a59cdc73cee085bcaceff75a8f38a50653f40ddf535d",
+    "538": "f746c18fa800c6f96293bb9e2491ed1dda1b761434a70412867840547fb1ca00",
+    "539": "b665c5edf6ffa5e9303749c360d2de60385fa9ff49b711a3faf54f5aaab8938c",
+    "540": "bec16d3a01e9527b9d32038d7741f8e4a435bc0f0981c38f85f8e71e166f66b7",
+    "541": "13c5478b2a494a5b785d4b9c6a8e22c05001b918f0f3af9303cd2968e1f8e656",
+    "542": "f4f4791487c37dbfa73c855c66603922c4146e4aa3088e2c005e7e4b68d7498d",
+    "543": "89a08eb696018594786b17a5c85305ae916ce5867989ea0a5168b635864d32e2",
+    "545": "f52affdd502abc5c9737603f364b8fc0ea54885f6be89076957c544d4367042a",
+    "546": "695bdc06b36efa07695f48f47975c2c4b274015ea638fc98cfcb3f6025faa8c0",
+    "547": "8b43930cd08bbd7747288aa47d25bd6b3bab68ca4fe11318c2b360410f2979c5",
+    "548": "0356d27ccc2f8277ac02c1912730dc49a6a12d97b01a0357670898961c37b095",
+    "549": "2111dac705e3764904ba865f0d35d128b55ada356e9f726c1ba1510b9f4e092c",
+    "550": "9bc3cf0212f47f9bbf42b8b53e9b2b0a99456428edc942bf83ebe0e93b780fce",
+    "551": "1500c78dfca37709a93170e212a758e4090148e9d0ab016864ff23a71ea0afc6"
+  },
+  "full_device_discretization": "не измерена в этом стенде",
+  "iteration_convergence": "не измерена в этом стенде",
+  "physical_stationarity": "не измерена в этом стенде"
+}
