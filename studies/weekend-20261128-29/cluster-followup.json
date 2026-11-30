@@ -1,0 +1,638 @@
+{
+  "описание": "Проверка доступных результатов у владельца научной очереди. Время Europe/Minsk. Относительные пути научных файлов отсчитываются от каталога кампании v843-solver-acceptance-20261129.",
+  "проверено": "2026-11-30T19:25:39+03:00",
+  "модель": "Dupont V843",
+  "runner": "9502e9d97c7cc116b3d4a3b69ba9aee22d6df779",
+  "core": "2baa6f43170f30a897025154203d089c93b4d24c",
+  "core_tree": "767ce090243e0aff67b7fc651a82cf7aac1e2684",
+  "терминальные_записи_28_29_включая_DAG_и_техпробы": {
+    "adaptive-mesh-engineering": {
+      "exit_nonzero_or_unknown": 3,
+      "exit_0": 16,
+      "removed_or_other": 3
+    },
+    "v843-convergence-matrix": {
+      "exit_0": 57,
+      "exit_nonzero_or_unknown": 25,
+      "removed_or_other": 10
+    },
+    "v843-interface-control": {
+      "exit_0": 74,
+      "exit_nonzero_or_unknown": 18
+    },
+    "v843-solver-acceptance": {
+      "exit_0": 4,
+      "exit_nonzero_or_unknown": 7,
+      "removed_or_other": 2
+    },
+    "v843-spatial-localization": {
+      "exit_0": 42
+    },
+    "технические и прочие": {
+      "exit_0": 7
+    }
+  },
+  "очередь_на_момент_проверки": [
+    {
+      "job": "558.0",
+      "state": "Running",
+      "назначение": "workflow, перенос k/z"
+    },
+    {
+      "job": "559.0",
+      "state": "Held",
+      "назначение": "резерв стационарного расчёта; намеренное удержание владельцем при проверке маршрута restart",
+      "HoldReasonCode": 1
+    },
+    {
+      "job": "560.0",
+      "state": "Running",
+      "назначение": "DAGMan сбора"
+    },
+    {
+      "job": "574.0",
+      "state": "Running",
+      "назначение": "стоимость, отдельные процессы",
+      "HoldReasonCode": null
+    },
+    {
+      "job": "575.0",
+      "state": "Idle",
+      "назначение": "контрольные примеры",
+      "HoldReasonCode": null
+    },
+    {
+      "job": "576.0",
+      "state": "Idle",
+      "назначение": "проверка checkpoint для стационарного опыта"
+    },
+    {
+      "job": "577.0",
+      "state": "Idle",
+      "назначение": "стационарный опыт",
+      "HoldReasonCode": null
+    },
+    {
+      "job": "578.0",
+      "state": "Running",
+      "назначение": "маршрутизация стационарного опыта"
+    }
+  ],
+  "терминальные_процессы_приёмки": [
+    {
+      "job": "552.0",
+      "state": 4,
+      "exit": 1,
+      "time": "2026-11-29T10:10:15+03:00"
+    },
+    {
+      "job": "553.0",
+      "state": 4,
+      "exit": 1,
+      "time": "2026-11-30T11:39:56+03:00"
+    },
+    {
+      "job": "554.0",
+      "state": 4,
+      "exit": 127,
+      "time": "2026-11-29T10:14:45+03:00"
+    },
+    {
+      "job": "555.0",
+      "state": 4,
+      "exit": 0,
+      "time": "2026-11-29T10:17:30+03:00"
+    },
+    {
+      "job": "556.0",
+      "state": 3,
+      "exit": null,
+      "time": "2026-11-29T10:17:02+03:00"
+    },
+    {
+      "job": "557.0",
+      "state": 4,
+      "exit": 0,
+      "time": "2026-11-30T09:55:24+03:00"
+    }
+  ],
+  "холодный_вход": {
+    "dimensions": {
+      "energy": 239,
+      "radial": 17,
+      "rank": 56,
+      "cuts": 145
+    },
+    "id": "2603f8c971d63340479682fa8b57577063ef9b75f3438671de0a01dc7f0b2b4f",
+    "input_seed_sha256": "3759925449151709349659f5c44cfbcf44d6072cd7becb24d73df6160e87c77b",
+    "source_geometry_model_sha256": "5107792b5be71a8a535f807285d9a697a5ded49389b320e0ef3f8ab8441ffab2",
+    "seed_chemical_potential_eV": -0.0607964126421319,
+    "seed_sheet_density_cm2": 32499999999.999996,
+    "temperature_K": 50,
+    "initial_hartree_eV": 0,
+    "causal_anchor": "zero_explicit"
+  },
+  "карта_553": {
+    "неопределенность_GL20_sub3_sub6": {
+      "max_lo_rel_LG_above_floor": [
+        1.9742133284191495e-07,
+        1.0143469729012235e-10
+      ],
+      "max_lo_abs_LG_below_floor": [
+        1.691397906399517e-21,
+        1.0130248257757376e-24
+      ],
+      "max_current_error_A_cm2": 0.0001382933732543279,
+      "current_error_on_seams_A_cm2": [
+        9.987682039458434e-05,
+        9.960391955443626e-05
+      ]
+    },
+    "пороги": {
+      "current_tolerance_A_cm2": 1,
+      "lo_reference_floor": 1e-14,
+      "lo_absolute_tolerance_below_floor": 1e-16,
+      "lo_relative_tolerance_above_floor": 0.01
+    },
+    "режимы": {
+      "reference": {
+        "technical": "completed",
+        "independent_read": "verified",
+        "reader_roundoff_A_cm2": 4.497735517361434e-12,
+        "left_seam_A_cm2": -4.033689851863729,
+        "right_seam_A_cm2": -3.3828651053983303,
+        "peak_to_peak_A_cm2": 94.7906711194545,
+        "error": null,
+        "mtime": "2026-11-29T20:17:20+03:00"
+      },
+      "reference_check": {
+        "technical": "completed",
+        "independent_read": "verified",
+        "reader_roundoff_A_cm2": 1.0309975095879054e-11,
+        "left_seam_A_cm2": -4.033589975043334,
+        "right_seam_A_cm2": -3.382765501478776,
+        "peak_to_peak_A_cm2": 94.79070452188341,
+        "error": null,
+        "mtime": "2026-11-29T14:45:01+03:00"
+      },
+      "direct": {
+        "technical": "completed",
+        "independent_read": "verified",
+        "reader_roundoff_A_cm2": 4.764633132481322e-12,
+        "left_seam_A_cm2": -3.325248860708986,
+        "right_seam_A_cm2": -2.6128249760861593,
+        "peak_to_peak_A_cm2": 95.22781848469272,
+        "discretization_gates": {
+          "current": "fail",
+          "lo_lesser_greater": {
+            "above_floor": [
+              "pass",
+              "pass"
+            ],
+            "below_floor": [
+              "pass",
+              "pass"
+            ]
+          }
+        },
+        "error": null,
+        "mtime": "2026-11-29T10:50:09+03:00",
+        "разность_с_reference": {
+          "max_lo_rel_LG_above_floor": [
+            0.0014578178825019276,
+            7.490222770152814e-07
+          ],
+          "max_lo_abs_LG_below_floor": [
+            1.248978558554504e-17,
+            7.480482995934501e-21
+          ],
+          "max_current_error_A_cm2": 1.204233061706475,
+          "current_error_on_seams_A_cm2": [
+            0.7084409911547427,
+            0.770040129312171
+          ]
+        },
+        "сечение_наибольшего_расхождения": {
+          "z_nm": 14.695555555555554,
+          "J_A_cm2": 58.4815725861,
+          "reference_J_A_cm2": 57.2773395244
+        }
+      },
+      "uniform": {
+        "technical": "completed",
+        "independent_read": "verified",
+        "reader_roundoff_A_cm2": 5.201172825763933e-12,
+        "left_seam_A_cm2": 64.81672323222105,
+        "right_seam_A_cm2": 65.04128711273242,
+        "peak_to_peak_A_cm2": 43.244375002252745,
+        "discretization_gates": {
+          "current": "fail",
+          "lo_lesser_greater": {
+            "above_floor": [
+              "fail",
+              "fail"
+            ],
+            "below_floor": [
+              "fail",
+              "fail"
+            ]
+          }
+        },
+        "error": null,
+        "mtime": "2026-11-29T11:55:57+03:00",
+        "разность_с_reference": {
+          "max_lo_rel_LG_above_floor": [
+            68.75912473638624,
+            34.61647960305209
+          ],
+          "max_lo_abs_LG_below_floor": [
+            4.3101361700937935e-14,
+            1.1375811906744676e-15
+          ],
+          "max_current_error_A_cm2": 92.67122725204399,
+          "current_error_on_seams_A_cm2": [
+            68.85041308408478,
+            68.42415221813074
+          ]
+        },
+        "сечение_наибольшего_расхождения": {
+          "z_nm": 27.154705882352943,
+          "J_A_cm2": 87.8900484171,
+          "reference_J_A_cm2": -4.7811788349
+        }
+      },
+      "local": {
+        "technical": "failed",
+        "error": "linked energy quadrature unresolved on [4.212723103812584,4.212806716972113] at depth 5; tolerance ratios (1.7364496731276651e-12, 1.1504180873993743e-15, 1.8114135090464188e-12, 1.106065599253414, 2.7196773425453687e-18)",
+        "mtime": "2026-11-30T11:39:55+03:00"
+      }
+    },
+    "проверка": "Восстановленные независимым читателем профили для reference, reference_check, direct и uniform содержат 145 общих координат. Их размах, швы и максимумы расхождения пересчитаны по значениям профилей. LO сверен с квитанцией независимого читателя HDF5. Ошибки LO упорядочены lesser, greater. Режим local не вернул терминальный профиль. Групповое чтение всех пяти завершилось ошибкой из-за отсутствующего профиля local."
+  },
+  "B43_555": {
+    "member": "dell-b43.tar#b43-blocks.toml",
+    "member_sha256": "ccb2fb2d838e12dc010460e5fc977c5cd4cc4b5d445e59eef888c320d767750a",
+    "comparisons": 34,
+    "hop_tolerance": 1e-10,
+    "groups": {
+      "old": {
+        "direction": 1,
+        "radial_ring": 1,
+        "absolute_eV": 4.6689084111222056e-11,
+        "relative_with_floor": 3.4301897781431305e-11
+      },
+      "added": {
+        "direction": 1,
+        "radial_ring": 1,
+        "absolute_eV": 1.0625476722763821e-06,
+        "relative_with_floor": 6.109755926898875e-07
+      },
+      "couplings": {
+        "direction": 1,
+        "radial_ring": 17,
+        "absolute_eV": 1.242998292528636e-07,
+        "relative_with_floor": 5.4609367092051875e-06
+      }
+    }
+  },
+  "558_перенос_сетки": {
+    "base": {
+      "status": "completed",
+      "exit_code": 0,
+      "active_input_id": "152904b2aab0e2490ef376d26ee9cd81ed27007de440a28048ae45ac7754c598",
+      "step": 1,
+      "state_sha256": "2def552727d3b01bf9e1aa8af3af0328e2ab14b8212f1617aa4fc5e2330a5d45",
+      "mtime": "2026-11-30T15:48:01+03:00",
+      "energy_k_rank": [
+        239,
+        17,
+        56
+      ]
+    },
+    "k-control": {
+      "status": "completed",
+      "exit_code": 0,
+      "active_input_id": "152904b2aab0e2490ef376d26ee9cd81ed27007de440a28048ae45ac7754c598",
+      "step": 2,
+      "state_sha256": "8ec00af77f113d5c03e5bfce59ea7d2c726703070b10bdc2822cd79b5af888e8",
+      "mtime": "2026-11-30T19:12:54+03:00",
+      "energy_k_rank": [
+        239,
+        17,
+        56
+      ]
+    },
+    "текущий_шаг": "Контроль k-control продолжает base без изменения сетки. По журналу затем начат mesh-k 17→33, возврат сравнения на срезе отсутствует."
+  },
+  "574_стоимость": {
+    "direct": {
+      "status": "completed",
+      "exit_code": 0,
+      "elapsed_seconds": 3172.8263201,
+      "peak_rss_bytes": 47666360320,
+      "dyson_node_solves": 965634,
+      "active_input_id": "0f90027abac69c861c2bc1982e710ca2284252ea1fa52026145ad00c1fdc0c2d",
+      "mtime": "2026-11-29T13:52:12+03:00"
+    },
+    "uniform": {
+      "status": "completed",
+      "exit_code": 0,
+      "elapsed_seconds": 5448.3449222,
+      "peak_rss_bytes": 48634122240,
+      "dyson_node_solves": 1891454,
+      "active_input_id": "0f90027abac69c861c2bc1982e710ca2284252ea1fa52026145ad00c1fdc0c2d",
+      "mtime": "2026-11-29T15:24:50+03:00"
+    },
+    "reference_check": {
+      "status": "completed",
+      "exit_code": 0,
+      "elapsed_seconds": 13586.477441800002,
+      "peak_rss_bytes": 48762626048,
+      "dyson_node_solves": 4732290,
+      "active_input_id": "0f90027abac69c861c2bc1982e710ca2284252ea1fa52026145ad00c1fdc0c2d",
+      "mtime": "2026-11-29T19:13:03+03:00"
+    },
+    "reference": {
+      "status": "completed",
+      "exit_code": 0,
+      "elapsed_seconds": 26474.609762300002,
+      "peak_rss_bytes": 49218813952,
+      "dyson_node_solves": 9440610,
+      "active_input_id": "0f90027abac69c861c2bc1982e710ca2284252ea1fa52026145ad00c1fdc0c2d",
+      "mtime": "2026-11-30T02:36:06+03:00"
+    },
+    "local": "Есть журнал старта; в момент проверки итогового local.json и общей приёмки нет. Заключение об ускорении при совпадающей точности открыто."
+  },
+  "sha256_сверены_непосредственно": {
+    "results/v843-linked-cold-preflight.json": "607cc4e8f63db0844eab6fb7bdb99cf04f19b75a8cebc0d374352c46616ba707",
+    "results/v843-linked-cold/independent-profiles.json": "b46aeb8a68a63bbf5b7e85e3496a1bfcb726569be1573797ccd3f6451ece9aa9",
+    "environment/section-05-preregister.md": "e438b9a0c10e107759acc60696045aca5bc1781a08b84b8bcc4909655a795cc4",
+    "environment/v843-linked-cold-execution.toml": "8f9ba1b199c14cfe04cc30e2020af1e17a35dfba7a765ad9e93a6e6f3e0b07b6",
+    "environment/b43-frozen-plan.toml": "6d1b1a1395c662365f1d8880f9841b7350ff4cbe961116109a48e8b2c07d7026",
+    "environment/queue-criteria.md": "fc1438ffb2e87e45e83eeb79d6b525f9943c5e271b0eb31298cac110a8120811",
+    "dell-b43.tar": "19f8a02c5d9c71d52a4442c93e67991e3f63384e1c3ae30921a134590f7ffbc5",
+    "archive/frozen-plan.md": "100f4a283b76f3b57db5ca19aaa819809b137196cbfee44d4c8f6e7241e12a82",
+    "archive/q28-geometry.toml": "1fb6db45e20fb4cfd0c9a84583848856077c1aa303e6e2272de8c55269ebf683",
+    "results/v843-linked-cold/reference.json": "01761a95dc5230ec92b75d541384551752cce2af991d981ee6aaa3d9e7f73a73",
+    "results/v843-linked-cold/reference_check.json": "d6e38422ea8eb1977bc006de3ded7e5de08f642b95912486da0d6879775143c2",
+    "results/v843-linked-cold/direct.json": "153f0646a8caba1874c1e79950986a052de4e05d2b2bb27bca26cd1a1cb06468",
+    "results/v843-linked-cold/uniform.json": "8663757739e856956a10a7a115db9ff397f57ddc378a76be47f46d7b85a9c7b5",
+    "results/v843-linked-cold/local.json": "4267c2aba004e338001c613dbbfa926a813398bcf7b3b31a3457237d0eb3f620",
+    "results/mesh/base.json": "7fde4197590e50db861b853ce51e5adc275246f866d72b7b28f04744187ac420",
+    "results/mesh/k-control.json": "4058eead69cf0df553654a579ab58e3137b26c8a042219b9cf2a647464c257df",
+    "qc-share/work/cost/cost/direct.json": "b0cee4bcf2e45a15726bacf8f6281f61508c9b51db6f51886dbe7b7126ea84f0",
+    "qc-share/work/cost/cost/uniform.json": "489242fa47d6f0cf610d199dc3d3c907497e50f15044b752078abcc05dd17b85",
+    "qc-share/work/cost/cost/reference_check.json": "3895814cf32b08f0ee32b82ea5588e5fb477bf3b1bbbee05484d39c66ee388da",
+    "qc-share/work/cost/cost/reference.json": "51fefb4fc2b729f665ffeeab8582047d558fc980c3a21dbedc690828570a1a88"
+  },
+  "источник_среза": "condor_history по EnteredCurrentStatus в полуинтервале 28.11 00:00–30.11 00:00 (+03:00), включая удалённые задания. Состояния HTCondor 3 = Removed, 4 = Completed. Одна история включает служебные процессы, повторные попытки и узлы DAG. Вне временного интервала два завершения 553 и 557 показаны отдельно.",
+  "расположение_546_579": {
+    "546–551": "Инженерные DAG 533 и 544.",
+    "552–560, 565–578": "v843-solver-acceptance. Внутри этого диапазона есть технические пробы и маршруты.",
+    "561–564, 579": "Smoke и проверка параллельного исполнения. У 563 и 564 по нескольку ProcId."
+  },
+  "HTCondor_ресурсы": {
+    "источник": "condor_status, тот же сеанс 30 ноября. Различные значения Machine — зарегистрированные машины. Физическая топология за пределами объявлений неизвестна.",
+    "linux": {
+      "advertised_machines": 3,
+      "parent_slots": 3,
+      "available_cpu_ram_MiB_pairs": [
+        [
+          28,
+          96159
+        ],
+        [
+          10,
+          15360
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "allocated_dynamic_cpu_ram_MiB_pairs": [
+        [
+          28,
+          40960
+        ]
+      ]
+    },
+    "windows": {
+      "advertised_machines": 2,
+      "parent_slots": 7,
+      "six_available_each_cpu_ram_MiB": [
+        30,
+        27648
+      ],
+      "one_remaining_cpu_ram_MiB": [
+        0,
+        0
+      ],
+      "allocated_dynamic_cpu_ram_MiB_pairs": [
+        [
+          54,
+          131070
+        ]
+      ]
+    }
+  },
+  "архивный_Q28_557": {
+    "родитель": "DAG 525.0, a2-s32_n256-a35, /next карты 2; 239 E, 5 k, Q28, 145 сечений.",
+    "input_checkpoint_sha256": "036a49e9d31720ae26950e2cfdacf2526507b4664ce02fdd13d96e982f098f8a",
+    "input_next_sha256": "84b14c9d7eee4840574c457b4c85cebbfe3d43d0c0968628d7322bca4a168772",
+    "результат": "dell-archive-return.tar",
+    "archive_sha256": "fa720d79866ca053a954e5e59164af258d5326bbfd1df023afb4e01011c822f9",
+    "archive_bytes": 1065400320,
+    "members_sha256": {
+      "q28-execution.toml": "afc3e5d97d7a5bd7dd163bb99219e524ca6366d2a2d19fd323c26c2de5dde731",
+      "q28-preflight.json": "ddce248e075453643f0e9aefc12d89869257926a9261d803440686518c26b280"
+    },
+    "проверка_карт": "Штатные read_action, linked_current_profile, read_linked_restart и сравнение карт применены к содержимому tar. Проверены 11 событий и действий LO, 6 записанных состояний. Максимальная ошибка восстановления пространственного тока 3.101e-11 А/см². Автоматическая квитанция harvest к моменту среза отсутствовала.",
+    "энергетических_узлов": {
+      "fixed": 239,
+      "uniform": 239,
+      "uniform_check": 239,
+      "direct_lo": 239,
+      "direct_lo_check": 239,
+      "local": 239,
+      "uniform_storage": 477,
+      "direct_lo_storage": 477,
+      "direct_lo_storage_check": 477,
+      "local_storage": 476,
+      "local_storage_restart": 476
+    },
+    "контрасты": {
+      "direct_lo__direct_lo_check": {
+        "max_lo_rel_LG_above_floor": [
+          1.2892844716404177e-11,
+          3.933221337642523e-15
+        ],
+        "max_lo_abs_LG_below_floor": [
+          1.027449091010855e-25,
+          3.140214145344426e-29
+        ],
+        "max_current_error_A_cm2": 1.9303325871078414e-07,
+        "current_error_on_seams_A_cm2": [
+          1.2466387033782667e-08,
+          1.9303325871078414e-07
+        ]
+      },
+      "fixed__direct_lo_check": {
+        "max_lo_rel_LG_above_floor": [
+          84.6106525019545,
+          13.505882560049406
+        ],
+        "max_lo_abs_LG_below_floor": [
+          5.220266025688724e-13,
+          4.274175204964814e-15
+        ],
+        "max_current_error_A_cm2": 74.07484914962664,
+        "current_error_on_seams_A_cm2": [
+          50.2698201606233,
+          54.12444057790756
+        ]
+      },
+      "uniform__direct_lo_check": {
+        "max_lo_rel_LG_above_floor": [
+          84.61064661986252,
+          13.50588860131543
+        ],
+        "max_lo_abs_LG_below_floor": [
+          5.220265833866242e-13,
+          4.2741751209743604e-15
+        ],
+        "max_current_error_A_cm2": 74.07471229149763,
+        "current_error_on_seams_A_cm2": [
+          50.26968066965843,
+          54.124306480431585
+        ]
+      },
+      "local__direct_lo_check": {
+        "max_lo_rel_LG_above_floor": [
+          84.6106464465148,
+          13.505888598267752
+        ],
+        "max_lo_abs_LG_below_floor": [
+          5.22026582524682e-13,
+          4.274175120296887e-15
+        ],
+        "max_current_error_A_cm2": 74.07471214010219,
+        "current_error_on_seams_A_cm2": [
+          50.26968059345921,
+          54.1243063009766
+        ]
+      },
+      "direct_lo_storage__direct_lo_storage_check": {
+        "max_lo_rel_LG_above_floor": [
+          1.2925829237760925e-11,
+          4.085155976385942e-15
+        ],
+        "max_lo_abs_LG_below_floor": [
+          1.1309329275061073e-25,
+          3.140214145344426e-29
+        ],
+        "max_current_error_A_cm2": 0.002695212592403351,
+        "current_error_on_seams_A_cm2": [
+          0.00181763559196213,
+          0.0025808234620114945
+        ]
+      },
+      "uniform_storage__direct_lo_storage_check": {
+        "max_lo_rel_LG_above_floor": [
+          3.2556429704561225,
+          2.279953555275715
+        ],
+        "max_lo_abs_LG_below_floor": [
+          1.27962012211959e-15,
+          2.2777333405575123e-15
+        ],
+        "max_current_error_A_cm2": 24.075584215963506,
+        "current_error_on_seams_A_cm2": [
+          6.516563961630325,
+          13.029505887185763
+        ]
+      },
+      "local_storage__direct_lo_storage_check": {
+        "max_lo_rel_LG_above_floor": [
+          18.848938442540003,
+          3.827927361280958
+        ],
+        "max_lo_abs_LG_below_floor": [
+          1.4565738897821304e-15,
+          9.523584637327199e-15
+        ],
+        "max_current_error_A_cm2": 53.62510917469042,
+        "current_error_on_seams_A_cm2": [
+          33.087781037542996,
+          29.14195688243288
+        ]
+      }
+    },
+    "diff_direct_E239_E477_J_A_cm2": 119.5573270898181,
+    "local_storage": {
+      "inserted_nodes": 237,
+      "node_limit_reached": true,
+      "violating_probes": 2361
+    },
+    "restart": {
+      "source_step": 3,
+      "source_state_sha256": "670f95b95204e523298138c4ac9bb480e93eaba72d35d3dc4ca7669115aeac9a",
+      "previous_confirmations_reused": false,
+      "result_state_sha256": "be3235ffcef6e37eaa6836d8fab4d5e0c43686b5e8ee5c429d5081ae88b3027c",
+      "result_current_range_A_cm2": 453.26928350467546
+    },
+    "карты_и_действия_SHA256": {
+      "fixed": {
+        "json": "b8031d7385d6bc8759378953b13910ce52251dabb667ab43bb8ba3c94d7fefde",
+        "action_content_sha256": "cb521eab6a2e9ae1973a710480ca91e99bde0c59505fe97f92523fd0eb540150"
+      },
+      "uniform": {
+        "json": "aaa41a73953bfdb638fe4428c3ac1190d728da49174ad7861c91be4de49a46d1",
+        "action_content_sha256": "6ec3d27166ea4013c13afc8b4802954f1b1ab106409232e5ed60a4b30a6a19cb"
+      },
+      "uniform_check": {
+        "json": "69ad0a17641b38feda8e810c7aa4c0713b8c2eae65b7dd023be7ae5479b86045",
+        "action_content_sha256": "02df286777d1b2fb240aa8d18e1e964f1baa7c1e8907efeedee106f482226cbc"
+      },
+      "direct_lo": {
+        "json": "02f684b8934f44eca542779d639c20f817ce89ea679bf9142969dba16ddc1d6f",
+        "action_content_sha256": "5ab0da783a75b3312c0151916dcea9759fe48d98974c75cf29b2d0a6dd0d25d4"
+      },
+      "direct_lo_check": {
+        "json": "24de7ffe3348be82728a13d182b76642542e1d5257c6345dfa288ce0c8c33333",
+        "action_content_sha256": "4a8f392ee1186112bc001eac74dc2ef19f1c381d2ecb85c17cff491aa6072868"
+      },
+      "local": {
+        "json": "02a31d9107a88e23f0b8e2020271ba690eece38de85c207a4d6cb6c5db9f129a",
+        "action_content_sha256": "54229f7f50d311e331536af605bea7336ab9ed54cd773bf568fa50885e5a3012"
+      },
+      "uniform_storage": {
+        "json": "bc1d39a7b8224f81e896d2296a693ba953903ea7d611f870cd9282bb19bf1651",
+        "action_content_sha256": "fb3e0810e4b4222c5a4cce9683d76ef8055fed14ea8013933a623728e5592769"
+      },
+      "direct_lo_storage": {
+        "json": "8fa06d548032872d830cbacac7e15c5c1b2f84af7bbfedff6b233c14f8906a15",
+        "action_content_sha256": "c07402624a714b84e37590074463cf72d9c07cf61c40ba7163b1fdaea6956a93"
+      },
+      "direct_lo_storage_check": {
+        "json": "68f45e326ab794bba1e79fe72db2ed8a2603cb3162437c923c3c53a03ba479fa",
+        "action_content_sha256": "c9cfbdb03f32b6bed608f163533fcfce2298521be278cb159f259d6efc642df9"
+      },
+      "local_storage": {
+        "json": "f22433b3c6b43e26285b3b794f118093890164f7a47a40ab9043c84961316f44",
+        "action_content_sha256": "ae9f33cd0089dd7e672b34d40829d2e2af2629da0813a4505cdbe074701d96c0"
+      },
+      "local_storage_restart": {
+        "json": "4e3ec7ddac360a2ef350a729320ddd7eaa3e3d568662aa3b29f96003f7373403",
+        "action_content_sha256": "6fe39d83bda3fb635eb7381c30b862ee16e2852cc3ebab926a79a11878f70b2a"
+      }
+    },
+    "метод_сравнения_LO": "Читатель сравнивает радиальные веса, полосу и идентичность входа, линейно переносит компоненты кандидата на ось E эталона и берёт максимум норм Фробениуса по E и k. Абсолютная мера под полом и относительная над полом заданы в разделе карты 553.",
+    "контроль_входа_E239_E477": {
+      "равенство_по_6_входным_наблюдаемым": true,
+      "максимум_разности_входного_J_lesser_A_cm2": 2.345e-12,
+      "максимум_разности_входного_J_greater_A_cm2": 6.246e-12
+    },
+    "поля_SHA256": "json — байты файла ./maps/<режим>.json, action_content_sha256 — каноническое содержимое действия LO (binding_toml, E, веса и массив), проверенное в ./maps/<режим>.lo.h5."
+  }
+}

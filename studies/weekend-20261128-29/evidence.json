@@ -1,0 +1,723 @@
+{
+  "scope": "Выписка из копии evidence кампании v843-solver-acceptance-20261129. Каждая дата дана по Минску. Отдельно датированы воскресные результаты и чтение в понедельник утром.",
+  "source_files": "Ключи source_file_sha256 и все пути источников заданы относительно каталога evidence архивной копии кампании. Значения относятся к байтам файлов. Первичные JSON и HDF5 действий хранятся в архиве. Хеш /next обозначает смешанное состояние в файле.",
+  "environment": {
+    "application_commit": "9502e9d97c7cc116b3d4a3b69ba9aee22d6df779",
+    "core_commit": "2baa6f43170f30a897025154203d089c93b4d24c",
+    "core_git_tree_sha1": "767ce090243e0aff67b7fc651a82cf7aac1e2684",
+    "julia": "1.13.4",
+    "analysis_python": "3.14.4",
+    "h5py": "3.16.0",
+    "numpy": "2.5.5",
+    "source": "report.md"
+  },
+  "common_conditions": {
+    "device": "Dupont V843",
+    "bias_mV_per_period": 75.936,
+    "period_nm": 36.16,
+    "temperature_K": 50,
+    "donor_sheet_cm_minus2": 32500000000.0,
+    "hartree_eV": 0,
+    "illumination": "dark"
+  },
+  "direct_reference_comparison": {
+    "scientific_scope": "Действие LO и профиль следующей карты при данном входе. Сходимость SCBA, сохранение пространственного тока и экспериментальная приёмка требуют собственных измерений.",
+    "current": "Максимум абсолютной разности J на 145 физических сечениях, в том числе левом и правом швах, в направлении +z. Единица А/см².",
+    "lo": "Норма Фробениуса пакованных матриц LO по k и энергетической оси эталона. При разных узлах компоненты кандидата линейно интерполируются на ось эталона. Порядок L, G. Нормировка действия и энергия в файле безразмерны, единица энергии 0,1 эВ.",
+    "GL_order": 20,
+    "subdivisions": [
+      3,
+      6
+    ],
+    "LO_shift_meV": 36.7,
+    "current_tolerance_A_cm2": 1.0,
+    "lo_relative_tolerance": 0.01,
+    "lo_reference_norm_floor": 1e-14,
+    "lo_absolute_tolerance_below_floor": 1e-16,
+    "gate_rule": "При неопределённости выше половины допуска исход неопределённый. Иначе верхняя граница (ошибка плюс неопределённость) в допуске даёт pass, нижняя граница выше допуска даёт fail. Полоса взята по разности двух прямых эталонов.",
+    "criterion_sources": [
+      "section-05-preregister.md",
+      "queue-criteria.md"
+    ]
+  },
+  "cold": {
+    "attempt": "553.0",
+    "plan": "section05-execution.toml",
+    "preflight": "section05-preflight.json",
+    "input_seed_sha256": "3759925449151709349659f5c44cfbcf44d6072cd7becb24d73df6160e87c77b",
+    "scientific_fingerprint": "01e7b5f6b36dc459aee3e85ede8a1b4eee0e77671c7ce5e7d173282dc03603ff",
+    "dimensions": {
+      "energy": 239,
+      "radial": 17,
+      "rank": 56,
+      "cuts": 145
+    },
+    "growth_cells": 144,
+    "energy_band_meV": [
+      -650,
+      1000
+    ],
+    "radial_max_nm_inv": 0.6,
+    "causal_anchor": "zero",
+    "scattering": {
+      "lo_phonon": true,
+      "acoustic_phonon": true,
+      "interface_roughness": true,
+      "alloy_disorder": false,
+      "ionized_impurity": true
+    },
+    "direct_observations": {
+      "source": "section05/partial/direct.json",
+      "weighted_rK": 0.5699881351059054,
+      "fresh_raw_sheet_cm_minus2": 31501527425.654037,
+      "J_span_A_cm2": 95.22781848469272
+    },
+    "comparison": {
+      "snapshot": "2026-11-29T21:00:00+03:00",
+      "source": "status/section05-2100-independent-20261129.json",
+      "input_id": "2603f8c971d63340479682fa8b57577063ef9b75f3438671de0a01dc7f0b2b4f",
+      "reference": "reference",
+      "reference_check": "reference_check",
+      "reference_difference": {
+        "max_current_error_A_cm2": 0.0001382933732543279,
+        "current_error_on_seams_A_cm2": [
+          9.987682039458434e-05,
+          9.960391955443626e-05
+        ],
+        "max_lo_rel_LG_above_floor": [
+          1.9742133284191495e-07,
+          1.0143469729012235e-10
+        ],
+        "max_lo_abs_LG_below_floor": [
+          1.691397906399517e-21,
+          1.0130248257757376e-24
+        ]
+      },
+      "cases": {
+        "direct": {
+          "max_current_error_A_cm2": 1.204233061706475,
+          "current_error_on_seams_A_cm2": [
+            0.7084409911547427,
+            0.770040129312171
+          ],
+          "max_lo_rel_LG_above_floor": [
+            0.0014578178825019276,
+            7.490222770152814e-07
+          ],
+          "max_lo_abs_LG_below_floor": [
+            1.248978558554504e-17,
+            7.480482995934501e-21
+          ],
+          "J_gate": "fail",
+          "LO_gate_LG_above_floor": [
+            "pass",
+            "pass"
+          ],
+          "LO_gate_LG_below_floor": [
+            "pass",
+            "pass"
+          ]
+        },
+        "uniform": {
+          "max_current_error_A_cm2": 92.67122725204399,
+          "current_error_on_seams_A_cm2": [
+            68.85041308408478,
+            68.42415221813074
+          ],
+          "max_lo_rel_LG_above_floor": [
+            68.75912473638624,
+            34.61647960305209
+          ],
+          "max_lo_abs_LG_below_floor": [
+            4.3101361700937935e-14,
+            1.1375811906744676e-15
+          ],
+          "J_gate": "fail",
+          "LO_gate_LG_above_floor": [
+            "fail",
+            "fail"
+          ],
+          "LO_gate_LG_below_floor": [
+            "fail",
+            "fail"
+          ]
+        }
+      }
+    },
+    "local_at_0700": "первичный результат отсутствует в срезе"
+  },
+  "cost": {
+    "attempt": "574.0",
+    "plan": "rebalance/qc-cost-cases.json",
+    "input_relation": "Значения input_id в сериях 553.0 и 574.0 различны. Внутри каждой серии кандидаты и соответствующие эталоны имеют общий input_id. Время и RSS приведены для отдельных процессов 574.0.",
+    "comparison": {
+      "snapshot": "2026-11-30T07:00:00+03:00",
+      "source": "status/qc-reference-pair-0700-independent-20261130.json",
+      "input_id": "0f90027abac69c861c2bc1982e710ca2284252ea1fa52026145ad00c1fdc0c2d",
+      "reference": "reference",
+      "reference_check": "reference_check",
+      "reference_difference": {
+        "max_current_error_A_cm2": 0.0001382933720606161,
+        "current_error_on_seams_A_cm2": [
+          9.987682455037117e-05,
+          9.960392073260493e-05
+        ],
+        "max_lo_rel_LG_above_floor": [
+          1.9742133239041002e-07,
+          1.0143469147400478e-10
+        ],
+        "max_lo_abs_LG_below_floor": [
+          1.690447847258159e-21,
+          1.0135827765395462e-24
+        ]
+      },
+      "cases": {
+        "direct": {
+          "max_current_error_A_cm2": 1.204233061708365,
+          "current_error_on_seams_A_cm2": [
+            0.7084409911792857,
+            0.7700401292996095
+          ],
+          "max_lo_rel_LG_above_floor": [
+            0.0014578178825023175,
+            7.490222771124745e-07
+          ],
+          "max_lo_abs_LG_below_floor": [
+            1.2482770094735105e-17,
+            7.484597693450896e-21
+          ],
+          "J_gate": "fail",
+          "LO_gate_LG_above_floor": [
+            "pass",
+            "pass"
+          ],
+          "LO_gate_LG_below_floor": [
+            "pass",
+            "pass"
+          ]
+        },
+        "uniform": {
+          "max_current_error_A_cm2": 92.67122725204946,
+          "current_error_on_seams_A_cm2": [
+            68.85041308407833,
+            68.42415221816482
+          ],
+          "max_lo_rel_LG_above_floor": [
+            68.76008919507414,
+            34.61601765647039
+          ],
+          "max_lo_abs_LG_below_floor": [
+            4.307678816600223e-14,
+            1.138201245338362e-15
+          ],
+          "J_gate": "fail",
+          "LO_gate_LG_above_floor": [
+            "fail",
+            "fail"
+          ],
+          "LO_gate_LG_below_floor": [
+            "fail",
+            "fail"
+          ]
+        }
+      }
+    },
+    "measurements": {
+      "reference": {
+        "elapsed_seconds": 26474.609762300002,
+        "dyson_node_solves": 9440610,
+        "peak_rss_bytes": 49218813952
+      },
+      "reference_check": {
+        "elapsed_seconds": 13586.477441800002,
+        "dyson_node_solves": 4732290,
+        "peak_rss_bytes": 48762626048
+      },
+      "direct": {
+        "elapsed_seconds": 3172.8263201,
+        "dyson_node_solves": 965634,
+        "peak_rss_bytes": 47666360320
+      },
+      "uniform": {
+        "elapsed_seconds": 5448.3449222,
+        "dyson_node_solves": 1891454,
+        "peak_rss_bytes": 48634122240
+      }
+    },
+    "local_at_0700": "первичный результат отсутствует в срезе"
+  },
+  "archive_q28": {
+    "attempt": "557.0",
+    "plan": "dag525/partial/q28-execution.toml",
+    "preflight": "dag525/partial/q28-preflight.json",
+    "dimensions_at_start": {
+      "energy": 239,
+      "radial": 5,
+      "rank": 28,
+      "cuts": 145
+    },
+    "source": {
+      "history": {
+        "dag": "525.0",
+        "case": "a2-s32_n256-a35",
+        "checkpoint_sha256": "036a49e9d31720ae26950e2cfdacf2526507b4664ce02fdd13d96e982f098f8a",
+        "next_sha256": "84b14c9d7eee4840574c457b4c85cebbfe3d43d0c0968628d7322bca4a168772"
+      },
+      "geometry_recipe": "dag525/q28-geometry.toml",
+      "geometry_dataset_audit": "dag525/geometry-audit.json",
+      "historical_plan": "dag525/frozen-plan.md",
+      "historical_model": "reconstructed_pzp_Dirichlet_Q28",
+      "historical_core": "c2f45cae21c3e2e4257805ea9c30f9c1d80a7515",
+      "historical_map": 2,
+      "dataset": "/next",
+      "alpha": 0.35,
+      "physical_model_sha256": "82372d9c9537343c4e17aa130f8298b96a07e14f81741f3951a50adf4d3cf145",
+      "strict_confirmations": 0,
+      "channels": [
+        "LO",
+        "acoustic",
+        "impurity",
+        "IFR",
+        "alloy"
+      ]
+    },
+    "comparisons": [
+      {
+        "snapshot": "2026-11-29",
+        "source": "rebalance/q28-direct-reference.json",
+        "input_id": "60e15ebbe59856f5169e6bbd1f78a4a9ce603159ecea7147735ec8ba5a30a2ee",
+        "reference": "direct_lo_check",
+        "reference_check": "direct_lo",
+        "reference_difference": {
+          "max_current_error_A_cm2": 1.9303325871078414e-07,
+          "current_error_on_seams_A_cm2": [
+            1.2466387033782667e-08,
+            1.9303325871078414e-07
+          ],
+          "max_lo_rel_LG_above_floor": [
+            1.2892844716404177e-11,
+            3.933221337642523e-15
+          ],
+          "max_lo_abs_LG_below_floor": [
+            1.027449091010855e-25,
+            3.140214145344426e-29
+          ]
+        },
+        "cases": {
+          "uniform_check": {
+            "max_current_error_A_cm2": 74.07471217789359,
+            "current_error_on_seams_A_cm2": [
+              50.26968061242843,
+              54.124306345809
+            ],
+            "max_lo_rel_LG_above_floor": [
+              84.61064648985233,
+              13.50588859957812
+            ],
+            "max_lo_abs_LG_below_floor": [
+              5.220265827401714e-13,
+              4.274175120466753e-15
+            ],
+            "J_gate": "fail",
+            "LO_gate_LG_above_floor": [
+              "fail",
+              "fail"
+            ],
+            "LO_gate_LG_below_floor": [
+              "fail",
+              "fail"
+            ]
+          }
+        }
+      },
+      {
+        "snapshot": "2026-11-29",
+        "source": "status/q28-local-independent-20261129.json",
+        "input_id": "60e15ebbe59856f5169e6bbd1f78a4a9ce603159ecea7147735ec8ba5a30a2ee",
+        "reference": "direct_lo_check",
+        "reference_check": "direct_lo",
+        "reference_difference": {
+          "max_current_error_A_cm2": 1.9303325871078414e-07,
+          "current_error_on_seams_A_cm2": [
+            1.2466387033782667e-08,
+            1.9303325871078414e-07
+          ],
+          "max_lo_rel_LG_above_floor": [
+            1.2892844716404177e-11,
+            3.933221337642523e-15
+          ],
+          "max_lo_abs_LG_below_floor": [
+            1.027449091010855e-25,
+            3.140214145344426e-29
+          ]
+        },
+        "cases": {
+          "local": {
+            "max_current_error_A_cm2": 74.07471214010219,
+            "current_error_on_seams_A_cm2": [
+              50.26968059345921,
+              54.1243063009766
+            ],
+            "max_lo_rel_LG_above_floor": [
+              84.6106464465148,
+              13.505888598267752
+            ],
+            "max_lo_abs_LG_below_floor": [
+              5.22026582524682e-13,
+              4.274175120296887e-15
+            ],
+            "J_gate": "fail",
+            "LO_gate_LG_above_floor": [
+              "fail",
+              "fail"
+            ],
+            "LO_gate_LG_below_floor": [
+              "fail",
+              "fail"
+            ]
+          }
+        }
+      },
+      {
+        "snapshot": "2026-11-29T21:00:00+03:00",
+        "source": "status/q28-uniform-storage-2100-independent-20261129.json",
+        "input_id": "60e15ebbe59856f5169e6bbd1f78a4a9ce603159ecea7147735ec8ba5a30a2ee",
+        "reference": "direct_lo",
+        "reference_check": "direct_lo_check",
+        "reference_difference": {
+          "max_current_error_A_cm2": 1.9303325871078414e-07,
+          "current_error_on_seams_A_cm2": [
+            1.2466387033782667e-08,
+            1.9303325871078414e-07
+          ],
+          "max_lo_rel_LG_above_floor": [
+            1.289284471623796e-11,
+            3.933221337642539e-15
+          ],
+          "max_lo_abs_LG_below_floor": [
+            1.027449091010855e-25,
+            3.140214145344426e-29
+          ]
+        },
+        "cases": {
+          "uniform_storage": {
+            "max_current_error_A_cm2": 103.1958344688694,
+            "current_error_on_seams_A_cm2": [
+              72.58606554672089,
+              66.48993448185274
+            ],
+            "max_lo_rel_LG_above_floor": [
+              2.0636389212579354,
+              2.279953555275726
+            ],
+            "max_lo_abs_LG_below_floor": [
+              1.2796201221635534e-15,
+              1.0228733617079907e-15
+            ],
+            "J_gate": "fail",
+            "LO_gate_LG_above_floor": [
+              "fail",
+              "fail"
+            ],
+            "LO_gate_LG_below_floor": [
+              "fail",
+              "fail"
+            ]
+          }
+        }
+      },
+      {
+        "snapshot": "2026-11-30T07:00:00+03:00",
+        "source": "status/q28-storage-0700-independent-20261130.json",
+        "input_id": "60e15ebbe59856f5169e6bbd1f78a4a9ce603159ecea7147735ec8ba5a30a2ee",
+        "reference": "direct_lo_storage",
+        "reference_check": "direct_lo_storage_check",
+        "reference_difference": {
+          "max_current_error_A_cm2": 0.002695212592403351,
+          "current_error_on_seams_A_cm2": [
+            0.00181763559196213,
+            0.0025808234620114945
+          ],
+          "max_lo_rel_LG_above_floor": [
+            1.2925829237593858e-11,
+            4.085155976385958e-15
+          ],
+          "max_lo_abs_LG_below_floor": [
+            1.1309329275061073e-25,
+            3.140214145344426e-29
+          ]
+        },
+        "cases": {
+          "uniform_storage": {
+            "max_current_error_A_cm2": 24.07340786296153,
+            "current_error_on_seams_A_cm2": [
+              6.518381597222287,
+              13.032086710647775
+            ],
+            "max_lo_rel_LG_above_floor": [
+              3.2556429704315537,
+              2.279953555275726
+            ],
+            "max_lo_abs_LG_below_floor": [
+              1.2796201221635534e-15,
+              2.2777333405575415e-15
+            ],
+            "J_gate": "fail",
+            "LO_gate_LG_above_floor": [
+              "fail",
+              "fail"
+            ],
+            "LO_gate_LG_below_floor": [
+              "fail",
+              "fail"
+            ]
+          },
+          "local_storage": {
+            "max_current_error_A_cm2": 53.62737172250388,
+            "current_error_on_seams_A_cm2": [
+              33.08959867313496,
+              29.14453770589489
+            ],
+            "max_lo_rel_LG_above_floor": [
+              18.848938442425396,
+              3.827927361280974
+            ],
+            "max_lo_abs_LG_below_floor": [
+              1.4565738897381779e-15,
+              9.52358463732723e-15
+            ],
+            "J_gate": "fail",
+            "LO_gate_LG_above_floor": [
+              "fail",
+              "fail"
+            ],
+            "LO_gate_LG_below_floor": [
+              "fail",
+              "fail"
+            ]
+          }
+        }
+      }
+    ],
+    "storage": {
+      "uniform_nodes": 477,
+      "local_nodes": 476,
+      "limit": 477,
+      "inserted_nodes": 237,
+      "node_limit_reached": true,
+      "violating_probes": 2361,
+      "initial_nodes": 239,
+      "note": "У uniform_storage общий кандидат в двух срезах. В воскресенье прямой эталон имел E239, в понедельник E477. В последнем сравнении local_storage имеет собственную ось E476. В чтении 07:00 local_storage_restart оставался без результата."
+    },
+    "supplementary_readback": {
+      "date": "2026-11-30",
+      "scope": "Ретроспективный пересчёт по сохранённым первичным JSON и HDF5, использованным в срезе 07:00. Ток восстановлен из пакованных матриц и двух швов независимым читателем analysis.",
+      "primary_directory": "rebalance/q28-maps",
+      "file_pattern": "<case>.json, <case>.lo.h5",
+      "LO_common_E": {
+        "axis_source": "direct_lo_check",
+        "reference": "direct_lo_storage_check",
+        "reference_check": "direct_lo_storage",
+        "energy_nodes": 239,
+        "rings": 5,
+        "rank": 28,
+        "packed_size": 784,
+        "measure": "Выбраны точно совпадающие энергии методом searchsorted с проверкой равенства координат и радиальных весов. Квадраты 28 диагональных коэффициентов имеют вес 1, остальных 756 — вес 2. Максимумы по E и k для каждой компоненты.",
+        "reference_difference": {
+          "max_lo_rel_LG_above_floor": [
+            1.2892844716404177e-11,
+            3.933221337642523e-15
+          ],
+          "max_lo_abs_LG_below_floor": [
+            1.027449091010855e-25,
+            3.140214145344426e-29
+          ]
+        },
+        "cases": {
+          "uniform_storage": {
+            "max_lo_rel_LG_above_floor": [
+              2.063638921276843,
+              2.279953555275715
+            ],
+            "max_lo_abs_LG_below_floor": [
+              1.27962012211959e-15,
+              1.0228733617080213e-15
+            ],
+            "LO_gate_LG_above_floor": [
+              "fail",
+              "fail"
+            ],
+            "LO_gate_LG_below_floor": [
+              "fail",
+              "fail"
+            ]
+          },
+          "local_storage": {
+            "max_lo_rel_LG_above_floor": [
+              3.859530212835321,
+              3.827927361280958
+            ],
+            "max_lo_abs_LG_below_floor": [
+              1.4565738897821304e-15,
+              4.274175120296891e-15
+            ],
+            "LO_gate_LG_above_floor": [
+              "fail",
+              "fail"
+            ],
+            "LO_gate_LG_below_floor": [
+              "fail",
+              "fail"
+            ]
+          }
+        }
+      },
+      "direct_reference_storage_contrast": {
+        "coarse": "direct_lo_check",
+        "refined": "direct_lo_storage_check",
+        "GL_order": 20,
+        "subdivisions": 6,
+        "storage_nodes": [
+          239,
+          477
+        ],
+        "max_current_error_A_cm2": 119.55732708981571,
+        "current_error_on_seams_A_cm2": [
+          79.10262949588483,
+          79.51944056207176
+        ],
+        "worst_cut_nm": 5.022222222222224,
+        "panel_refinement_on_E239": {
+          "max_current_error_A_cm2": 1.9303325871078414e-07,
+          "current_error_on_seams_A_cm2": [
+            1.2466387033782667e-08,
+            1.9303325871078414e-07
+          ],
+          "worst_cut_nm": 36.160000000000004
+        },
+        "panel_refinement_on_E477": {
+          "max_current_error_A_cm2": 0.002695212592403351,
+          "current_error_on_seams_A_cm2": [
+            0.00181763559196213,
+            0.0025808234620114945
+          ],
+          "worst_cut_nm": 33.14666666666667
+        },
+        "scope": "Один архивный вход и 239 исходных узлов для квадратуры столкновений. Сравниваются свежие профили двух прямых эталонов. У варианта E477 включены storage_subdivisions=2 и построение переноса LO на новой оси, задана запись смешанного продолжения с α=0,35. Сравнение локализует чувствительность к представлению и последующей карте. Абсолютная ошибка континуального решения здесь неизвестна.",
+        "max_lo_abs_LG_over_239_shared_energies": [
+          0,
+          0
+        ],
+        "GL20x3_crosscheck": {
+          "coarse": "direct_lo",
+          "refined": "direct_lo_storage",
+          "max_current_error_A_cm2": 119.55948003680058,
+          "current_error_on_seams_A_cm2": [
+            79.10444714394318,
+            79.52202119250052
+          ],
+          "max_lo_abs_LG_over_239_shared_energies": [
+            0,
+            0
+          ]
+        }
+      }
+    }
+  },
+  "basis_transfer_B43": {
+    "attempt": "555.0",
+    "completed": "2026-11-29T10:17:30+03:00",
+    "prior_geometry_plan": "b43/frozen-plan.toml",
+    "entry_point": "studies/solver-adaptivity/v843-b43-blocks.jl",
+    "source": "b43/b43-blocks.toml",
+    "directed_comparisons": 34,
+    "cells": 768,
+    "periods": 43,
+    "rings": 17,
+    "old_rank": 14,
+    "added_rank": 3,
+    "threshold": 1e-10,
+    "numerical_diagnostics": {
+      "spectral_residual": 8.666765104151701e-13,
+      "orthogonality": 2.8769814430014937e-11
+    },
+    "blocks": {
+      "old": {
+        "absolute_eV": 4.6689084111222056e-11,
+        "reference_norm_eV": 1.3611224780833067,
+        "relative_with_floor": 3.4301897781431305e-11,
+        "direction": 1,
+        "ring": 1,
+        "minimum_relative_defect": 9.325236787353556e-12,
+        "overlap_minimum": 0.9999999999983032
+      },
+      "added": {
+        "absolute_eV": 1.0625476722763821e-06,
+        "reference_norm_eV": 1.7391000311459228,
+        "relative_with_floor": 6.109755926898875e-07,
+        "direction": 1,
+        "ring": 1,
+        "minimum_relative_defect": 4.542626644358002e-07,
+        "overlap_minimum": 0.9999999722426324
+      },
+      "couplings": {
+        "absolute_eV": 1.242998292528636e-07,
+        "reference_norm_eV": 0.022761631542687264,
+        "relative_with_floor": 5.4609367092051875e-06,
+        "direction": 1,
+        "ring": 17,
+        "minimum_relative_defect": 1.5557880416467939e-06
+      }
+    },
+    "scope": "Статический относительный дефект переноса H между периодами. Точность сетки z и влияние на стационарный ток в данном опыте не измерены."
+  },
+  "source_file_sha256": {
+    "b43/b43-blocks.toml": "ccb2fb2d838e12dc010460e5fc977c5cd4cc4b5d445e59eef888c320d767750a",
+    "b43/frozen-plan.toml": "6d1b1a1395c662365f1d8880f9841b7350ff4cbe961116109a48e8b2c07d7026",
+    "b43/summary.json": "8f2303c7ac8a5455200bc2fe44b4f7d27af87748f3250f01c911e6bc88f6c150",
+    "dag525/frozen-plan.md": "100f4a283b76f3b57db5ca19aaa819809b137196cbfee44d4c8f6e7241e12a82",
+    "dag525/geometry-audit.json": "0bb9e19f18f8f2c9bd470a6e75466a79da2078edf595e9bdf1c658f74fe45ebe",
+    "dag525/independent-input.json": "d7e37bfd73309440680f5e129e4687423647904cbb51f252f140ec31800e0350",
+    "dag525/partial/q28-execution.toml": "afc3e5d97d7a5bd7dd163bb99219e524ca6366d2a2d19fd323c26c2de5dde731",
+    "dag525/partial/q28-preflight.json": "ddce248e075453643f0e9aefc12d89869257926a9261d803440686518c26b280",
+    "dag525/q28-geometry.toml": "1fb6db45e20fb4cfd0c9a84583848856077c1aa303e6e2272de8c55269ebf683",
+    "dag525/trajectory.jsonl": "c42fdd606345c6d508503b10fca71ff75cd13599086947b2b5674d8c5bc2bc82",
+    "queue-criteria.md": "fc1438ffb2e87e45e83eeb79d6b525f9943c5e271b0eb31298cac110a8120811",
+    "rebalance/q28-direct-reference.json": "eddbe53dee88315fe93cd3dc0c43f931c8af0bafdc58dd543bd7283c796bf677",
+    "rebalance/q28-maps/direct_lo.json": "02f684b8934f44eca542779d639c20f817ce89ea679bf9142969dba16ddc1d6f",
+    "rebalance/q28-maps/direct_lo.lo.h5": "d5765a90d49d01b75ae9c9e2cdc599d8e4bfc77eac28dbb33f67ea97e5d1c00e",
+    "rebalance/q28-maps/direct_lo_check.json": "24de7ffe3348be82728a13d182b76642542e1d5257c6345dfa288ce0c8c33333",
+    "rebalance/q28-maps/direct_lo_check.lo.h5": "a4f0049c57826c38d292d558a6cd38ba616739bbea6e40f423d05df11ca84ca6",
+    "rebalance/q28-maps/direct_lo_storage.json": "8fa06d548032872d830cbacac7e15c5c1b2f84af7bbfedff6b233c14f8906a15",
+    "rebalance/q28-maps/direct_lo_storage.lo.h5": "5dc65ca0a9f75ff61c57f0376c0fb595724f477d8769bb20cd91c6616c3cf624",
+    "rebalance/q28-maps/direct_lo_storage_check.json": "68f45e326ab794bba1e79fe72db2ed8a2603cb3162437c923c3c53a03ba479fa",
+    "rebalance/q28-maps/direct_lo_storage_check.lo.h5": "0b1aff5354f2ec1e418655461fc1e8e08a9632f77fbb6394654e0c8a3e6099a2",
+    "rebalance/q28-maps/local.json": "02a31d9107a88e23f0b8e2020271ba690eece38de85c207a4d6cb6c5db9f129a",
+    "rebalance/q28-maps/local.lo.h5": "5843a4f3d0ea34ab72ef5de290f839b2d3bfbbafb4e33157fca49f8a8d859c75",
+    "rebalance/q28-maps/local_storage.json": "f22433b3c6b43e26285b3b794f118093890164f7a47a40ab9043c84961316f44",
+    "rebalance/q28-maps/local_storage.lo.h5": "0d106deff849e5dde246fb74bf9fc328957c5e50d18d5f0c4e3a3f0e888e3c51",
+    "rebalance/q28-maps/uniform_check.json": "69ad0a17641b38feda8e810c7aa4c0713b8c2eae65b7dd023be7ae5479b86045",
+    "rebalance/q28-maps/uniform_check.lo.h5": "3aab6d065e1188b329f00a12a2bbebb7bde7b138676d376e21a2d5807a70a5de",
+    "rebalance/q28-maps/uniform_storage.json": "bc1d39a7b8224f81e896d2296a693ba953903ea7d611f870cd9282bb19bf1651",
+    "rebalance/q28-maps/uniform_storage.lo.h5": "9da5a72d1ca65859d71efc47f196e78d54b8e3a4d73bf86f0e2e21e5e4dea9dd",
+    "rebalance/qc-cost-cases.json": "55292cd5f9a7891308f4d0667833fea24a74faad8358837515553db38ba5ce10",
+    "report.md": "e68137936e27964cc62455786f00ed2b5b8674c67bc0f581d6d146f979a72d53",
+    "runner/Manifest.toml": "9f89349f7449af09046b7d86f7dc27a4dffb337c2ce06589c2a67f782c4c5ded",
+    "scripts/independent-partial.py": "5497c25a91066429daa03b2fccc5d5c33c4a76e1bc47a6bde980a8f3eecaddf9",
+    "section-05-preregister.md": "e438b9a0c10e107759acc60696045aca5bc1781a08b84b8bcc4909655a795cc4",
+    "section-05-preregister.utc": "b2770121aa022f7c01ae5303feafee888ed2ae56d4d31b676ea4e8d16de7b384",
+    "section05-execution.toml": "8f9ba1b199c14cfe04cc30e2020af1e17a35dfba7a765ad9e93a6e6f3e0b07b6",
+    "section05-preflight.json": "607cc4e8f63db0844eab6fb7bdb99cf04f19b75a8cebc0d374352c46616ba707",
+    "section05/partial/direct.json": "153f0646a8caba1874c1e79950986a052de4e05d2b2bb27bca26cd1a1cb06468",
+    "section05/partial/direct.lo.h5": "2785636ae13085426fc030ee2816df3c098dd0f04a0ee0bb73275487cb16f15d",
+    "section05/partial/uniform.json": "8663757739e856956a10a7a115db9ff397f57ddc378a76be47f46d7b85a9c7b5",
+    "section05/partial/uniform.lo.h5": "bca4cba6f1a66a516275c9ab6fd93c54e2da2615f1408f315df5de8d94c84c44",
+    "status/cluster-0700-20261130.md": "a9078f3461821ae2dfbe5e973fa50a9eae06ceb008f7a6d991356b4e6bb5b0a8",
+    "status/cluster-2100-20261129.md": "0690aa0d2c3697c2d215b56b9866d178b1228235464180b60cd8ac3143a1f4cc",
+    "status/q28-local-independent-20261129.json": "dc0af6ecff2884519b98002d1df3b221d3b00e368e7885fcac3b07cd3d8e329a",
+    "status/q28-storage-0700-independent-20261130.json": "8eaa71eb7578dbd2876fa4edd40bb7f33e19c5139b07f75134c3227266106583",
+    "status/q28-uniform-storage-2100-independent-20261129.json": "69d7c0a781003064f192d90cce01aa3b7126ea5fa50a9355e610ff1c87c923f7",
+    "status/qc-reference-pair-0700-independent-20261130.json": "d4af746a8ed9ba971653ed8bb4e7f65852da82d79b4de06cd26cffc608570dc3",
+    "status/section05-2100-independent-20261129.json": "b2da4afcdcb59a5d392e0166d59cba959ff44398035b752c96fdf666b0f595d6"
+  }
+}
