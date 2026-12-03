@@ -2,6 +2,8 @@
 
 Ключи ниже соответствуют каноническому каталогу. Для каждой публикации в нём указаны версия, доступ и проверенное место в источнике. В собранной библиотеке доступны {download}`каталог JSONL <../../studies/historical/literature/catalog.jsonl>` и {download}`записи BibTeX <../../studies/historical/literature/catalog.bib>` текущей ревизии.
 
+[Транспортные проверки ноября–декабря 2026 года](transport-findings-20261203.md) связывают проверенные внешние источники с результатами по заряду, границам и рассеянию.
+
 - [Тематический указатель и исходные аннотации](https://github.com/Afonenko-QCL-NEGF/qcl-negf/blob/1815bf37cb978777f1cf8df69cba9b6af52e2e2a/studies/historical/literature/topics/README.md)
 - [Формулы и соответствующие функции Core](https://github.com/Afonenko-QCL-NEGF/qcl-negf/blob/1815bf37cb978777f1cf8df69cba9b6af52e2e2a/studies/historical/literature/mappings/model-to-sources.md)
 - [Матрица методов](https://github.com/Afonenko-QCL-NEGF/qcl-negf/blob/1815bf37cb978777f1cf8df69cba9b6af52e2e2a/studies/historical/literature/mappings/methods-matrix.csv) · [Карта кода](https://github.com/Afonenko-QCL-NEGF/qcl-negf/blob/1815bf37cb978777f1cf8df69cba9b6af52e2e2a/studies/historical/literature/mappings/code-traceability.csv)
