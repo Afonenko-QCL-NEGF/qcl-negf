@@ -53,14 +53,15 @@ function _linked_cold_settings(raw)
 end
 
 """
-    resolve_linked_study(definition; base_directory, output_directory, input_override=nothing)
+    resolve_linked_study(definition; base_directory, output_directory, input_override=nothing, case_id=nothing)
 
 Resolve named cases on a shared linked source. A case can consume the mixed
 checkpoint of a preceding case through `resume`. Saved actions and results
-have one path per case. The same resolver accepts a parsed TOML or Julia map.
+have one path per case. An optional case_id selects one independent case after
+validating the whole card. The same resolver accepts a parsed TOML or Julia map.
 """
 function resolve_linked_study(definition::AbstractDict; base_directory::AbstractString,
-        output_directory::AbstractString, input_override=nothing, recipe_override=nothing)
+        output_directory::AbstractString, input_override=nothing, recipe_override=nothing, case_id=nothing)
     get(definition, "schema", nothing) == _LINKED_STUDY_SCHEMA ||
         throw(ArgumentError("unsupported linked study schema"))
     all(in(("schema","input","cold","historical_recipe","common","cases")), keys(definition)) ||
@@ -90,7 +91,7 @@ function resolve_linked_study(definition::AbstractDict; base_directory::Abstract
     gates = Dict{String,String}()
     recipes = Dict{String,Dict{String,Any}}()
     output = abspath(output_directory)
-    return map(cases) do item
+    plan = map(cases) do item
         item isa AbstractDict || throw(ArgumentError("linked study case must be a table"))
         all(in(("id","options","checkpoint","resume","current_gate","assertion","requires")), keys(item)) ||
             throw(ArgumentError("unknown linked study case field"))
@@ -153,6 +154,14 @@ function resolve_linked_study(definition::AbstractDict; base_directory::Abstract
         condition_field = isnothing(condition) ? nothing : gates[condition["case"]]
         return (;id,parent,input,cold,result,options,gate,assertion,condition,condition_field)
     end
+    isnothing(case_id) && return plan
+    index = findfirst(case -> case.id == case_id, plan)
+    isnothing(index) && throw(ArgumentError("unknown linked study case: $case_id"))
+    chosen = plan[index]
+    if any(!isnothing, (chosen.parent, chosen.condition, chosen.gate, chosen.assertion))
+        throw(ArgumentError("case $case_id declares a dependency or a gate; execute the complete study"))
+    end
+    return [chosen]
 end
 
 function resolve_linked_study(path::AbstractString; kwargs...)

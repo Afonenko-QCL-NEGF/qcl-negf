@@ -180,9 +180,9 @@ end
 
 function _linked_current_state(p, current_midpoints, projected)
     isnothing(projected.seam_lesser) && error("Linked projection did not retain both lesser seam moments")
-    energy_moment = zeros(Float64,p.r^2,p.nk)
-    @views for k in 1:p.nk, e in 1:p.ne
-        energy_moment[:,k] .+= p.we[e].*projected.occupation[:,1,e,k]
+    energy_moments = zeros(Float64,p.r^2,2,p.nk)
+    @views for k in 1:p.nk, e in 1:p.ne, component in 1:2
+        energy_moments[:,component,k] .+= p.we[e].*projected.occupation[:,component,e,k]
     end
     q = p.v.coordinate_frame
     return (;
@@ -190,7 +190,8 @@ function _linked_current_state(p, current_midpoints, projected)
         current_midpoints_nm=current_midpoints,
         coordinate_frame_real=[real.(row) for row in eachrow(q)],
         coordinate_frame_imag=[imag.(row) for row in eachrow(q)],
-        packed_lesser_energy_moment_by_ring=collect(eachcol(energy_moment)),
+        packed_lesser_energy_moment_by_ring=collect(eachcol(@view energy_moments[:,1,:])),
+        packed_greater_energy_moment_by_ring=collect(eachcol(@view energy_moments[:,2,:])),
         seam_real_lesser_energy_moment_by_ring=collect(eachcol(projected.seam_lesser)),
         hopping_by_ring=collect(eachcol(p.hops)),
         radial_weights=p.wk,
