@@ -2,7 +2,7 @@
 function main(arguments::AbstractVector{<:AbstractString}=ARGS)
     try
         isempty(arguments) && throw(ArgumentError(
-            "usage: qcl-negf plan CONFIG [--max-runs N] | run-plan PLAN OUTPUT [--execution-id ID] [--scratch-root DIRECTORY] | compare-plans LEFT RIGHT | run-linked INPUT OUTPUT [OPTIONS] | linked-study CARD OUTPUT [--input PATH] [--historical-recipe TOML] [--check true] | linked-freeze CARD OUTPUT | analyze RESULTS [OUTPUT]"))
+            "usage: qcl-negf plan CONFIG [--max-runs N] | run-plan PLAN OUTPUT [--execution-id ID] [--scratch-root DIRECTORY] | compare-plans LEFT RIGHT | run-linked INPUT OUTPUT [OPTIONS] | linked-study CARD OUTPUT [--case ID] [--input PATH] [--historical-recipe TOML] [--check true] | linked-freeze CARD OUTPUT | analyze RESULTS [OUTPUT]"))
         command = first(arguments)
         strict_build = command in ("plan", "run-plan") && "--strict-build" in arguments[2:end]
         if strict_build
@@ -42,17 +42,18 @@ function main(arguments::AbstractVector{<:AbstractString}=ARGS)
             return _run_linked_cli(arguments[2:end])
         elseif command == "linked-study"
             length(arguments) >= 3 && isodd(length(arguments)) ||
-                throw(ArgumentError("linked-study expects CARD OUTPUT [--input PATH] [--historical-recipe TOML]"))
+                throw(ArgumentError("linked-study expects CARD OUTPUT [--case ID] [--input PATH] [--historical-recipe TOML]"))
             overrides = Dict{String,String}()
             for i in 4:2:length(arguments)
                 key = arguments[i]
-                key in ("--input","--historical-recipe","--check") && !haskey(overrides,key) ||
+                key in ("--input","--historical-recipe","--check","--case") && !haskey(overrides,key) ||
                     throw(ArgumentError("unknown or duplicate linked study option: $key"))
-                overrides[key] = key == "--check" ? arguments[i+1] : abspath(arguments[i+1])
+                overrides[key] = key in ("--input","--historical-recipe") ? abspath(arguments[i+1]) : arguments[i+1]
             end
             plan = resolve_linked_study(arguments[2];output_directory=arguments[3],
                 input_override=get(overrides,"--input",nothing),
-                recipe_override=get(overrides,"--historical-recipe",nothing))
+                recipe_override=get(overrides,"--historical-recipe",nothing),
+                case_id=get(overrides,"--case",nothing))
             if haskey(overrides,"--check")
                 overrides["--check"] == "true" || throw(ArgumentError("--check only accepts true"))
                 print(stdout, preflight_linked_study(plan))
