@@ -1,4 +1,5 @@
 """Exercise radial and spatial mesh changes and independently read checkpoints."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import subprocess
 
 import h5py
 import numpy as np
+import pytest
 
 from qcl_negf_results.current import linked_current_profile
 from qcl_negf_results.linked_restart import read_linked_restart
@@ -118,3 +120,19 @@ def test_linked_mesh_transition(tmp_path):
         assert rejected["dyson_node_solves"] == 0
         assert error in rejected["error"].lower()
         assert not (tmp_path / f"{name}.h5").exists()
+
+    changed = tmp_path / "rehash-with-an-off-grid-boundary.h5"
+    shutil.copyfile(tmp_path / "coarse-1.h5", changed)
+    with h5py.File(changed, "r+") as file:
+        payload = file["binding_toml"].asstr()[()].replace(
+            "required_spatial_faces_nm = [0.0, 1.0, 2.0, 3.0]",
+            "required_spatial_faces_nm = [0.0, 1.1, 2.0, 3.0]",
+        )
+        assert "required_spatial_faces_nm = [0.0, 1.1, 2.0, 3.0]" in payload
+        file["binding_toml"][()] = payload
+        state = hashlib.sha256(payload.encode() + b"\0")
+        for key in ("energy", "energy_weights", "radial_weights", "next"):
+            state.update(file[key][:].tobytes())
+        file["state_sha256"][()] = state.hexdigest()
+    with pytest.raises(ValueError, match="layer boundary or interface does not match"):
+        read_linked_restart(changed)
