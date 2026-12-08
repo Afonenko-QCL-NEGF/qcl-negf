@@ -1,4 +1,4 @@
-using LinearAlgebra, QCLNEGFRunner
+using LinearAlgebra, QCLNEGFRunner, TOML
 import QCLNEGF.LinkedTransport as LT
 
 const RUNNER = QCLNEGFRunner
@@ -152,6 +152,20 @@ archive(oversized,[0.,0.2,0.4,1.,1.4,2.,2.5,3.],COARSE_K;rotation=ROTATION)
 archive(missing_radial,target_faces,COARSE_K;rotation=ROTATION,declare_radial=false)
 archive(changed_lo,COARSE_FACES,candidate_nodes;lo_displacement=0.25)
 archive(cross,target_faces,candidate_nodes;rotation=ROTATION)
+
+legacy = joinpath(root,"legacy")
+cp(coarse,legacy)
+legacy_spec = joinpath(legacy,"spec.toml")
+spec = TOML.parsefile(legacy_spec)
+for key in ("spatial_faces_nm","heterointerfaces_nm","physical_model_id")
+    delete!(spec,key)
+end
+open(io->TOML.print(io,spec),legacy_spec,"w")
+@assert RUNNER._read_linked_checkpoint(legacy).current_midpoints == COARSE_FACES
+spec["coordinates_of_current_midpoints_nm"] = [0.,1.,1.,3.]
+open(io->TOML.print(io,spec),legacy_spec,"w")
+CLI(root,legacy,"legacy-duplicate-cut","--mixing","0.4";success=false)
+
 starting = CLI(root,coarse,"coarse-1","--mixing","0.4","--order","8")
 original = RUNNER._read_linked_checkpoint(coarse)
 saved = RUNNER._restore_linked_restart(starting,original)
@@ -197,3 +211,17 @@ cross_archive = RUNNER._read_linked_checkpoint(cross)
 cross_problem = LT.restrict_linked_radial(cross_archive.problem,candidate_nodes,radial_state.radial_nodes)
 reference(root,cross_archive,cross_problem,manual_spatial(radial_state.seed),
     "cross",radial_state.radial_nodes;first_step=3)
+
+# Exercise both restart routes with the same input checkpoint and inherited
+# recipe. The selected candidate is the one used by the direct transfer.
+for (projector,order,subdivisions) in (
+        ("fixed","8","1"), ("uniform","8","2"), ("resonance","8","1"), ("distance","18","2"))
+    source = projector == "resonance" ? starting : CLI(root,coarse,projector*"-start",
+        "--mixing","0.4","--projector",projector,"--order",order,"--subdivisions",subdivisions)
+    CLI(root,coarse,projector*"-direct","--resume",source,
+        "--spatial-target",spatial,"--spatial-loss-tol","1e-10")
+    projector == "resonance" && continue  # spatial-2 already exercised resonance selection.
+    CLI(root,coarse,projector*"-selected","--resume",source,"--spatial-target",spatial,
+        "--spatial-loss-tol","1e-10","--spatial-density-rtol","1e-6","--spatial-density-atol","1e-8",
+        "--spatial-current-rtol","1e-6","--spatial-current-atol","1e-12","--max-spatial-cells","6")
+end

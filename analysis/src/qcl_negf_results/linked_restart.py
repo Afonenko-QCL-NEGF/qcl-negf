@@ -1,6 +1,7 @@
 """Independent inspection of Runner's linked restart arrays."""
 
 import hashlib
+from math import isqrt
 from pathlib import Path
 import tomllib
 
@@ -52,6 +53,9 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
             raise ValueError("invalid linked radial or source axes")
         if source.shape[:4] != (5, radial.size, energy.size, 2) or source.shape[-1] < 1:
             raise ValueError("linked source differs from its declared axes")
+        packed_size = source.shape[-1]
+        if isqrt(packed_size)**2 != packed_size:
+            raise ValueError("linked source packing axis must equal rank squared")
         digest = hashlib.sha256(payload.encode("utf-8") + b"\0")
         for dataset in (energy, weights, radial, source):
             _update_state_digest(digest, dataset, block_bytes=block_bytes)
@@ -95,10 +99,16 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
             if not np.allclose(energy_weights, hats, rtol=5e-11, atol=2e-15):
                 raise ValueError("linked energy weights differ from physical hat masses")
 
+        producer = binding.get("producer")
+        producer_core = producer.get("core") if isinstance(producer, dict) else None
+        if "producer_core_toml" in file:
+            recorded = tomllib.loads(file["producer_core_toml"].asstr()[()])
+            if recorded != producer_core:
+                raise ValueError("linked restart producer Core differs from the verified binding")
+
         return {
             "binding": binding,
-            "producer_core": (tomllib.loads(file["producer_core_toml"].asstr()[()])
-                              if "producer_core_toml" in file else None),
+            "producer_core": producer_core,
             "state_sha256": state_digest,
             "energy_axis": axis,
             "energy_weights": energy_weights,

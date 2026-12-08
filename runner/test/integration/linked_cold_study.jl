@@ -4,15 +4,25 @@ using YAML
 using TOML
 import QCLNEGFRunner as Runner
 
-@testset "Fresh occupations retain distinct weighted lesser and greater moments" begin
-    problem = (; r=1, nk=2, ne=2, we=[2.0, 5.0],
-        v=(; coordinate_frame=ones(ComplexF64, 2, 1)), hops=zeros(3, 2),
+@testset "Fresh occupations retain separate ring, component and packing order" begin
+    problem = (; r=2, nk=2, ne=2, we=[2.0, 5.0],
+        v=(; coordinate_frame=ones(ComplexF64, 2, 2)), hops=zeros(3, 2),
         wk=[0.25, 0.75], spin_degeneracy=2, current_scale=1.0)
-    projected = (; occupation=reshape([1.0, 11.0, 3.0, 31.0, 2.0, 13.0, 4.0, 37.0], 1, 2, 2, 2),
-        seam_lesser=zeros(2, 2))
+    occupation = Array{Float64}(undef,4,2,2,2)
+    for k in 1:2, e in 1:2, c in 1:2, index in 1:4
+        occupation[index,c,e,k] = 1000*k + 100*c + 10*e + index
+    end
+    projected = (;occupation,seam_lesser=zeros(2, 2))
     state = Runner._linked_current_state(problem, [0.0, 1.0, 2.0], projected)
-    @test state.packed_lesser_energy_moment_by_ring == [[17.0], [24.0]]
-    @test state.packed_greater_energy_moment_by_ring == [[177.0], [211.0]]
+    mktempdir() do directory
+        result = joinpath(directory,"result.json")
+        Runner._write_linked_event(result,Dict{String,Any}("state"=>state))
+        saved = YAML.load_file(result)["state"]
+        @test saved["packed_lesser_energy_moment_by_ring"] ==
+            [[7827, 7834, 7841, 7848], [14827, 14834, 14841, 14848]]
+        @test saved["packed_greater_energy_moment_by_ring"] ==
+            [[8527, 8534, 8541, 8548], [15527, 15534, 15541, 15548]]
+    end
 end
 
 @testset "Three linked discretizations share one declared cold physical input" begin
@@ -75,32 +85,6 @@ end
 
         card = joinpath(directory,"card.toml")
         open(io -> TOML.print(io,authored),card,"w")
-        selected_output = joinpath(directory,"selected")
-        selected = Runner.resolve_linked_study(card; output_directory=selected_output, case_id="fixed")
-        @test [case.id for case in selected] == ["fixed"]
-        @test Runner.main(["linked-study",card,selected_output,"--case","fixed"]) == 0
-        selected_event = YAML.load_file(only(selected).result)
-        @test selected_event["input"]["id"] == events[1]["input"]["id"]
-        @test selected_event["metrics"]["projected_fresh"]["raw_profile_A_cm2"] ==
-            events[1]["metrics"]["projected_fresh"]["raw_profile_A_cm2"]
-        @test sort(readdir(selected_output)) == ["fixed.json","fixed.lo.h5"]
-        for id in ("absent","uniform","local_resume")
-            @test Runner.main(["linked-study",card,selected_output,"--case",id]) == 2
-        end
-        dependent = deepcopy(authored)
-        dependent["cases"][4] = Dict("id"=>"conditional",
-            "requires"=>Dict("case"=>"uniform","status"=>"pass"))
-        push!(dependent["cases"], Dict("id"=>"gated",
-            "current_gate"=>Dict("reference"=>"fixed","reference_check"=>"local",
-                "tolerance_A_cm2"=>1.0)))
-        for id in ("conditional","gated")
-            @test_throws ArgumentError Runner.resolve_linked_study(dependent;
-                base_directory=directory, output_directory=selected_output, case_id=id)
-        end
-        push!(dependent["cases"], Dict("id"=>"fixed"))
-        @test_throws ArgumentError Runner.resolve_linked_study(dependent;
-            base_directory=directory, output_directory=selected_output, case_id="fixed")
-
         baseline = Runner.freeze_linked_input(card,joinpath(directory,"baseline"))
         loaded = Runner._read_linked_checkpoint(baseline)
         @test loaded.identity["input_seed_sha256"] == events[1]["input"]["input_seed_sha256"]

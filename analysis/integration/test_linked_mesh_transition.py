@@ -81,7 +81,32 @@ def test_linked_mesh_transition(tmp_path):
             else:
                 np.testing.assert_array_equal(saved["current_cuts_nm"], first["current_cuts_nm"])
 
+
+    for projector in ("fixed", "uniform", "resonance", "distance"):
+        direct = tmp_path / f"{projector}-direct.h5"
+        selected = tmp_path / ("spatial-2.h5" if projector == "resonance" else f"{projector}-selected.h5")
+        receipts = [read_linked_restart(path) for path in (direct, selected)]
+        for receipt in receipts:
+            binding = receipt["binding"]
+            assert binding["recipe"]["projector"] == projector
+            assert binding["step"] == 2
+            assert binding["spatial_history"][0]["selected"]
+            assert binding["spatial_history"][0]["target_input_id"] == binding["input_id"]
+            np.testing.assert_array_equal(receipt["current_cuts_nm"], [0., .4, 1., 1.4, 2., 2.5, 3.])
+        assert receipts[1]["binding"]["spatial_history"][0]["diagnostics"]["status"] == "candidate_covers_probes"
+        with h5py.File(direct) as left, h5py.File(selected) as right:
+            np.testing.assert_array_equal(left["next"][:], right["next"][:])
+        profiles = [linked_current_profile(path.with_suffix(".json")) for path in (direct, selected)]
+        for path, profile in zip((direct, selected), profiles, strict=True):
+            result = json.loads(path.with_suffix(".json").read_bytes())
+            assert result["mode"]["projector"] == projector
+            np.testing.assert_allclose(profile["current_density"],
+                                       result["metrics"]["projected_fresh"]["raw_profile_A_cm2"],
+                                       rtol=1e-10, atol=1e-12)
+        np.testing.assert_array_equal(profiles[0]["current_density"], profiles[1]["current_density"])
+
     for name, error in (
+        ("legacy-duplicate-cut", "archive current cut coordinates"),
         ("radial-rejected", "linked restart input geometry differs"),
         ("spatial-rejected", "preserve the physical model and heterointerfaces"),
         ("spatial-missing-radial", "physical radial nodes in both archives"),

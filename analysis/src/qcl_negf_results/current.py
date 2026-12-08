@@ -115,12 +115,24 @@ def committed_current_profile(artifact_root: Path, *, block_bytes: int = 8 * 102
 def linked_current_profile(result_path: Path) -> dict:
     """Rebuild J(z) from the linked solver's compact, energy-integrated state."""
     import numpy as np
-    from .commits import read_json
+    from .json_stream import read_json_fields
 
-    result, payload = read_json(result_path, maximum=32 * 1024**2)
+    result, size, digest = read_json_fields(result_path, {
+        "schema": None,
+        "result_size_bytes": None,
+        "status": None,
+        "exit_code": None,
+        "input": {"id": None},
+        "active_input_id": None,
+        "state": dict.fromkeys((
+            "schema", "current_midpoints_nm", "coordinate_frame_real", "coordinate_frame_imag",
+            "packed_lesser_energy_moment_by_ring", "seam_real_lesser_energy_moment_by_ring",
+            "hopping_by_ring", "radial_weights", "spin_degeneracy", "current_scale_A_cm2",
+        )),
+    })
     if result.get("schema") != "qcl-negf-linked-run/v1":
         raise ValueError("unsupported linked run schema")
-    if result.get("result_size_bytes") != len(payload):
+    if result.get("result_size_bytes") != size:
         raise ValueError("linked result byte count does not match its declaration")
     status = result.get("status")
     if (status, result.get("exit_code")) not in (("completed", 0), ("reference_mismatch", 1)):
@@ -177,7 +189,7 @@ def linked_current_profile(result_path: Path) -> dict:
         "input_id": input_id,
         "active_input_id": active_input_id,
         "terminal_status": status,
-        "result_sha256": hashlib.sha256(payload).hexdigest(),
+        "result_sha256": digest,
         "orientation": "+z electron flow",
         "units": "A/cm^2",
         "z_nm": cuts.tolist(),

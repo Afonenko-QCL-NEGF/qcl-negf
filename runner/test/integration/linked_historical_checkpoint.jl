@@ -95,4 +95,60 @@ end
     end
 end
 
+
+@testset "Named case checks and executes independently on an external saved input" begin
+    mktempdir() do directory
+        fixture = historical_fixture(directory)
+        read_historical_fixture(fixture;overrides=Dict("heterointerfaces_nm"=>[0.,1.]))
+        output = joinpath(directory,"selected")
+        card = joinpath(directory,"card.toml")
+        recipe = joinpath(directory,"recipe.toml")
+        assertion = Dict("measurement"=>"signal","unit"=>"A/cm²","maximum"=>1.0)
+        authored = Dict("schema"=>"qcl-negf-linked-study/v1","input"=>"unused.h5",
+            "historical_recipe"=>"unused.toml","cases"=>[
+                Dict("id"=>"fixed","checkpoint"=>true,"options"=>Dict("projector"=>"fixed",
+                    "order"=>6,"mixing"=>0.35,"workers"=>1)),
+                Dict("id"=>"continuation","resume"=>"fixed"),
+                Dict("id"=>"asserted","assertion"=>assertion),
+                Dict("id"=>"conditional","requires"=>Dict("case"=>"asserted","status"=>"pass")),
+                Dict("id"=>"gated","current_gate"=>Dict("reference"=>"fixed",
+                    "reference_check"=>"continuation","tolerance_A_cm2"=>1.0)),
+            ])
+        save_card() = open(io -> TOML.print(io,authored),card,"w")
+        save_card()
+        arguments = ["linked-study",card,output,"--input",fixture.path,"--historical-recipe",recipe,"--case"]
+        report = joinpath(directory,"preflight.json")
+        open(report,"w") do stream
+            redirect_stdout(stream) do
+                @test Runner.main([arguments;"fixed";"--check";"true"]) == 0
+            end
+        end
+        @test !ispath(output)
+        check = Runner.YAML.load_file(report)
+        @test check["input"]["historical_map_number"] == 2
+        planned = only(check["cases"])
+        @test planned["id"] == "fixed"
+        @test planned["recipe"]["mixing"] == 0.35
+        @test planned["recipe"]["projector"] == "fixed"
+        for id in ("absent","continuation","asserted","conditional","gated")
+            @test Runner.main([arguments;id;"--check";"true"]) == 2
+        end
+        push!(authored["cases"], Dict("id"=>"bad-mixing","checkpoint"=>true,"options"=>Dict("mixing"=>0.0)))
+        save_card()
+        @test Runner.main([arguments;"fixed";"--check";"true"]) == 2
+        @test Runner.main([arguments;"bad-mixing";"--check";"true"]) == 2
+        @test Runner.main([arguments;"bad-mixing"]) == 2
+        @test !ispath(output)
+        pop!(authored["cases"])
+        save_card()
+        @test Runner.main([arguments;"fixed"]) == 0
+        @test sort(readdir(output)) == ["fixed.h5","fixed.json","fixed.lo.h5"]
+        result = Runner.YAML.load_file(planned["result"])
+        @test result["input"]["id"] == check["input"]["id"]
+        @test result["mode"]["mixing"] == planned["recipe"]["mixing"]
+        @test result["status"] == "completed"
+        @test result["linked_step"]["receipt"]["step"] == 3
+    end
+end
+
 end

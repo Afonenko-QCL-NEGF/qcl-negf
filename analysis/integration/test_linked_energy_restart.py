@@ -1,4 +1,5 @@
 """Linked Core continuation, Runner restart and independent current readback."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -74,3 +75,57 @@ def test_linked_refined_energy_restart(tmp_path):
                      "--checkpoint", new_checkpoint, "--resume", damaged, ok=False)
     assert "state failed SHA-256" in failure.stderr
     assert not new_checkpoint.exists()
+
+
+def test_linked_restart_contract_from_independent_hdf5(tmp_path):
+    path = tmp_path / "receipt.h5"
+
+    def write(*, packed_entries=4, cuts=(0, 1, 2, 3), duplicate_revision="recorded"):
+        binding = f"""
+schema = "qcl-negf-linked-restart/v1"
+julia_next_order = ["packed_hermitian", "kinetic_component", "energy", "ring", "channel"]
+channels = ["LO", "acoustic", "impurity", "IFR", "alloy"]
+kinetic_components = ["lesser", "greater"]
+current_cuts_nm = {list(cuts)}
+
+[recipe]
+mixing = 0.4
+
+[producer.core]
+revision = "recorded"
+"""
+        arrays = {
+            "energy": np.array([-1., 1.], dtype="<f8"),
+            "energy_weights": np.array([1., 1.], dtype="<f8"),
+            "radial_weights": np.array([0.75], dtype="<f8"),
+            "next": np.zeros((5, 1, 2, 2, packed_entries), dtype="<f8"),
+        }
+        receipt = hashlib.sha256(binding.encode("utf-8") + b"\0")
+        with h5py.File(path, "w") as file:
+            file["binding_toml"] = binding
+            if duplicate_revision is not None:
+                file["producer_core_toml"] = f'revision = "{duplicate_revision}"'
+            for name, array in arrays.items():
+                file[name] = array
+                receipt.update(array.tobytes(order="C"))
+            file["state_sha256"] = receipt.hexdigest()
+
+    write()
+    result = read_linked_restart(path)
+    assert result["producer_core"] == {"revision": "recorded"}
+    assert result["disk_shape"] == (5, 1, 2, 2, 4)
+    np.testing.assert_array_equal(result["current_cuts_nm"], [0, 1, 2, 3])
+    with h5py.File(path, "r+") as file:
+        del file["producer_core_toml"]
+        file["producer_core_toml"] = 'revision = "different"'
+    with pytest.raises(ValueError, match="producer Core differs from the verified binding"):
+        read_linked_restart(path)
+    write(duplicate_revision=None)
+    assert read_linked_restart(path)["producer_core"] == {"revision": "recorded"}
+    for cuts in ((0, 1, 1, 3), (0, 2, 1, 3)):
+        write(cuts=cuts)
+        with pytest.raises(ValueError, match="invalid linked current cuts"):
+            read_linked_restart(path)
+    write(packed_entries=3)
+    with pytest.raises(ValueError, match="packing axis must equal rank squared"):
+        read_linked_restart(path)

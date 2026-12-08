@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections.abc import Callable
 import hashlib
-import math
 import os
 from pathlib import Path
 import tempfile
@@ -24,6 +23,7 @@ from qcl_negf_contracts.messages import (
 )
 from .commits import atomic_write, json_bytes, read_json, safe_path
 from .catalog import catalog_artifacts
+from .json_stream import validate_json_stream
 from .native import (
     dataset_blocks as _dataset_blocks, read_native_scientific_status,
     validate_native_handle, validate_operator_diagnostics,
@@ -292,49 +292,6 @@ def _selection(commit: PinnedCommit, profile: str,
     return selected, omitted
 
 
-def _validate_json_stream(path: Path) -> None:
-    """Parse all native JSON without retaining numerical arrays in memory.
-
-    The buffer is bounded; memory additionally follows nesting, object keys and
-    the largest individual scalar. Scientific matrices belong in native HDF5,
-    but a large JSON result is valid and must not be silently excluded.
-    """
-    import ijson  # type: ignore[import-untyped]  # Streaming parser exposes no PEP 561 marker.
-
-    stack: list[set[str] | None] = [set()]
-    try:
-        with path.open("rb") as stream:
-            events = iter(ijson.basic_parse(stream, buf_size=CHUNK_BYTES))
-            first = next(events, None)
-            if first is None or first[0] != "start_map":
-                raise ValueError("expected JSON object")
-            for event, value in events:
-                _validate_json_event(stack, event, value)
-            if stack:
-                raise ValueError("incomplete JSON object")
-    except (ValueError, OverflowError, ijson.JSONError) as error:
-        raise ContractError(f"{path.name}: invalid complete UTF-8 JSON: {error}", "corrupt_result") from error
-
-
-def _validate_json_event(stack: list[set[str] | None], event: str, value: Any) -> None:
-    if event in {"start_map", "start_array"}:
-        # Preserve the existing finite-depth JSON schema contract.
-        if len(stack) > 64:
-            raise ValueError("JSON nesting exceeds 64")
-        stack.append(set() if event == "start_map" else None)
-    elif event in {"end_map", "end_array"}:
-        stack.pop()
-    elif event == "map_key":
-        keys = stack[-1]
-        assert keys is not None
-        if value in keys:
-            raise ValueError(f"duplicate JSON key {value}")
-        keys.add(value)
-    elif event == "number" and not isinstance(value, int):
-        if not math.isfinite(float(value)):
-            raise ValueError("JSON number must be finite")
-
-
 def _validate_json_contract(path: Path, declared_schema: str | None) -> None:
     if declared_schema is None:
         return
@@ -359,7 +316,7 @@ def _validate_json_contract(path: Path, declared_schema: str | None) -> None:
 def _validate_container(path: Path, media_type: str, *, role: str | None = None,
                         declared_schema: str | None = None) -> None:
     if media_type == "application/json":
-        _validate_json_stream(path)
+        validate_json_stream(path)
         _validate_json_contract(path, declared_schema)
     elif media_type == "application/x-hdf5":
         import h5py

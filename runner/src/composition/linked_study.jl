@@ -231,6 +231,10 @@ and returns `(; value, uncertainty, unit)` for a predeclared upper bound.
 """
 
 function run_linked_study(plan::AbstractVector; observations=Dict{String,Function}())
+    return _run_linked_study(plan,_execute_linked_run,observations)
+end
+
+function _run_linked_study(plan,execute,observations)
     paths = reduce(vcat, ([case.result,case.options.action,case.options.checkpoint] for case in plan))
     for path in filter(!isnothing, paths)
         (ispath(path) || islink(path)) && throw(ArgumentError("linked study output already exists: $path"))
@@ -248,16 +252,20 @@ function run_linked_study(plan::AbstractVector; observations=Dict{String,Functio
             Dict{String,Any}("status"=>"blocked", "exit_code"=>1,
                 "error"=>"checkpoint producer failed", "parent"=>case.parent)
         else
-            _execute_linked_run(case.input,case.options;prepared_input=prepared)
+            execute(case.input,case.options;prepared_input=prepared)
         end
-        if !isnothing(case.gate)
-            event["current_gate"] = _linked_current_gate(case.gate,event,outcomes)
-        end
-        if !isnothing(case.assertion)
-            event["assertion"] = _linked_named_assertion(case.assertion,event,observations)
+        if event["status"] == "skipped"
+            skipped = (;status="not_evaluated",reason="case was skipped")
+            isnothing(case.gate) || (event["current_gate"] = skipped)
+            isnothing(case.assertion) || (event["assertion"] = skipped)
+        elseif event["status"] != "cancelled"
+            isnothing(case.gate) || (event["current_gate"] = _linked_current_gate(case.gate,event,outcomes))
+            isnothing(case.assertion) ||
+                (event["assertion"] = _linked_named_assertion(case.assertion,event,observations))
         end
         outcomes[case.id] = event
         println(_write_linked_event(case.result,event))
+        event["status"] == "cancelled" && return 130
     end
     passed = all(values(outcomes)) do event
         iszero(event["exit_code"]) && all(("current_gate","assertion")) do field
@@ -282,6 +290,8 @@ function preflight_linked_study(plan::AbstractVector)
     p = original.problem
     for case in plan
         policy = case.options.recipe
+        get(policy,"max_nodes",p.ne) >= p.ne ||
+            throw(ArgumentError("linked case $(case.id) energy node budget is below the input axis size"))
         displacement = get(policy,"lo_displacement",get(policy,"direct_lo_displacement",nothing))
         isnothing(displacement) && continue
         transfers = linked_energy_transfers(p.en,displacement)

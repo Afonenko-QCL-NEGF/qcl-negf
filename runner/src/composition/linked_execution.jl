@@ -17,6 +17,25 @@ const _LINKED_USAGE =
     "[--spatial-density-rtol R --spatial-density-atol A --spatial-current-rtol R " *
     "--spatial-current-atol A --max-spatial-cells N]]]"
 
+function _linked_recipe_controls(recipe)
+    if haskey(recipe,"mixing")
+        mixing = recipe["mixing"]
+        isfinite(mixing) && 0 < mixing <= 1 || throw(ArgumentError("linked mixing must be in (0, 1]"))
+    end
+    if haskey(recipe,"storage_subdivisions")
+        displacement = recipe["lo_displacement"]
+        isfinite(displacement) && displacement >= 0 ||
+            throw(ArgumentError("linked LO displacement must be finite and nonnegative"))
+    end
+    refinement = haskey(recipe,"max_nodes") ? LinkedEnergyRefinement(recipe["lo_displacement"];
+        relative_tolerance=recipe["shape_rtol"],absolute_tolerance=recipe["shape_atol"],
+        max_nodes=recipe["max_nodes"]) : nothing
+    quadrature = haskey(recipe,"quadrature_rtol") ? LinkedEnergyQuadrature(
+        relative_tolerance=recipe["quadrature_rtol"],kinetic_atol=recipe["quadrature_kinetic_atol"],
+        seam_atol=recipe["quadrature_seam_atol"],max_depth=recipe["quadrature_depth"]) : nothing
+    return (;refinement,quadrature)
+end
+
 function _linked_options(arguments)
     recipe_keys = ("--projector","--solve","--collision-measure","--order","--subdivisions")
     refinement_keys = ("--lo-displacement","--shape-rtol","--shape-atol","--max-energy-nodes")
@@ -171,6 +190,7 @@ function _linked_options(arguments)
         recipe["quadrature_seam_atol"] = parse(Float64,options["--quadrature-seam-atol"])
         recipe["quadrature_depth"] = parse(Int,options["--quadrature-depth"])
     end
+    _linked_recipe_controls(recipe)
     strict_option = get(options,"--strict-build","false")
     strict_option in ("true","false") || throw(ArgumentError("strict build option must be true or false"))
     return (;recipe,workers,chunks,references,checkpoint,resume,radial_target,radial_refinement,kernel_target,
@@ -361,6 +381,7 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             p, seed, previous_step, recipe = isnothing(restored) ?
                 (checkpoint.problem,checkpoint.seed,get(checkpoint.identity,"historical_map_number",0),options.recipe) :
                 (restored.p,restored.seed,restored.step,restored.recipe)
+            (;refinement,quadrature) = _linked_recipe_controls(recipe)
             radial_nodes = isnothing(restored) ? checkpoint.radial_nodes : restored.radial_nodes
             radial_transition = nothing
             radial_history = isnothing(restored) ? Dict{String,Any}[] : restored.radial_history
@@ -386,9 +407,6 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             event["mode"]["chunk_workers"] = chunk_workers
             projector = Dict("fixed"=>project_linked_uniform, "uniform"=>project_linked_uniform,
                 "resonance"=>project_linked, "distance"=>project_linked_economical)[recipe["projector"]]
-            quadrature = haskey(recipe,"quadrature_rtol") ? LinkedEnergyQuadrature(
-                relative_tolerance=recipe["quadrature_rtol"],kinetic_atol=recipe["quadrature_kinetic_atol"],
-                seam_atol=recipe["quadrature_seam_atol"],max_depth=recipe["quadrature_depth"]) : nothing
             map_options = (;projector, quadrature, counter, selected_rows=recipe["solve"]=="selected",
                 projection_for_collision=recipe["collision_measure"]=="projected",
                 order=recipe["order"], subdivisions=recipe["subdivisions"],workers,chunk_workers,
@@ -406,9 +424,6 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             if isnothing(options.checkpoint)
                 result = linked_fresh_map(p,seed;map_options...)
             else
-                refinement = haskey(recipe,"max_nodes") ? LinkedEnergyRefinement(recipe["lo_displacement"];
-                    relative_tolerance=recipe["shape_rtol"],absolute_tolerance=recipe["shape_atol"],
-                    max_nodes=recipe["max_nodes"]) : nothing
                 uniform_storage = isnothing(restored) && haskey(recipe,"storage_subdivisions") ?
                     (;subdivisions=recipe["storage_subdivisions"],lo_displacement=recipe["lo_displacement"]) : nothing
                 advanced = advance_linked(p,seed;mixing=recipe["mixing"],energy_refinement=refinement,

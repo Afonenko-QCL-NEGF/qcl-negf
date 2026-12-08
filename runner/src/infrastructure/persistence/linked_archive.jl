@@ -86,7 +86,7 @@ function _read_linked_checkpoint(directory)
     seed_digest == expected_digest || error("Packed seed SHA-256 differs from the checkpoint")
     current_midpoints = Float64.(spec["coordinates_of_current_midpoints_nm"])
     length(current_midpoints) == nz+1 && all(isfinite,current_midpoints) &&
-        issorted(current_midpoints) ||
+        all(>(0),diff(current_midpoints)) ||
         throw(ArgumentError("Archive current cut coordinates do not match the linked geometry"))
     radial_nodes = if haskey(spec,"radial_nodes_per_nm")
         nodes = Float64.(spec["radial_nodes_per_nm"])

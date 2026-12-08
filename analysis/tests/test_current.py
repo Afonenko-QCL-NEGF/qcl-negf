@@ -144,3 +144,18 @@ def test_linked_reader_uses_the_two_oriented_seam_moments(tmp_path):
     write_result()
     with pytest.raises(ValueError, match="invalid dimensions"):
         linked_current_profile(path)
+
+
+def test_linked_reader_validates_omitted_objects(tmp_path):
+    from qcl_negf_results.current import linked_current_profile
+
+    path = tmp_path / "linked-result.json"
+    path.write_text('{"ignored":{"key":[1,2],"key":3}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate JSON key key"):
+        linked_current_profile(path)
+    path.write_text('{"ignored":[1e1000]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON number must be finite"):
+        linked_current_profile(path)
+    path.write_text('{"ignored":[]} {}', encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid complete UTF-8 JSON"):
+        linked_current_profile(path)
