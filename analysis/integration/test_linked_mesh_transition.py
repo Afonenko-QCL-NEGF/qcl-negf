@@ -129,10 +129,15 @@ def test_linked_mesh_transition(tmp_path):
             "required_spatial_faces_nm = [0.0, 1.1, 2.0, 3.0]",
         )
         assert "required_spatial_faces_nm = [0.0, 1.1, 2.0, 3.0]" in payload
-        file["binding_toml"][()] = payload
+        # Julia writes a fixed-width string. HDF5 may truncate its last byte
+        # when Python writes into that type, invalidating the negative control.
+        del file["binding_toml"]
+        file["binding_toml"] = payload
+        assert file["binding_toml"].asstr()[()] == payload
         state = hashlib.sha256(payload.encode() + b"\0")
         for key in ("energy", "energy_weights", "radial_weights", "next"):
             state.update(file[key][:].tobytes())
-        file["state_sha256"][()] = state.hexdigest()
+        del file["state_sha256"]
+        file["state_sha256"] = state.hexdigest()
     with pytest.raises(ValueError, match="layer boundary or interface does not match"):
         read_linked_restart(changed)
