@@ -40,6 +40,7 @@ def test_linked_refined_energy_restart(tmp_path):
     first_read = read_linked_restart(first_checkpoint, block_bytes=128)
     assert first_read["binding"]["step"] == 1
     assert first_read["producer_core"] == first_result["core"]
+    assert first_read["producer_core_verified"]
     assert "source_tree_sha256" not in first_read["producer_core"]
     assert first_read["state_sha256"] == first_result["linked_step"]["receipt"]["state_sha256"]
     assert first_read["disk_shape"][2] > 5
@@ -80,7 +81,7 @@ def test_linked_refined_energy_restart(tmp_path):
 def test_linked_restart_contract_from_independent_hdf5(tmp_path):
     path = tmp_path / "receipt.h5"
 
-    def write(*, packed_entries=4, cuts=(0, 1, 2, 3), duplicate_revision="recorded"):
+    def write(*, packed_entries=4, cuts=(0, 1, 2, 3), duplicate_revision="recorded", bind_producer=True):
         binding = f"""
 schema = "qcl-negf-linked-restart/v1"
 julia_next_order = ["packed_hermitian", "kinetic_component", "energy", "ring", "channel"]
@@ -91,9 +92,9 @@ current_cuts_nm = {list(cuts)}
 [recipe]
 mixing = 0.4
 
-[producer.core]
-revision = "recorded"
 """
+        if bind_producer:
+            binding += '\n[producer.core]\nrevision = "recorded"\n'
         arrays = {
             "energy": np.array([-1., 1.], dtype="<f8"),
             "energy_weights": np.array([1., 1.], dtype="<f8"),
@@ -113,6 +114,7 @@ revision = "recorded"
     write()
     result = read_linked_restart(path)
     assert result["producer_core"] == {"revision": "recorded"}
+    assert result["producer_core_verified"]
     assert result["disk_shape"] == (5, 1, 2, 2, 4)
     np.testing.assert_array_equal(result["current_cuts_nm"], [0, 1, 2, 3])
     with h5py.File(path, "r+") as file:
@@ -121,7 +123,13 @@ revision = "recorded"
     with pytest.raises(ValueError, match="producer Core differs from the verified binding"):
         read_linked_restart(path)
     write(duplicate_revision=None)
-    assert read_linked_restart(path)["producer_core"] == {"revision": "recorded"}
+    bound_only = read_linked_restart(path)
+    assert bound_only["producer_core"] == {"revision": "recorded"}
+    assert bound_only["producer_core_verified"]
+    write(bind_producer=False)
+    legacy = read_linked_restart(path)
+    assert legacy["producer_core"] == {"revision": "recorded"}
+    assert not legacy["producer_core_verified"]
     for cuts in ((0, 1, 1, 3), (0, 2, 1, 3)):
         write(cuts=cuts)
         with pytest.raises(ValueError, match="invalid linked current cuts"):

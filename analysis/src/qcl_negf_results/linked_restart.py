@@ -101,14 +101,21 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
 
         producer = binding.get("producer")
         producer_core = producer.get("core") if isinstance(producer, dict) else None
+        producer_core_verified = producer_core is not None
+        if producer_core_verified and not isinstance(producer_core, dict):
+            raise ValueError("invalid Core provenance in the linked restart binding")
         if "producer_core_toml" in file:
             recorded = tomllib.loads(file["producer_core_toml"].asstr()[()])
-            if recorded != producer_core:
+            if producer_core_verified and recorded != producer_core:
                 raise ValueError("linked restart producer Core differs from the verified binding")
+            # Early v1 restarts carried this metadata outside the state digest.
+            if not producer_core_verified:
+                producer_core = recorded
 
         return {
             "binding": binding,
             "producer_core": producer_core,
+            "producer_core_verified": producer_core_verified,
             "state_sha256": state_digest,
             "energy_axis": axis,
             "energy_weights": energy_weights,
