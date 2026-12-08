@@ -20,12 +20,15 @@ function archive(directory, faces, nodes; rotation=I, width_shift=0.,
     widths = diff(faces)
     nk, nz, ne = length(nodes), length(widths), length(energy)
     local_modes = zeros(ComplexF64,nz,2)
+    interface = 1. + width_shift
+    inner_width = 2. - interface
+    outer_width = last(faces) - first(faces) - inner_width
     for i in 1:nz
         right = faces[i+1]
-        if 1. < right <= 2.
-            local_modes[i,2] = sqrt(widths[i])
+        if interface < right <= 2.
+            local_modes[i,2] = sqrt(widths[i]/inner_width)
         else
-            local_modes[i,1] = sqrt(widths[i]/2)
+            local_modes[i,1] = sqrt(widths[i]/outer_width)
         end
     end
     modes = zeros(ComplexF64,3nz,6)
@@ -86,7 +89,7 @@ function archive(directory, faces, nodes; rotation=I, width_shift=0.,
         coordinates_of_current_midpoints_nm = $faces
         $radial_metadata
         spatial_faces_nm = $faces
-        heterointerfaces_nm = [$(1. + width_shift)]
+        heterointerfaces_nm = [$interface]
         """)
 end
 
