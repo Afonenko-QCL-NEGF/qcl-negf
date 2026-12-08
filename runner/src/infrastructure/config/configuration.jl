@@ -1845,6 +1845,12 @@ function _resolve_configuration(mapping::Dict{String,Any}, provenance)
             "algorithms.occupation_normalization",
             "legacy scalar_lesser comparison requires the production backend",
         )
+    numerical = try
+        _fitted_spatial_numerical(physical, numerical, scales)
+    catch error
+        error isa ArgumentError || rethrow()
+        _configuration_error("numerical.spatial_nodes", sprint(showerror,error))
+    end
     return ResolvedRunConfiguration(
         run...,
         physical,

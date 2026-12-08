@@ -1,5 +1,6 @@
 using LinearAlgebra, QCLNEGFRunner, TOML
 import QCLNEGF.LinkedTransport as LT
+include("linked_layer_passport_fixture.jl")
 
 const RUNNER = QCLNEGFRunner
 const COARSE_FACES = [0., 1., 2., 3.]
@@ -91,7 +92,8 @@ end
 
 function CLI(root, input, name, flags...; success=true)
     result, state = (joinpath(root,name*ext) for ext in (".json",".h5"))
-    code = RUNNER.main(["run-linked",input,result,"--checkpoint",state,"--workers","1",flags...])
+    code = RUNNER.main(["run-linked",input,result,"--checkpoint",state,"--workers","1",
+        "--layer-passport",joinpath(root,"layer-passport.toml"),flags...])
     if success != (code == 0)
         report = RUNNER.YAML.load_file(result)
         error("unexpected CLI result for $name: ",report["error"])
@@ -152,6 +154,7 @@ archive(oversized,[0.,0.2,0.4,1.,1.4,2.,2.5,3.],COARSE_K;rotation=ROTATION)
 archive(missing_radial,target_faces,COARSE_K;rotation=ROTATION,declare_radial=false)
 archive(changed_lo,COARSE_FACES,candidate_nodes;lo_displacement=0.25)
 archive(cross,target_faces,candidate_nodes;rotation=ROTATION)
+fixture_layer_passport(root,(coarse,radial,spatial,bad,oversized,missing_radial,changed_lo,cross))
 
 legacy = joinpath(root,"legacy")
 cp(coarse,legacy)

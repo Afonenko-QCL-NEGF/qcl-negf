@@ -33,9 +33,10 @@ def test_linked_refined_energy_restart(tmp_path):
     first, second = (tmp_path / f"step{i}.json" for i in (1, 2))
     first_checkpoint, second_checkpoint = (tmp_path / f"step{i}.h5" for i in (1, 2))
     cli = RUNNER / "bin/qcl-negf"
+    passport = ("--layer-passport", tmp_path / "layer-passport.toml")
     invoke(cli, "run-linked", archive, first, "--checkpoint", first_checkpoint, "--mixing", "0.4",
            "--lo-displacement", "0.35", "--shape-rtol", "0.3", "--shape-atol", "1e-5",
-           "--max-energy-nodes", "36", "--subdivisions", "3", "--workers", "1")
+           "--max-energy-nodes", "36", "--subdivisions", "3", "--workers", "1", *passport)
     first_result = json.loads(first.read_bytes())
     first_read = read_linked_restart(first_checkpoint, block_bytes=128)
     assert first_read["binding"]["step"] == 1
@@ -49,7 +50,7 @@ def test_linked_refined_energy_restart(tmp_path):
     assert first_result["linked_step"]["energy_adaptation"]["inserted_nodes"] > 0
 
     invoke(cli, "run-linked", archive, second, "--checkpoint", second_checkpoint, "--resume", first_checkpoint,
-           "--chunk-workers", "2")
+           "--chunk-workers", "2", *passport)
     continuous = json.loads(expected.read_bytes())
     second_read = read_linked_restart(second_checkpoint)
     result = json.loads(second.read_bytes())
@@ -73,7 +74,7 @@ def test_linked_refined_energy_restart(tmp_path):
         read_linked_restart(damaged)
     new_checkpoint = tmp_path / "rejected.h5"
     failure = invoke(cli, "run-linked", archive, tmp_path / "rejected.json",
-                     "--checkpoint", new_checkpoint, "--resume", damaged, ok=False)
+                     "--checkpoint", new_checkpoint, "--resume", damaged, *passport, ok=False)
     assert "state failed SHA-256" in failure.stderr
     assert not new_checkpoint.exists()
 

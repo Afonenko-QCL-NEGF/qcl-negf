@@ -17,6 +17,8 @@ import ..QCLNEGFRunner:
     load_run_configuration,
     _validate_configuration_sources,
     _resolve_configuration,
+    _effective_spatial_mesh,
+    _check_legacy_spatial_mesh,
     _deep_merge!,
     _package_path,
     estimate_production_memory,

@@ -39,7 +39,8 @@ function _historical_coordinates(recipe,nz,nk)
     all(>(0),diff(interfaces)) && all(x->first(cuts)<=x<=last(cuts),interfaces) ||
         throw(ArgumentError("Historical linked interfaces must be ordered inside the central period"))
     model = _historical_required(recipe,"physical_model_id",_is_historical_label)
-    fitted = all(in(cuts),interfaces)
+    atol = _spatial_face_tolerance(last(cuts)-first(cuts))
+    fitted = all(x -> count(y -> abs(x-y)<=atol, cuts)==1, interfaces)
     spatial = fitted ? (;model,faces=cuts,interfaces) : nothing
     return (;cuts,radial,interfaces,model,spatial)
 end
@@ -157,6 +158,8 @@ function _read_linked_historical_checkpoint(path, recipe_path)
             "historical_spatial_interface_fitted"=>!isnothing(coords.spatial),
             "historical_energy_scale_eV"=>scales.energy_scale_eV,
             "historical_length_scale_nm"=>scales.length_scale_nm)
+        haskey(recipe,"device_sha256") && (identity["device_sha256"] =
+            _historical_required(recipe,"device_sha256",_is_historical_digest))
         for key in ("source_core_revision","run_id")
             haskey(recipe,key) || continue
             identity["historical_"*key] = _historical_required(recipe,key,_is_historical_label)

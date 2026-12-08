@@ -81,6 +81,7 @@ import .QCLConfiguration:
     production_options,
     algorithm_options,
     _configuration_error
+include("infrastructure/config/spatial_mesh.jl")
 include("infrastructure/config/configuration.jl")
 module QCLExecutionPolicy
 import ..QCLDomain: AlgorithmOptions, NumericalParameters

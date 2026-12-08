@@ -73,6 +73,20 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
             cuts = np.asarray(cuts, dtype=float)
             if cuts.ndim != 1 or cuts.size < 3 or not np.isfinite(cuts).all() or np.any(np.diff(cuts) <= 0):
                 raise ValueError("invalid linked current cuts")
+        required_faces = binding.get("required_spatial_faces_nm")
+        if required_faces is not None:
+            required_faces = np.asarray(required_faces, dtype=float)
+            if (cuts is None or required_faces.ndim != 1 or required_faces.size < 2
+                    or not np.isfinite(required_faces).all() or np.any(np.diff(required_faces) <= 0)):
+                raise ValueError("invalid linked layer boundaries or interfaces")
+            relative_cuts = cuts - required_faces[0]
+            boundaries = required_faces - required_faces[0]
+            tolerance = 16 * np.finfo(float).eps * boundaries[-1]
+            left = np.searchsorted(relative_cuts, boundaries - tolerance)
+            right = np.searchsorted(relative_cuts, boundaries + tolerance, side="right")
+            if (np.max(np.abs(relative_cuts[[0, -1]] - boundaries[[0, -1]])) > tolerance
+                    or np.any(right - left != 1) or np.any(np.diff(left) <= 0)):
+                raise ValueError("linked layer boundary or interface does not match a unique current cut")
         radial_nodes = binding.get("radial_nodes_per_nm")
         if radial_nodes is not None:
             radial_nodes = np.asarray(radial_nodes, dtype=float)
@@ -122,6 +136,7 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
             "radial_weights": radial_weights,
             "radial_nodes_per_nm": radial_nodes,
             "current_cuts_nm": cuts,
+            "required_spatial_faces_nm": required_faces,
             "spatial_faces_nm": faces,
             "heterointerfaces_nm": interfaces,
             "disk_shape": source.shape,

@@ -15,7 +15,8 @@ end
 
 function _write_linked_restart(path, original, p, next, step, recipe;
         producer_core=_package_revision(QCLNEGF),producer_runner=_package_revision(@__MODULE__),
-        radial_history=[],radial_nodes=original.radial_nodes,spatial_history=[],strict_build=nothing)
+        radial_history=[],radial_nodes=original.radial_nodes,spatial_history=[],strict_build=nothing,
+        layer_passport_sha=nothing,required_spatial_faces=nothing)
     arrays = (p.en,p.we,p.wk,next)
     binding = Dict(
         "schema"=>_LINKED_RESTART_SCHEMA, "input_id"=>original.identity["id"],
@@ -38,6 +39,8 @@ function _write_linked_restart(path, original, p, next, step, recipe;
         binding["heterointerfaces_nm"] = original.spatial.interfaces
     end
     isnothing(strict_build) || (binding["strict_build_json"] = sprint(_light_json,strict_build))
+    isnothing(layer_passport_sha) || (binding["layer_passport_sha256"] = layer_passport_sha)
+    isnothing(required_spatial_faces) || (binding["required_spatial_faces_nm"] = required_spatial_faces)
     payload = sprint(io->TOML.print(io,binding;sorted=true))
     digest = _linked_state_digest(payload,arrays)
     target = abspath(path)
@@ -61,12 +64,21 @@ function _write_linked_restart(path, original, p, next, step, recipe;
     return (;step,state_sha256=digest)
 end
 
-function _restore_linked_restart(path, original; strict_build=nothing)
+function _restore_linked_restart(path, original; strict_build=nothing, layer_passport_sha=missing,
+        required_spatial_faces=nothing)
     return HDF5.h5open(path,"r") do file
         payload = read(file,"binding_toml")
         binding = TOML.parse(payload)
         binding["schema"] == _LINKED_RESTART_SCHEMA || error("Unsupported linked restart schema")
         binding["input_id"] == original.identity["id"] || error("Linked restart input geometry differs")
+        if !ismissing(layer_passport_sha) && haskey(binding,"layer_passport_sha256")
+            binding["layer_passport_sha256"] == layer_passport_sha ||
+                throw(ArgumentError("Linked restart layer passport differs from the admitted input"))
+        end
+        if !isnothing(required_spatial_faces) && haskey(binding,"required_spatial_faces_nm")
+            binding["required_spatial_faces_nm"] == required_spatial_faces ||
+                throw(ArgumentError("Linked restart physical faces differ from the admitted layer geometry"))
+        end
         binding["julia_next_order"] == ["packed_hermitian","kinetic_component","energy","ring","channel"] &&
             binding["channels"] == string.(collect(COLLISION_CHANNELS)) ||
             error("Linked restart has incompatible packed axes")

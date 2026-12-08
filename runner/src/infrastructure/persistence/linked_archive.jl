@@ -38,6 +38,13 @@ function _read_linked_array(directory, name, ::Type{T}, dims...) where T
     return open(io->read!(io,Array{T}(undef,dims...)),path)
 end
 
+function _linked_current_cuts(spec)
+    cuts = Float64.(spec["coordinates_of_current_midpoints_nm"])
+    length(cuts) == spec["nz"]+1 && all(isfinite,cuts) && all(>(0),diff(cuts)) ||
+        throw(ArgumentError("Archive current cut coordinates must match the linked geometry and be strictly increasing"))
+    return cuts
+end
+
 """
 Read a sealed legacy linked-map checkpoint into arrays for the in-memory Core
 map. Keep archive identity and device labels with the Runner.
@@ -50,6 +57,8 @@ function _read_linked_checkpoint(directory)
     spec_digest = bytes2hex(sha256(spec_bytes))
     _verify_linked_asset(manifest,"spec.toml",spec_digest)
     spec = TOML.parse(String(spec_bytes))
+    current_midpoints = _linked_current_cuts(spec)
+    spatial = _linked_spatial_metadata(spec, current_midpoints)
     Tuple(Symbol.(spec["channels"])) == COLLISION_CHANNELS ||
         error("Channel order differs from the packed archive format")
     ne,nk,r,nb,nz,m,nfaces = (spec[key] for key in
@@ -84,10 +93,6 @@ function _read_linked_checkpoint(directory)
     seed_digest = asset_digests["seed_packed_LG.bin"]
     expected_digest = get(get(spec,"restart",Dict()),"new_seed_sha256",seed_digest)
     seed_digest == expected_digest || error("Packed seed SHA-256 differs from the checkpoint")
-    current_midpoints = Float64.(spec["coordinates_of_current_midpoints_nm"])
-    length(current_midpoints) == nz+1 && all(isfinite,current_midpoints) &&
-        all(>(0),diff(current_midpoints)) ||
-        throw(ArgumentError("Archive current cut coordinates do not match the linked geometry"))
     radial_nodes = if haskey(spec,"radial_nodes_per_nm")
         nodes = Float64.(spec["radial_nodes_per_nm"])
         length(nodes)==nk && all(x->isfinite(x) && x>=0,nodes) && all(>(0),diff(nodes)) ||
@@ -96,14 +101,12 @@ function _read_linked_checkpoint(directory)
     else
         nothing
     end
-    spatial = _linked_spatial_metadata(spec)
-    if !isnothing(spatial) && spatial.faces != current_midpoints
-        throw(ArgumentError("Linked physical faces must equal the archived current cuts"))
-    end
     identity = Dict{String,Any}("device"=>spec["device"],"temperature_K"=>spec["physical_T_K"],
         "input_spec_sha256"=>spec_digest,"input_seed_sha256"=>seed_digest,
         "source_geometry_model_sha256"=>spec["source_model_sha"],
         "id"=>_linked_input_id(spec_digest,asset_digests),"asset_sha256"=>asset_digests)
+    haskey(spec,"device_sha256") && (identity["device_sha256"] =
+        _historical_required(spec,"device_sha256",_is_historical_digest))
     if haskey(spec,"cold_origin_json")
         origin = YAML.load(spec["cold_origin_json"];dicttype=Dict{String,Any})
         identity["cold_origin"] = origin
@@ -132,6 +135,15 @@ function _read_linked_checkpoint(directory)
     return (;problem,seed,identity,current_midpoints,radial_nodes,spatial)
 end
 
+function _linked_spatial_metadata(spec, cuts)
+    spatial = _linked_spatial_metadata(spec)
+    isnothing(spatial) && return nothing
+    tolerance = _spatial_face_tolerance(last(cuts)-first(cuts))
+    length(spatial.faces) == length(cuts) && all(abs.(spatial.faces .- cuts) .<= tolerance) ||
+        throw(ArgumentError("Linked physical faces must equal the archived current cuts"))
+    return merge(spatial,(;faces=cuts))
+end
+
 function _linked_spatial_metadata(spec)
     keys = ("physical_model_id","spatial_faces_nm","heterointerfaces_nm")
     any(k->haskey(spec,k),keys) || return nothing
@@ -143,10 +155,123 @@ function _linked_spatial_metadata(spec)
     interfaces = Float64.(spec["heterointerfaces_nm"])
     length(faces) >= 3 && all(isfinite,faces) && all(>(0),diff(faces)) ||
         throw(ArgumentError("Linked spatial faces must be strictly increasing"))
-    atol = 16eps(Float64)*max(maximum(abs,faces),last(faces)-first(faces))
+    atol = _spatial_face_tolerance(last(faces)-first(faces))
     all(x->count(y->abs(x-y)<=atol,faces)==1,interfaces) && all(>(0),diff(interfaces)) ||
         throw(ArgumentError("Linked heterointerfaces must be strictly increasing physical faces"))
     return (;model,faces,interfaces)
+end
+
+function _read_linked_layer_passport(path)
+    isnothing(path) && return nothing
+    content = read(path)
+    digest = bytes2hex(sha256(content))
+    passport = TOML.parse(String(content))
+    get(passport, "schema", nothing) == "qcl-negf-linked-layer-passport/v1" ||
+        throw(ArgumentError("Unsupported linked layer passport schema"))
+    entries = get(passport, "inputs", nothing)
+    entries isa Vector && all(entry -> entry isa AbstractDict, entries) ||
+        throw(ArgumentError("Linked layer passport requires an [[inputs]] table for each archived input"))
+    return (;entries, digest, directory=dirname(abspath(path)))
+end
+
+function _physical_layer_specification(physical)
+    widths = [ustrip(u"nm",_length_configuration(layer["thickness"],"physical.layers.thickness"))
+              for layer in physical["layers"]]
+    interfaces = [ustrip(u"nm",_length_configuration(z,"physical.interfaces")) for z in physical["interfaces"]]
+    return (;widths,interfaces)
+end
+
+function _archived_device_layers(entry, input, directory)
+    file = get(entry,"device_file",nothing)
+    expected = get(entry,"device_sha256",nothing)
+    file isa String && _is_historical_digest(expected) ||
+        throw(ArgumentError("Linked layer passport requires an independent device_file and device_sha256"))
+    bytes = read(abspath(directory,file))
+    digest = bytes2hex(sha256(bytes))
+    digest == lowercase(expected) && lowercase(get(input.identity,"device_sha256",digest)) == digest ||
+        throw(ArgumentError("Linked device file SHA-256 differs from the passport or archived device"))
+    if endswith(lowercase(file),".toml")
+        spec = TOML.parse(String(bytes))
+        widths = get(spec,"layer_thickness_nm",get(spec,"thickness_nm",get(spec,"layer_widths_nm",nothing)))
+        interfaces = get(spec,"interface_positions_nm",get(spec,"heterointerfaces_nm",Float64[]))
+        _is_historical_axis(widths) && _is_historical_axis(interfaces) ||
+            throw(ArgumentError("Device TOML must declare its physical layer widths and numeric interface positions in nm"))
+        declared_period = get(spec,"period_nm",sum(widths))
+        _is_historical_number(declared_period) &&
+            abs(declared_period-sum(widths)) <= _spatial_face_tolerance(declared_period) ||
+            throw(ArgumentError("Declared device period disagrees with its layer widths"))
+        return (;widths=Float64.(widths),interfaces=Float64.(interfaces),digest)
+    elseif endswith(lowercase(file),".yaml") || endswith(lowercase(file),".yml")
+        geometry = _physical_layer_specification(YAML.load(String(bytes))["physical"])
+        return (;geometry...,digest)
+    end
+    throw(ArgumentError("Linked layer passport expects a device TOML or physical YAML"))
+end
+
+"""
+Validate the growth-axis mesh before a physical map. Historical readers may
+still inspect an input that has no layer passport. For a packed input without
+the original layer specification, a separate TOML passport binds each exact
+input id to a device file by SHA-256, its origin and additional interfaces.
+"""
+function _linked_layer_evidence(input, passport)
+    cold = get(input.identity, "cold_origin", nothing)
+    physics = isnothing(cold) ? nothing : get(cold,"physics",nothing)
+    physical = isnothing(physics) ? nothing : get(physics,"physical",nothing)
+    geometry = if !isnothing(physical) && haskey(physical,"layers") && haskey(physical,"interfaces")
+        _physical_layer_specification(physical)
+    end
+    matches = isnothing(passport) ? [] :
+        filter(entry -> get(entry, "input_id", nothing) == input.identity["id"], passport.entries)
+    if !isnothing(geometry) && isempty(matches)
+        required = _check_linked_layer_faces(input,0.0,geometry.widths,geometry.interfaces)
+        return (;passport_sha=nothing, required, device_binding="declared cold configuration")
+    end
+    isnothing(passport) && throw(ArgumentError(
+        "Linked input $(input.identity["id"]) lacks the full layer specification; supply --layer-passport with this input_id and its device file"))
+    length(matches) == 1 || throw(ArgumentError("Linked layer passport must identify the exact archive once"))
+    entry = only(matches)
+    origin = get(entry, "origin_nm", nothing)
+    interfaces = get(entry, "heterointerfaces_nm", nothing)
+    _is_historical_number(origin) && _is_historical_axis(interfaces) ||
+        throw(ArgumentError("Linked layer passport requires origin_nm and heterointerfaces_nm"))
+    device = _archived_device_layers(entry,input,passport.directory)
+    all_interfaces = sort!(unique([Float64.(interfaces); origin .+ device.interfaces]))
+    if !isnothing(geometry)
+        tolerance = _spatial_face_tolerance(sum(geometry.widths))
+        abs(origin) <= tolerance && length(device.widths) == length(geometry.widths) &&
+            all(abs.(device.widths .- geometry.widths) .<= tolerance) ||
+            throw(ArgumentError("Linked layer passport differs from the declared cold layer geometry"))
+        all_interfaces = sort!(unique([all_interfaces; geometry.interfaces]))
+    end
+    required = _check_linked_layer_faces(input, Float64(origin), device.widths, all_interfaces)
+    # Bind this checkpoint to its own geometry independently of other entries and file paths.
+    record = Dict("device_sha256"=>device.digest,"input_id"=>input.identity["id"],
+        "origin_nm"=>Float64(origin),"heterointerfaces_nm"=>all_interfaces)
+    passport_sha = bytes2hex(sha256(QCLApplicationRuntime.canonical_bytes(record)))
+    device_binding = haskey(input.identity,"device_sha256") ?
+        "matched archived device SHA-256" : "externally attested device-to-input association"
+    return (;passport_sha, required, device_binding)
+end
+
+_validate_linked_layers(input, passport=nothing) = _linked_layer_evidence(input,passport).passport_sha
+
+function _check_linked_layer_faces(input, origin, widths, interfaces)
+    cuts = input.current_midpoints
+    !isempty(widths) && all(x -> isfinite(x) && x > 0, widths) &&
+        length(cuts) == input.problem.nz + 1 && all(isfinite, cuts) && all(>(0), diff(cuts)) ||
+        throw(ArgumentError("Linked layer widths and physical faces must be finite and increasing"))
+    archived_interfaces = isnothing(input.spatial) ?
+        get(input.identity, "historical_heterointerfaces_nm", Float64[]) : input.spatial.interfaces
+    required = _required_spatial_interfaces(widths, sort!(unique([interfaces; archived_interfaces])) .- origin)
+    _check_spatial_interfaces(cuts .- origin, required)
+    return required .+ origin
+end
+
+function _admit_linked_input(input, passport)
+    evidence = _linked_layer_evidence(input,passport)
+    return merge(input,(;layer_passport_sha=evidence.passport_sha,
+        required_spatial_faces=evidence.required, layer_device_binding=evidence.device_binding))
 end
 
 function _linked_packed_reference_errors(reference_file, source, problem)

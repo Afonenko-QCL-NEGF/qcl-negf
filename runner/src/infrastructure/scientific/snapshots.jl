@@ -17,7 +17,12 @@ function load_scientific_plan(data::AbstractDict; strict_build=false)
             throw(ArgumentError("frozen plan differs from the loaded build or has no strict build identity"))
     end
     executions=ScientificExecution{ResolvedRunConfiguration}[]
-    for raw in _vector_input(data["executions"], "executions")
+    items = _vector_input(data["executions"], "executions")
+    has_mesh(item) = haskey(get(item,"effective_inputs",Dict()), "spatial_mesh")
+    records_spatial_mesh = all(has_mesh, items)
+    records_spatial_mesh || !any(has_mesh, items) ||
+        throw(ArgumentError("inconsistent spatial mesh evidence in frozen plan"))
+    for raw in items
         item=_mapping_input(raw, "execution")
         _scientific_identity(String(item["id"]), "execution id")
         Int(item["estimated_peak_bytes"])>=0 ||
@@ -36,7 +41,8 @@ function load_scientific_plan(data::AbstractDict; strict_build=false)
         )
         configuration == _freeze_configuration(config) ||
             throw(ArgumentError("frozen configuration must contain canonical effective values"))
-        get(item, "effective_inputs", nothing)==_effective_scientific_inputs(config) ||
+        records_spatial_mesh || _check_legacy_spatial_mesh(config)
+        get(item, "effective_inputs", nothing)==_effective_scientific_inputs(config; spatial_mesh=records_spatial_mesh) ||
             throw(
                 ArgumentError(
                     "effective scientific inputs differ from resolved configuration",
@@ -192,6 +198,7 @@ function load_scientific_plan(data::AbstractDict; strict_build=false)
         executions,
         points,
         nodes,
+        records_spatial_mesh,
     )
 end
 

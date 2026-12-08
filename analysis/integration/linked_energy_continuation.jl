@@ -1,5 +1,6 @@
 using LinearAlgebra, QCLNEGFRunner
 import QCLNEGF.LinkedTransport as LT
+include("linked_layer_passport_fixture.jl")
 
 # Two distinct modes inside one initial energy cell, with open period seams.
 function fixture(directory)
@@ -58,7 +59,8 @@ end
 BLAS.set_num_threads(1)
 directory,expected = ARGS
 fixture(directory)
-original = QCLNEGFRunner._read_linked_checkpoint(directory)
+passport = QCLNEGFRunner._read_linked_layer_passport(fixture_layer_passport(dirname(expected),(directory,)))
+original = QCLNEGFRunner._admit_linked_input(QCLNEGFRunner._read_linked_checkpoint(directory),passport)
 refinement = LT.LinkedEnergyRefinement(0.35;relative_tolerance=0.3,absolute_tolerance=1e-5,max_nodes=36)
 first = LT.advance_linked(original.problem,original.seed;mixing=0.4,energy_refinement=refinement,
     subdivisions=3,workers=1)
@@ -69,12 +71,14 @@ recipe = Dict("projector"=>"resonance","solve"=>"full","collision_measure"=>"pro
     "order"=>12,"subdivisions"=>3,"mixing"=>0.4,"lo_displacement"=>0.35,"shape_rtol"=>0.3,
     "shape_atol"=>1e-5,"max_nodes"=>36)
 first_path, second_path = expected*".step1.h5", expected*".step2.h5"
-QCLNEGFRunner._write_linked_restart(first_path,original,first.problem,first.next,1,recipe)
+QCLNEGFRunner._write_linked_restart(first_path,original,first.problem,first.next,1,recipe;
+    layer_passport_sha=original.layer_passport_sha,required_spatial_faces=original.required_spatial_faces)
 restored = QCLNEGFRunner._restore_linked_restart(first_path,original)
 restarted = LT.advance_linked(restored.p,restored.seed;mixing=0.4,energy_refinement=refinement,
     subdivisions=3,workers=1,chunk_workers=2)
 @assert second.result.source == restarted.result.source
 @assert second.next == restarted.next
-QCLNEGFRunner._write_linked_restart(second_path,original,second.problem,second.next,2,recipe)
+QCLNEGFRunner._write_linked_restart(second_path,original,second.problem,second.next,2,recipe;
+    layer_passport_sha=original.layer_passport_sha,required_spatial_faces=original.required_spatial_faces)
 continuous = (;profile=second.result.summary["projected_fresh"]["raw_profile_A_cm2"],current)
 open(io->QCLNEGFRunner._light_json(io,continuous),expected,"w")

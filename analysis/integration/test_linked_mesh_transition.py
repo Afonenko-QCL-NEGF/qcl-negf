@@ -30,6 +30,7 @@ def test_linked_mesh_transition(tmp_path):
     first = read_linked_restart(tmp_path / "coarse-1.h5", block_bytes=128)
     np.testing.assert_array_equal(first["radial_nodes_per_nm"], [0., 1.])
     np.testing.assert_array_equal(first["current_cuts_nm"], [0., 1., 2., 3.])
+    np.testing.assert_array_equal(first["required_spatial_faces_nm"], [0., 1., 2., 3.])
     for branch, steps in (("radial", (2, 3)), ("spatial", (2, 3)), ("cross", (3, 4))):
         profiles = json.loads((tmp_path / f"{branch}-reference.json").read_bytes())
         for index, step in enumerate(steps):
@@ -37,6 +38,7 @@ def test_linked_mesh_transition(tmp_path):
             expected = tmp_path / f"{branch}-reference-{step}.h5"
             saved = read_linked_restart(checkpoint, block_bytes=128)
             assert saved["binding"]["step"] == step
+            np.testing.assert_array_equal(saved["required_spatial_faces_nm"], [0., 1., 2., 3.])
             np.testing.assert_array_equal(saved["energy_axis"], first["energy_axis"])
             np.testing.assert_array_equal(saved["energy_weights"], first["energy_weights"])
             with h5py.File(checkpoint) as file, h5py.File(expected) as oracle:
@@ -108,10 +110,11 @@ def test_linked_mesh_transition(tmp_path):
     for name, error in (
         ("legacy-duplicate-cut", "archive current cut coordinates"),
         ("radial-rejected", "linked restart input geometry differs"),
-        ("spatial-rejected", "preserve the physical model and heterointerfaces"),
+        ("spatial-rejected", "physical interface at 1.0 nm requires one distinct spatial face"),
         ("spatial-missing-radial", "physical radial nodes in both archives"),
     ):
         rejected = json.loads((tmp_path / f"{name}.json").read_bytes())
         assert rejected["status"] == "failed"
+        assert rejected["dyson_node_solves"] == 0
         assert error in rejected["error"].lower()
         assert not (tmp_path / f"{name}.h5").exists()

@@ -801,7 +801,13 @@ function _convergence_grid_requests(configuration::ResolvedRunConfiguration)
     for axis in _CONVERGENCE_AXES
         values = sort!(unique(getproperty(configuration.study.convergence, axis)))
         for value in values
-            numerical = _numerical_with_axis(configuration.numerical, axis, value)
+            original = configuration.numerical
+            if axis === :spatial_nodes && !haskey(configuration.raw["numerical"], "spatial_layer_cells") &&
+                    !isnothing(original.spatial_layer_cells)
+                original = _with_spatial_layer_cells(original, nothing)
+            end
+            numerical = _numerical_with_axis(original, axis, value)
+            numerical = _fitted_spatial_numerical(configuration.physical, numerical, configuration.scales)
             key = _numerical_grid_key(numerical)
             owner = get(owners, key, nothing)
             if owner === nothing

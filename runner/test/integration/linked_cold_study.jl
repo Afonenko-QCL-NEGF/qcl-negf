@@ -91,6 +91,10 @@ end
         @test length(loaded.radial_nodes) == 2
         @test loaded.identity["input_kind"] == "declared_cold"
         @test loaded.identity["cold_origin"]["physics"]["causal_anchor"] == "zero"
+        @test loaded.spatial.interfaces ≈ [0,3.26,11.25,13.15,21.55,24.45,29.61]
+        @test length(loaded.spatial.faces) == 19
+        @test all(z -> count(x -> abs(x-z)<1e-12, loaded.current_midpoints)==1,
+            loaded.spatial.interfaces)
 
         definition["configuration"]["overrides"]["numerical"]["momentum_nodes"] = 3
         YAML.write_file(joinpath(directory,"point.yaml"),definition)

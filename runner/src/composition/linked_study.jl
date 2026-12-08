@@ -11,7 +11,7 @@ function _linked_study_options(source)
     for (key, value) in source
         key isa String && occursin(r"^[a-z][a-z0-9-]*$", key) ||
             throw(ArgumentError("invalid linked study option: $key"))
-        key in ("checkpoint", "resume", "action", "historical-recipe", "reference",
+        key in ("checkpoint", "resume", "action", "historical-recipe", "layer-passport", "reference",
             "spatial-target", "radial-target","kernel-target") &&
             throw(ArgumentError("linked study sets $key through declared input or dependencies"))
         value isa Union{AbstractString,Integer,AbstractFloat} && !(value isa Bool) ||
@@ -64,7 +64,7 @@ function resolve_linked_study(definition::AbstractDict; base_directory::Abstract
         output_directory::AbstractString, input_override=nothing, recipe_override=nothing, case_id=nothing)
     get(definition, "schema", nothing) == _LINKED_STUDY_SCHEMA ||
         throw(ArgumentError("unsupported linked study schema"))
-    all(in(("schema","input","cold","historical_recipe","common","cases")), keys(definition)) ||
+    all(in(("schema","input","cold","historical_recipe","layer_passport","common","cases")), keys(definition)) ||
         throw(ArgumentError("unknown linked study field"))
     raw_cold = get(definition,"cold",nothing)
     cold = isnothing(raw_cold) ? nothing : _linked_cold_settings(raw_cold)
@@ -83,6 +83,11 @@ function resolve_linked_study(definition::AbstractDict; base_directory::Abstract
     recipe = isnothing(recipe_override) ? get(definition,"historical_recipe",nothing) : recipe_override
     recipe isa Union{Nothing,AbstractString} || throw(ArgumentError("invalid historical recipe path"))
     historical = recipe === nothing ? String[] : ["--historical-recipe",abspath(base_directory,recipe)]
+    layer_passport = get(definition,"layer_passport",nothing)
+    if !isnothing(layer_passport)
+        layer_passport isa AbstractString || throw(ArgumentError("linked layer_passport must be a TOML path"))
+        append!(historical, ["--layer-passport",abspath(base_directory,layer_passport)])
+    end
     cases = get(definition,"cases",nothing)
     cases isa AbstractVector && !isempty(cases) || throw(ArgumentError("linked study requires cases"))
     common = get(definition,"common",Dict())
@@ -287,6 +292,7 @@ function preflight_linked_study(plan::AbstractVector)
     else
         _read_linked_historical_checkpoint(input,recipe)
     end
+    original = _admit_linked_input(original,_read_linked_layer_passport(first_case.options.layer_passport))
     p = original.problem
     for case in plan
         policy = case.options.recipe
@@ -302,6 +308,8 @@ function preflight_linked_study(plan::AbstractVector)
     return sprint() do io
         _light_json(io, (;
             input=original.identity,
+            spatial_mesh=(;faces_nm=original.current_midpoints,required_faces_nm=original.required_spatial_faces,
+                layer_passport_sha256=original.layer_passport_sha,device_binding=original.layer_device_binding),
             core=_package_revision(QCLNEGF),
             runner=_package_revision(@__MODULE__),
             dimensions=(energy=p.ne,radial=p.nk,rank=p.r,cuts=p.nz+1),

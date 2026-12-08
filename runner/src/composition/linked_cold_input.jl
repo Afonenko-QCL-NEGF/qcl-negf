@@ -28,6 +28,9 @@ function _linked_cold_checkpoint(path, settings)
     (;plan,point,execution,configuration,raw) = _resolve_linked_cold_configuration(path,settings)
     p,n,s = configuration.physical,configuration.numerical,configuration.scales
     grids = build_grids(p,n,s)
+    cuts = _spatial_grid_faces_nm(grids, s)
+    interfaces = _required_spatial_interfaces(p)
+    _check_spatial_interfaces(cuts, interfaces)
     profiles = build_profiles(p,n,s,grids)
     geometry, diagnostics = LinkedCore.linked_reference_geometry(p,n,s,grids,profiles;
         localization=settings.localization,local_rank=settings.local_rank,
@@ -44,8 +47,6 @@ function _linked_cold_checkpoint(path, settings)
     thermal_energy = ustrip(u"eV",QCLDomain.CODATA.kᴮₑᵥ*p.Tᴸ)/s.E₀_eV
     cold = LinkedCore.linked_fermi_seed(problem;broadening=seed_broadening,thermal_energy)
     length_nm = s.L₀_m*1e9
-    cuts = [0.; cumsum(grids.wˣ)] .* length_nm
-    interfaces = Float64[ustrip(u"nm", z) for z in p.interfaces]
     radial_nodes = grids.κ ./ length_nm
     physics = Dict{String,Any}(key=>raw[key] for key in ("physical","physical_models","scattering","scales"))
     physics["roughness"] = String(settings.roughness)
@@ -68,9 +69,7 @@ function _linked_cold_checkpoint(path, settings)
         for (key,value) in pairs(settings) if value !== nothing)
     recipe = bytes2hex(sha256(sprint(io->TOML.print(io,parameters;sorted=true))))
     input_id = _linked_input_id(physics_id,merge(numerical_identity,Dict("cold_recipe"=>recipe)))
-    tolerance_nm = 16eps(Float64)*max(maximum(abs,cuts),last(cuts)-first(cuts))
-    fitted = all(interface -> count(cut -> abs(cut-interface)<=tolerance_nm,cuts)==1,interfaces)
-    spatial = fitted ? (;model=geometry_model_id,faces=cuts,interfaces) : nothing
+    spatial = (;model=geometry_model_id,faces=cuts,interfaces)
     origin = Dict(
         "physics"=>physics,"numerical"=>raw["numerical"],"construction"=>parameters,
         "seed_broadening_eV"=>seed_broadening*s.E₀_eV,

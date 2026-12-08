@@ -4,6 +4,91 @@ using YAML
 
 const Runner = QCLNEGFRunner
 
+@testset "Every new frozen point fits all physical interfaces" begin
+    @test Runner._required_spatial_interfaces([1.,2.], [1.,nextfloat(1.),1.5,nextfloat(1.5)]) == [0.,1.,1.5,3.]
+    @test_throws ArgumentError Runner._check_spatial_interfaces([0.,1.,3.], [0.,1.,nextfloat(1.),3.])
+    @test_throws ArgumentError Runner._check_spatial_interfaces([0.,1.,3.], [0.,2.,3.])
+    examples = joinpath(TEST_ROOT,"..","examples","config")
+    definition = YAML.load_file(joinpath(examples,"stationary-smoke.yaml"))
+    definition["configuration"]["sources"] = [abspath(joinpath(examples,"reference-2019-70k.yaml"))]
+    workflow = Runner.QCLScientificWorkflow
+    function reseal!(data)
+        data["scientific_fingerprint"] = workflow._scientific_fingerprint(data)
+        data["fingerprint"] = workflow._plan_fingerprint(data)
+        return data
+    end
+    mktempdir() do directory
+        path = joinpath(directory,"study.yaml")
+        YAML.write_file(path,definition)
+        plan = resolve_scientific_plan(path)
+        frozen = scientific_plan_dict(plan)
+        from_julia = resolve_scientific_plan(definition;base_directory=directory)
+        @test scientific_plan_dict(from_julia)["scientific_fingerprint"] == frozen["scientific_fingerprint"]
+        execution = only(frozen["executions"])
+        mesh = execution["effective_inputs"]["spatial_mesh"]
+        @test mesh["required_interfaces_nm"] ≈ [0,3.26,11.25,13.15,21.55,24.45,29.61]
+        expected = [0,3.26,11.25,13.15,21.55,24.45,29.61]
+        faces = mesh["faces_nm"]
+        @test length(faces) == 49
+        @test all(z -> count(x -> abs(x-z)<1e-12, faces)==1, expected)
+        @test !haskey(execution["resolved_configuration"]["numerical"], "spatial_layer_cells")
+        config = only(plan.executions).configuration
+        @test config.classification === :reference
+        problem = build_configured_problem(config).problem
+        @test Runner._spatial_grid_faces_nm(problem.grids, problem.scales) == faces
+        @test scientific_plan_dict(load_scientific_plan(frozen)) == frozen
+
+        # A rehashed but substituted mesh still fails the independent input check.
+        bad = deepcopy(frozen)
+        only(bad["executions"])["effective_inputs"]["spatial_mesh"]["faces_nm"][2] += 0.1
+        @test_throws ArgumentError load_scientific_plan(reseal!(bad))
+        old = deepcopy(frozen)
+        delete!(only(old["executions"])["effective_inputs"],"spatial_mesh")
+        @test_throws ArgumentError load_scientific_plan(reseal!(old))
+        existing = mkpath(joinpath(directory,"existing"))
+        YAML.write_file(joinpath(existing,"scientific_plan.json"),old)
+        history = joinpath(existing,"series_result.json")
+        YAML.write_file(history, Dict("plan_fingerprint"=>old["fingerprint"],
+            "points"=>[Dict("id"=>only(plan.points).id,"status"=>"completed")]))
+        before = read(history)
+        @test_throws ArgumentError execute_scientific_plan(plan, existing; resume=true)
+        @test read(history) == before
+
+        # A historical, explicitly fitted plan keeps its original identity.
+        counts = [count(x -> lo < x < hi, (faces[1:end-1]+faces[2:end])/2)
+                  for (lo,hi) in zip(expected[1:end-1],expected[2:end])]
+        overrides = definition["configuration"]["overrides"]
+        overrides["run"] = Dict("classification"=>"controlled_numerical")
+        overrides["numerical"]["spatial_layer_cells"] = counts
+        exact = scientific_plan_dict(resolve_scientific_plan(definition;base_directory=directory))
+        delete!(only(exact["executions"])["effective_inputs"],"spatial_mesh")
+        reseal!(exact)
+        @test scientific_plan_dict(load_scientific_plan(exact)) == exact
+        delete!(overrides["numerical"],"spatial_layer_cells")
+        delete!(overrides,"run")
+        overrides["numerical"]["spatial_nodes"] = 5
+        @test_throws ConfigurationError resolve_scientific_plan(definition;base_directory=directory)
+
+        # A uniform mesh which already fits every authored layer keeps its
+        # arithmetic, even across adjacent layers of the same material.
+        original_physics = YAML.load_file(only(definition["configuration"]["sources"]))["physical"]
+        layers = deepcopy(original_physics["layers"])
+        foreach(layer -> layer["thickness"] = "2 nm", layers)
+        overrides["physical"] = Dict("layers"=>layers, "interfaces"=>["0 nm","2 nm","7 nm"])
+        overrides["numerical"]["spatial_nodes"] = 12
+        uniform = only(resolve_scientific_plan(definition;base_directory=directory).executions).configuration
+        @test isnothing(uniform.numerical.spatial_layer_cells)
+        @test Runner._effective_spatial_mesh(uniform)["faces_nm"] ≈ collect(0.:12.)
+        overrides["physical"]["interfaces"] = ["0 nm","2 nm","7.123 nm"]
+        if isdefined(Runner.QCLNEGF, :spatial_layer_counts)
+            fitted = only(resolve_scientific_plan(definition;base_directory=directory).executions).configuration
+            @test minimum(abs.(Runner._effective_spatial_mesh(fitted)["faces_nm"] .- 7.123)) < 1e-12
+        else
+            @test_throws ConfigurationError resolve_scientific_plan(definition;base_directory=directory)
+        end
+    end
+end
+
 @testset "Physical mesh controls survive the public YAML path" begin
     source = load_run_configuration(joinpath(TEST_ROOT,"fixtures","configurations","base.yaml"))
     values = resolved_configuration_dict(source)

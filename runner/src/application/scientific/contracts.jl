@@ -159,6 +159,7 @@ struct ScientificPlan{C}
     executions::Vector{ScientificExecution{C}}
     points::Vector{ScientificPoint}
     nodes::Vector{ScientificExecutionNode}
+    records_spatial_mesh::Bool
 end
 
 abstract type AbstractScientificDefinitionRepository end

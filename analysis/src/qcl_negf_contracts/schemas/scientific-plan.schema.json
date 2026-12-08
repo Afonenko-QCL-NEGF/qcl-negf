@@ -222,6 +222,15 @@
               "energy_max_eV"
             ],
             "properties": {
+              "spatial_mesh": {
+                "type": "object",
+                "required": ["faces_nm", "required_interfaces_nm"],
+                "properties": {
+                  "faces_nm": {"type": "array", "minItems": 2, "items": {"type": "number"}},
+                  "required_interfaces_nm": {"type": "array", "minItems": 2, "items": {"type": "number"}}
+                },
+                "additionalProperties": false
+              },
               "seed": {
                 "type": "object"
               },

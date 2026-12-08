@@ -51,15 +51,17 @@ function _node_dict(n::ScientificExecutionNode)
         k in fieldnames(ScientificExecutionNode)
     )
 end
-function _effective_scientific_inputs(configuration)
+function _effective_scientific_inputs(configuration; spatial_mesh=true)
     seed=effective_seed_parameters(configuration.numerical, configuration.scales)
-    return Dict{String,Any}(
+    inputs = Dict{String,Any}(
         "seed"=>Dict(String(k)=>(v isa Symbol ? String(v) : v) for (k, v) in pairs(seed)),
         "energy_shift"=>String(configuration.algorithms.energy_shift),
         "energy_nodes"=>configuration.numerical.N_E,
         "energy_min_eV"=>Float64(ustrip(u"eV", configuration.numerical.E_min)),
         "energy_max_eV"=>Float64(ustrip(u"eV", configuration.numerical.E_max)),
     )
+    spatial_mesh && (inputs["spatial_mesh"] = _effective_spatial_mesh(configuration))
+    return inputs
 end
 
 function _resolved_lo_temperature(definition, configuration, temperature, index)
@@ -112,7 +114,7 @@ function scientific_plan_dict(plan::ScientificPlan)
             "resolved_configuration"=>_freeze_configuration(e.configuration),
             "author_inputs"=>deepcopy(e.author_inputs),
             "author_device"=>e.author_device,
-            "effective_inputs"=>_effective_scientific_inputs(e.configuration),
+            "effective_inputs"=>_effective_scientific_inputs(e.configuration; spatial_mesh=plan.records_spatial_mesh),
             "provenance"=>Dict("sources"=>e.configuration.provenance.sources),
             "policies"=>_policies_dict(e.policies),
             "outputs"=>_outputs_dict(e.outputs),
@@ -454,6 +456,7 @@ function _resolve_scientific_plan(
         executions,
         points,
         nodes,
+        true,
     )
     return ScientificPlan(
         root.id,
@@ -466,6 +469,7 @@ function _resolve_scientific_plan(
         executions,
         points,
         nodes,
+        true,
     )
 end
 

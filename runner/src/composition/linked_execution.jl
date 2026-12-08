@@ -5,7 +5,7 @@ using QCLNEGF.LinkedTransport: linked_fresh_map, project_linked, project_linked_
     LinkedDysonCounter, linked_dyson_count
 
 const _LINKED_USAGE =
-    "run-linked INPUT OUTPUT [--strict-build true] [--action HDF5] [--direct-lo-displacement D] [--historical-recipe TOML] [--projector fixed|uniform|resonance|distance] [--solve full|selected] " *
+    "run-linked INPUT OUTPUT [--strict-build true] [--action HDF5] [--direct-lo-displacement D] [--historical-recipe TOML] [--layer-passport TOML] [--projector fixed|uniform|resonance|distance] [--solve full|selected] " *
     "[--collision-measure projected|normalized-nodal] [--order N] [--subdivisions N] " *
     "[--workers N | --chunk-workers N] [--reference ARCHIVE ...] " *
     "[--quadrature-rtol R --quadrature-kinetic-atol A --quadrature-seam-atol A --quadrature-depth N] " *
@@ -44,7 +44,7 @@ function _linked_options(arguments)
     spatial_keys = ("--spatial-density-rtol","--spatial-density-atol","--spatial-current-rtol",
         "--spatial-current-atol","--max-spatial-cells")
     supported = (recipe_keys...,refinement_keys...,quadrature_keys...,radial_keys...,spatial_keys...,
-        "--spatial-loss-tol","--historical-recipe",
+        "--spatial-loss-tol","--historical-recipe","--layer-passport",
         "--workers","--chunk-workers","--checkpoint","--resume","--mixing","--radial-target",
         "--uniform-storage-subdivisions","--action","--direct-lo-displacement","--strict-build","--kernel-target")
     iseven(length(arguments)) || throw(ArgumentError(_LINKED_USAGE))
@@ -194,7 +194,7 @@ function _linked_options(arguments)
     strict_option = get(options,"--strict-build","false")
     strict_option in ("true","false") || throw(ArgumentError("strict build option must be true or false"))
     return (;recipe,workers,chunks,references,checkpoint,resume,radial_target,radial_refinement,kernel_target,
-        spatial_targets,spatial_selection,spatial_loss,historical_recipe,
+        spatial_targets,spatial_selection,spatial_loss,historical_recipe,layer_passport=get(options,"--layer-passport",nothing),
         action=get(options,"--action",nothing),strict_build=strict_option=="true")
 end
 
@@ -233,8 +233,8 @@ function _linked_target_on_energy(target, active, recipe)
     return regrid_linked_energy(target,active.en,displacement)
 end
 
-function _linked_radial_transition(directory, original, p, seed, recipe, old_nodes, options; counter=nothing)
-    target = _read_linked_checkpoint(directory)
+function _linked_radial_transition(directory, original, p, seed, recipe, old_nodes, options; counter=nothing, layer_passport=nothing)
+    target = _admit_linked_input(_read_linked_checkpoint(directory),layer_passport)
     new_nodes = target.radial_nodes
     !isnothing(old_nodes) && !isnothing(new_nodes) ||
         throw(ArgumentError("radial transfer requires physical radial nodes in both archives"))
@@ -284,15 +284,22 @@ function _linked_spatial_selection(options, p, seed, spatial, candidates, map_op
     return decision.candidate_index,diagnostics
 end
 
-function _linked_spatial_transition(directories, original, p, seed, recipe, radial_nodes, options, loss, map_options)
+function _linked_spatial_transition(directories, original, p, seed, recipe, radial_nodes, options, loss, map_options;layer_passport=nothing)
     spatial = original.spatial
     isnothing(spatial) && throw(ArgumentError("spatial transfer requires archived physical faces and interfaces"))
     isnothing(radial_nodes) &&
         throw(ArgumentError("spatial transfer requires physical radial nodes in both archives"))
-    candidates = [_linked_spatial_metadata(TOML.parsefile(joinpath(dir,"spec.toml"))) for dir in directories]
+    candidates = map(directories) do directory
+        spec = TOML.parsefile(joinpath(directory,"spec.toml"))
+        cuts = _linked_current_cuts(spec)
+        origin = first(original.required_spatial_faces)
+        _check_spatial_interfaces(cuts .- origin, original.required_spatial_faces .- origin)
+        return _linked_spatial_metadata(spec, cuts)
+    end
     all(c->!isnothing(c) && c.model == spatial.model && c.interfaces == spatial.interfaces,candidates) ||
         throw(ArgumentError("spatial target archives must preserve the physical model and heterointerfaces"))
-    chosen,diagnostics = _linked_spatial_selection(options,p,seed,spatial,candidates,map_options)
+    admitted_spatial = merge(spatial,(;interfaces=original.required_spatial_faces))
+    chosen,diagnostics = _linked_spatial_selection(options,p,seed,admitted_spatial,candidates,map_options)
     evidence = Dict{String,Any}("from_input_id"=>original.identity["id"],
         "target_input_id"=>original.identity["id"],"from_spatial_faces_nm"=>spatial.faces,
         "target_spatial_faces_nm"=>spatial.faces,"selected"=>false,"loss_tolerance"=>loss,
@@ -302,9 +309,13 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
         evidence["diagnostics"] = diagnostics
     end
     isnothing(chosen) && return original,p,seed,evidence
-    target = _read_linked_checkpoint(directories[chosen])
+    target = _admit_linked_input(_read_linked_checkpoint(directories[chosen]),layer_passport)
     target.spatial == candidates[chosen] ||
         throw(ArgumentError("linked spatial candidate changed after selection"))
+    from_faces, target_faces = original.required_spatial_faces, target.required_spatial_faces
+    tolerance = _spatial_face_tolerance(last(from_faces)-first(from_faces))
+    length(from_faces) == length(target_faces) && all(abs.(from_faces .- target_faces) .<= tolerance) ||
+        throw(ArgumentError("spatial target must preserve every passport layer boundary and interface"))
     target.identity["device"] == original.identity["device"] &&
         target.identity["temperature_K"] == original.identity["temperature_K"] ||
         throw(ArgumentError("spatial target must preserve the device and temperature"))
@@ -316,7 +327,7 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
         restrict_linked_radial(target.problem,target.radial_nodes,radial_nodes)
     refined = _linked_target_on_energy(refined,p,recipe)
     moved = transfer_linked_spatial_source(p,refined,seed,spatial.faces,target.spatial.faces;
-        interfaces_nm=spatial.interfaces,loss_tolerance=loss)
+        interfaces_nm=from_faces,loss_tolerance=loss)
     merge!(evidence,Dict("target_input_id"=>target.identity["id"],"target_spatial_faces_nm"=>target.spatial.faces,
         "selected_candidate_index"=>chosen,"target_archive"=>directories[chosen],
         "selected"=>true,"subspace_loss"=>moved.subspace_loss,"mode_subspace_loss"=>moved.mode_subspace_loss,
@@ -325,8 +336,8 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
     return target,refined,moved.seed,evidence
 end
 
-function _linked_kernel_target(directory, original, active, recipe, radial_nodes)
-    target = _read_linked_checkpoint(directory)
+function _linked_kernel_target(directory, original, active, recipe, radial_nodes;layer_passport=nothing)
+    target = _admit_linked_input(_read_linked_checkpoint(directory),layer_passport)
     identity_fields = ("source_geometry_model_sha256","device","temperature_K")
     all(key -> original.identity[key] == target.identity[key], identity_fields) &&
         original.current_midpoints == target.current_midpoints && original.spatial == target.spatial &&
@@ -374,10 +385,20 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
                 _read_linked_historical_checkpoint(directory,options.historical_recipe)
             end
             merge!(event["input"],checkpoint.identity)
+            layer_passport = _read_linked_layer_passport(options.layer_passport)
+            checkpoint = _admit_linked_input(checkpoint,layer_passport)
+            passport_sha = checkpoint.layer_passport_sha
+            event["input"]["required_spatial_faces_nm"] = checkpoint.required_spatial_faces
+            event["input"]["layer_device_binding"] = checkpoint.layer_device_binding
+            if !isnothing(passport_sha)
+                event["input"]["layer_passport_sha256"] = passport_sha
+                event["input"]["layer_passport_file_sha256"] = layer_passport.digest
+            end
             strict_build = options.strict_build ? _production_build_record(;strict=true) : nothing
             options.strict_build && (event["strict_build"] = strict_build)
             restored = isnothing(options.resume) ? nothing :
-                _restore_linked_restart(options.resume,checkpoint;strict_build)
+                _restore_linked_restart(options.resume,checkpoint;strict_build,layer_passport_sha=passport_sha,
+                    required_spatial_faces=checkpoint.required_spatial_faces)
             p, seed, previous_step, recipe = isnothing(restored) ?
                 (checkpoint.problem,checkpoint.seed,get(checkpoint.identity,"historical_map_number",0),options.recipe) :
                 (restored.p,restored.seed,restored.step,restored.recipe)
@@ -387,12 +408,12 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             radial_history = isnothing(restored) ? Dict{String,Any}[] : restored.radial_history
             if !isnothing(options.radial_target)
                 checkpoint,p,seed,radial_nodes,radial_transition = _linked_radial_transition(
-                    options.radial_target,checkpoint,p,seed,recipe,radial_nodes,options.radial_refinement;counter)
+                    options.radial_target,checkpoint,p,seed,recipe,radial_nodes,options.radial_refinement;counter,layer_passport)
                 radial_transition["source_step"] = previous_step
                 push!(radial_history,radial_transition)
             end
             if !isnothing(options.kernel_target)
-                target,p = _linked_kernel_target(options.kernel_target,checkpoint,p,recipe,radial_nodes)
+                target,p = _linked_kernel_target(options.kernel_target,checkpoint,p,recipe,radial_nodes;layer_passport)
                 event["kernel_transition"] = Dict(
                     "from_input_id"=>checkpoint.identity["id"],"target_input_id"=>target.identity["id"],
                     "source_step"=>previous_step,
@@ -416,7 +437,7 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             if !isempty(options.spatial_targets)
                 checkpoint,p,seed,spatial_transition = _linked_spatial_transition(
                     options.spatial_targets,checkpoint,p,seed,recipe,radial_nodes,
-                    options.spatial_selection,options.spatial_loss,map_options)
+                    options.spatial_selection,options.spatial_loss,map_options;layer_passport)
                 spatial_transition["source_step"] = previous_step
                 push!(spatial_history,spatial_transition)
             end
@@ -442,6 +463,9 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             end
             event["metrics"] = result.summary
             event["active_input_id"] = checkpoint.identity["id"]
+            event["active_spatial_mesh"] = (;faces_nm=checkpoint.current_midpoints,
+                required_faces_nm=checkpoint.required_spatial_faces,
+                layer_passport_sha256=checkpoint.layer_passport_sha,device_binding=checkpoint.layer_device_binding)
             event["state"] = _linked_current_state(p,checkpoint.current_midpoints,result.projected)
             if !isnothing(options.action)
                 event["lo_action"] = _write_linked_action(options.action,p,result.source,checkpoint.identity["id"])
@@ -451,7 +475,8 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             if !isnothing(next)
                 receipt = _write_linked_restart(options.checkpoint,checkpoint,p,next,
                     previous_step+1,recipe;producer_core=event["core"],producer_runner=event["runner"],strict_build,
-                    radial_history,radial_nodes,spatial_history)
+                    radial_history,radial_nodes,spatial_history,layer_passport_sha=checkpoint.layer_passport_sha,
+                    required_spatial_faces=checkpoint.required_spatial_faces)
                 event["linked_step"]["receipt"] = receipt
             end
             passed = all(report["transfer_gate_passed"] for report in comparison)
