@@ -20,7 +20,9 @@ def test_linked_refined_energy_restart(tmp_path):
     julia = os.environ.get("JULIA") or shutil.which("julia")
     assert julia, "Julia is required for the linked restart integration"
     project = os.environ.get("QCL_NEGF_SOLVER_PROJECT", str(RUNNER))
-    base = [julia, "--startup-file=no", "--threads=2", "--check-bounds=yes", f"--project={project}"]
+    # Четыре независимых запуска Julia проверяют CLI и воспроизводимость состояния.
+    # Сокращаем время JIT-компиляции для малых входов во всех четырёх процессах.
+    base = [julia, "-O0", "--startup-file=no", "--threads=2", "--check-bounds=yes", f"--project={project}"]
     env = {**os.environ, "QCL_NEGF_PROJECT": project, "OPENBLAS_NUM_THREADS": "1"}
     archive, expected = tmp_path / "input", tmp_path / "continuous.json"
 

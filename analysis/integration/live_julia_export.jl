@@ -8,7 +8,10 @@ include("native_physics_fixture.jl")
 
 struct ExportIntegrationStop <: Exception end
 root = only(ARGS)
-fixture = native_physics_fixture(; energy_nodes = 33)
+# Для теста экспорта производитель должен продолжать SCBA после шестой записи.
+# На 33 узлах с этой постановкой уже шаг 8 исчерпывает представленную ёмкость
+# Паули. Делим каждый энергетический интервал пополам, сохраняя исходный заряд.
+fixture = native_physics_fixture(; energy_nodes = 65)
 identity = Dict{String,Any}(
     "point_id"=>"live-point",
     "execution_id"=>"live-execution",
