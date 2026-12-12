@@ -84,6 +84,8 @@ QCLNEGFRunner.QCLScientificWorkflow.render_saved_snapshot
 QCLNEGFRunner.QCLScientificWorkflow
 QCLNEGFRunner.QCLScientificWorkflow.load_scientific_plan
 QCLNEGFRunner.QCLScientificWorkflow.resolve_scientific_plan
+QCLNEGFRunner.QCLScientificWorkflow.compare_scientific_plans
+QCLNEGFRunner.scientific_variant_grid
 QCLNEGFRunner.QCLScientificWorkflow.VoltageContinuation
 QCLNEGFRunner.QCLScientificWorkflow.ScientificPoint
 QCLNEGFRunner.QCLScientificWorkflow.execute_scientific_plan
@@ -92,6 +94,13 @@ QCLNEGFRunner.QCLScientificWorkflow.differential_conductance
 QCLNEGFRunner.QCLScientificWorkflow.write_scientific_result
 QCLNEGFRunner.QCLScientificWorkflow.is_scientific_definition
 QCLNEGFRunner.configured_resource_plan
+```
+
+## Входы и планы LinkedTransport
+
+```@docs
+QCLNEGFRunner.freeze_linked_input
+QCLNEGFRunner.resolve_linked_study
 ```
 
 ## Адаптер численного решателя

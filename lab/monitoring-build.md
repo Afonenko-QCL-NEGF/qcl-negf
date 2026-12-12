@@ -1,49 +1,24 @@
 # Сборка Beszel со светлой темой
 
-Используем один Beszel: native hub и штатные native agents. Агенты не изменяются.
-Hub получает два patch светлой темы и один patch отображения доступности метрик;
-новый backend, package manager или dispatcher
-для этого не нужен. Сборку выполняем отдельно от установки и проверки метрик.
+Изменения относятся к интерфейсу сервера Beszel и к панели администратора
+PocketBase. Агенты собирают исходные метрики штатным способом. Для каждого
+обновления сверяйте применимость патчей с выбранной версией.
 
-В Beszel 0.21.2 документированного force-light ENV/config нет. Его собственный
-`ThemeProvider` и первый HTML paint читают OS/localStorage; простого изменения
-`defaultTheme` недостаточно. Дополнительно log/container-info/fullscreen views
-используют принудительно тёмные Shiki и background tokens. Первый patch фиксирует
-эти пути и удаляет переключатели из navbar/login. Admin links открывают отдельную
-PocketBase UI на `/_/`, вне Beszel provider: второй patch фиксирует её
-`activeColorScheme`, первый paint и убирает OS listener/picker.
+| Компонент | Проверяемая версия | Изменения |
+|---|---|---|
+| [Beszel](https://github.com/henrygd/beszel/tree/v0.21.2) | `v0.21.2` | [Светлая тема](patches/beszel-v0.21.2-light-monitoring.patch), [отсутствующие метрики](patches/beszel-v0.21.2-missing-metrics.patch) |
+| [PocketBase](https://ganigeorgiev.com/git/pocketbase/pocketbase) | `v0.42.2` | [Светлая панель администратора](patches/pocketbase-v0.42.2-light-admin.patch) |
 
-Исходники и зависимости:
+## Сборка на Linux x86-64
 
-| Источник | Публичная версия / commit | Локальная дельта |
-| --- | --- | --- |
-| [Beszel](https://github.com/henrygd/beszel/tree/v0.21.2) | `v0.21.2`, `c97759f0ca4badc824ab0ff43f1571cc3c8f3a72` | [Monitoring UI patch](patches/beszel-v0.21.2-light-monitoring.patch), 8 файлов |
-| [PocketBase](https://ganigeorgiev.com/git/pocketbase/pocketbase) | `v0.42.2`, `9873ed8ffdf2e7a99bd57e269a33f7cea51620d9` | [Admin UI patch](patches/pocketbase-v0.42.2-light-admin.patch), 3 файла |
-| Beszel: текущие метрики | Тот же `v0.21.2` / `c97759f…` | [Missing metrics patch](patches/beszel-v0.21.2-missing-metrics.patch), ещё 1 UI файл |
-| [Bun](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.4) | `1.4.4`, Linux amd64 baseline archive | Только инструмент сборки в `/tmp` |
-
-Проверенная среда: Go 1.27.4, Node 26.13.1, npm 12.2.2, Bun 1.4.4, GNU Make.
-Это запись выполненной сборки, а не дополнительный exact-version guard приложения.
-
-Перед сборкой выбрать свободный builder по свежим CPU/RAM/disk facts и native
-состоянию jobs. Если узел исполняет jobs, сначала запретить новые назначения штатным
-drain и дождаться завершения текущих. Не обновлять общий runtime во время jobs.
-Для этой сборки использованы 4 CPU, 4 GiB RAM, swap 0, timeout 20 минут и log cap
-10 MiB. Если user cgroup limits недоступны, bounded build не заменять unbounded.
-
-Ниже используется системный Bun, при его отсутствии — официальный latest.
-Системные Go/Node/npm принимаются без exact-version checks; недостающие
-инструменты устанавливаются штатным менеджером ОС или официальным stable installer.
-Source по умолчанию выбирается из последнего upstream release; PocketBase
-берётся из его Go dependency. При новом source patches проверяются и при
-необходимости адресно переносятся. Для воспроизведения описанного опыта можно
-явно задать BESZEL_REF=v0.21.2. Собственных hash-snapshot/allowlist здесь нет.
-
-Рецепт для Linux amd64 запускается из корня checkout с этими patches; установка
-Go/Node/systemd и deployment сюда не включены. Native Go/npm/Bun caches остаются в
-временной build directory; глобальная установка Bun не требуется.
+Из корня приложения на свободном узле с Go, Node, npm, GNU Make и пользовательским
+systemd запустите следующий сценарий. Он ограничивает сборку четырьмя CPU,
+4 ГиБ памяти и 20 минутами. При отсутствии Bun в системе скачивает исполняемый
+файл во временный каталог. Версию PocketBase берёт из зависимостей Beszel.
+Путь к сборке хранится в `build_root`. Развёртывание выполняется отдельно.
 
 ```bash
+export BESZEL_REF=v0.21.2
 build_root=$(mktemp -d /tmp/beszel-light.XXXXXX)
 cp lab/patches/*.patch "$build_root/"
 cat > "$build_root/build.sh" <<'BUILD'
@@ -95,46 +70,23 @@ systemd-run --user --wait --pipe --collect --unit=beszel-light-build \
   --setenv="BESZEL_BUILD_ROOT=$build_root" --setenv="BESZEL_REF=${BESZEL_REF:-}" /bin/bash "$build_root/build.sh"
 ```
 
-`SKIP_WEB=true` использует уже собранные штатными package scripts UI, без второго
-install. PocketBase `ui/embed.go` встраивает его `ui/dist`; локальный Go replace
-выбирает patched source только при сборке. Полученный static binary не требует
-этого временного пути при запуске. `go mod tidy` из Make добавляет только replace
-и удаляет две checksum строки заменённого PocketBase module; прочие dependency
-pins не изменялись. PocketBase `package-lock.json`, Beszel `bun.lock` и
-`package-lock.json` при проверенной сборке остались неизменными.
+Проверьте код завершения, журнал `build.log`, версии в `toolversions.txt`,
+`buildinfo.txt` и сохранённые различия исходников. `SKIP_WEB=true`
+использует уже собранные веб-интерфейсы. Локальная подстановка зависимости
+Go включает исправленную панель PocketBase в исполняемый файл.
 
-Третий patch меняет только systems-table UI. Создание record даёт pending и
-нулевые defaults; pause очищает CPU/RAM/disk, сохраняя `info.v`
-(`internal/hub/systems/system_manager.go::onRecordCreate/onRecordUpdate`). Поэтому
-одного наличия версии недостаточно: текущие CPU/RAM/disk показываются только при
-`status=up`, непустом `info.v` и конечном числовом значении. Для остальных состояний
-и отсутствующих/нечисловых значений показано `—` с пояснением «Нет текущих данных».
-Измеренное число `0` сохраняется как `0.00%`; root-disk/multiple-filesystem view
-проходит тот же guard после безусловного hook. Backend/collector не изменены.
-Это не per-metric validity certificate: штатный backend не различает числовой
-ноль, полученный измерителем, и ноль после внутреннего отказа измерителя при up.
+## Проверка после развёртывания
 
-Сборка выполнена успешно: оба frontend build, TypeScript, upstream Make,
-`--version`, ELF/buildinfo с `CGO_ENABLED=0`. Это не полный light-theme gate.
-Приёмка deployment, login и метрик ведётся отдельно по фактической установленной
-версии; source/build не подменяют эти свидетельства.
+- Включите тёмную тему ОС и проверьте первый кадр, вход, графики, диалоги,
+  журналы, загрузку, ошибки и панель PocketBase `/_/`. Сохранённые в браузере
+  настройки темы и смена темы ОС должны оставлять вид светлым и читаемым.
+- Дождитесь новых отсчётов, сопоставьте данные для каждого узла с историей.
+  Интерфейс показывает числовые CPU, память и диск при `status=up`, заданной
+  версии агента и конечных значениях. При паузе или отсутствии данных ожидается
+  «—», измеренный ноль сохраняется. По одному числу нельзя установить,
+  успешно ли отработал системный датчик.
+- Для ресурсов отдельного задания смотрите ClassAd и события HTCondor.
+  Beszel показывает состояние узла.
 
-После сборки или обновления проверить браузером OS dark и сохранённые
-`ui-theme=dark`/`pbColorScheme=dark`: первый paint, login/reset/OTP, dashboard,
-CPU/RAM/disk/network charts, loading/error states, settings/dialogs/dropdowns,
-log/info fullscreen и PocketBase `/_/` login/collections/logs/backups. Проверить
-computed surfaces/native controls и неизменность вида после смены OS appearance.
-Отдельно дождаться fresh samples и history всех нужных agents; отсутствие метрики
-не считать нулём. Наличие agent на PVE host не является per-VM или per-job учётом.
-
-Stock hub update может заменить собственную сборку и убрать patches. Обновлять
-в обслуживание на idle/drained builder: выбрать новый upstream source, адресно
-перенести patches, повторить затронутые build/browser checks и только затем
-заменить hub. Штатные agents продолжают использовать release binaries; отдельный
-package factory, постоянный dispatcher или вторая система мониторинга не нужны.
-
-| Утверждение | Свидетельство | Ограничение | Решение |
-| --- | --- | --- | --- |
-| Static hub собирается | Два frontend build, Make, version, ELF/buildinfo | Отдельная build среда | сохранить |
-| Одного изменения defaultTheme достаточно | Prepaint, hard dark logs и отдельный PocketBase UI | Разные UI paths | изменить обе UI адресно |
-| Все views и метрики приняты | Build этого не измеряет | Нужны browser/runtime samples | дополнительно проверить |
+Обычное обновление сервера может заменить исправленную сборку. Перед заменой
+повторно проверьте сборку и поведение интерфейса в выбранной версии.

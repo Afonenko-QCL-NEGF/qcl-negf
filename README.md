@@ -1,31 +1,47 @@
 # QCL NEGF
 
-Приложение для расчёта квантового транспорта в квантово-каскадных лазерах.
-[QCLNEGF.jl](https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl) содержит физическую
-модель, численные операторы и решатель в памяти. Это приложение содержит
-[Runner](runner/), [независимый анализ](analysis/), [исследования](studies/)
-и [инструкции лаборатории HTCondor](lab/).
-[Исследовательский архив](docs/research-archive/index.md) связывает опыты
-с источниками, критериями и численными свидетельствами.
+Приложение для расчёта квантового транспорта в квантово-каскадных лазерах
+методом неравновесных функций Грина. [Runner](runner/README.md) готовит
+входы и вызывает [физическое ядро](https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl).
+[Пакет анализа](analysis/README.md) независимо проверяет сохранённые результаты.
 
-## Проверочный расчёт
+[Состояние исследования](research/CURRENT.md) · [Документация](docs/index.md) ·
+[Лаборатория HTCondor](lab/README.md) · [Разработка](CONTRIBUTING.md)
 
-Из корня приложения с Julia 1.13:
+## Первый локальный расчёт
 
-```sh
+Нужны Julia 1.13.x и доступ к зависимостям при первой установке.
+Выполните из корня проекта в оболочке Bash. Каждый запуск получает
+отдельный временный каталог. Очередь и архив расчётов не требуются.
+
+```bash
 julia --startup-file=no --project=runner -e 'using Pkg; Pkg.instantiate()'
-runner/bin/qcl-negf plan runner/examples/config/stationary-smoke.yaml --max-runs 1 > plan.json
-runner/bin/qcl-negf run-plan plan.json stationary-result
-runner/bin/qcl-negf analyze stationary-result stationary-report
+run_dir=$(mktemp -d)
+julia --startup-file=no runner/bin/qcl-negf plan \
+    runner/examples/config/stationary-smoke.yaml --max-runs 1 > "$run_dir/plan.json"
+julia --startup-file=no runner/bin/qcl-negf run-plan \
+    "$run_dir/plan.json" "$run_dir/result" > "$run_dir/run.json"
+julia --startup-file=no runner/bin/qcl-negf analyze \
+    "$run_dir/result" "$run_dir/report"
 ```
 
-Пример ограничен двумя итерациями SCBA. Результат показывает прохождение
-инженерного тракта и содержит оценку сходимости. Установка независимого
-читателя описана в [analysis](analysis/README.md), а запуск того же плана
-через очередь в [lab](lab/README.md).
+Последняя команда выводит путь к `report.md`. Сверьте параметры плана
+и статус точки в отчёте. [Пример](runner/examples/config/stationary-smoke.yaml)
+ограничен двумя итерациями SCBA. Он проверяет запуск и чтение результата.
+Для вывода о сходимости и физической достоверности нужны
+[отдельные проверки](docs/research-workflow.md).
 
-[Проверочная кампания](studies/experiment-contract-smoke.yaml) объединяет
-этот расчёт с независимой спектральной проверкой V843 B7. Для кампании
-передайте её YAML команде `plan` с `--max-runs 2`.
+В той же оболочке можно прочитать метаданные средствами Python 3.14 и uv.
+Передайте фактический статус из `run.json`. Без него команда
+[предполагает, что задание продолжается](analysis/README.md).
 
-[Документация программы](docs/index.md) · [Участие в разработке](CONTRIBUTING.md) · [Лицензия MIT](LICENSE)
+```bash
+status=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])' < "$run_dir/run.json")
+uv run --project analysis --locked qcl-negf-results preview "$run_dir/result" --status "$status"
+```
+
+Для этого примера ожидаются `completed_with_warnings` и одна точка
+с `quality = unconverged`. Значение `complete` относится к комплектности
+файлов выбранного профиля.
+
+[Лицензия MIT](LICENSE)

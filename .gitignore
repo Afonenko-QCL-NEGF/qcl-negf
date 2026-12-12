@@ -9,3 +9,11 @@ result-*
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+/runs/
+/scratch/
+/results/
+*.h5
+*.hdf5
+*.qcow2
+*.tfstate
+*.tfstate.*
