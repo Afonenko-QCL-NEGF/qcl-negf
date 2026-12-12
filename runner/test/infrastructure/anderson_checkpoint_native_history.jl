@@ -38,83 +38,101 @@ struct DeliberateCheckpointStop <: Exception end
     )
     @test length(uninterrupted.history)==5
     @test all(row->row.physical_markers!==nothing, uninterrupted.history)
-    mktempdir() do directory
-        checkpoint=joinpath(directory, "restart.h5")
-        function interrupt(state)
-            last(state.history).ν==3 || return
-            snapshot=NEGFSolution(
+    for stop_at in (2, 3)
+        mktempdir() do directory
+            checkpoint=joinpath(directory, "restart.h5")
+            boundary=Ref{typeof(uninterrupted.mixer_state)}()
+            function interrupt(state)
+                last(state.history).ν==stop_at || return
+                boundary[]=deepcopy(state.mixer_state)
+                snapshot=NEGFSolution(
+                    problem,
+                    options,
+                    fixture.Uᴴ,
+                    QCLNEGFRunner._electron_density_bar(problem, state.green.Gˡ),
+                    state,
+                    OuterIteration[],
+                    Dict{Symbol,Any}(),
+                    fixture.report,
+                    false,
+                    :running_scba,
+                )
+                save_checkpoint(checkpoint, snapshot; include_kernels = true, algorithms)
+                throw(DeliberateCheckpointStop())
+            end
+            @test_throws DeliberateCheckpointStop solve_scba_production(
                 problem,
+                fixture.Uᴴ;
                 options,
-                fixture.Uᴴ,
-                QCLNEGFRunner._electron_density_bar(problem, state.green.Gˡ),
-                state,
-                OuterIteration[],
-                Dict{Symbol,Any}(),
-                fixture.report,
-                false,
-                :running_scba,
+                production_options = production,
+                iteration_callback = interrupt,
             )
-            save_checkpoint(checkpoint, snapshot; include_kernels = true, algorithms)
-            throw(DeliberateCheckpointStop())
-        end
-        @test_throws DeliberateCheckpointStop solve_scba_production(
-            problem,
-            fixture.Uᴴ;
-            options,
-            production_options = production,
-            iteration_callback = interrupt,
-        )
-        restored=load_production_restart(
-            checkpoint,
-            problem;
-            algorithms,
-            solver_options = options,
-        )
-        @test restored.scba.mixer_state.method==:anderson
-        @test all(row->row.witness!==nothing, restored.scba.history)
-        @test all(row->row.physical_markers!==nothing, restored.scba.history)
-        for index in eachindex(restored.scba.history)
-            actual=restored.scba.history[index].witness
-            expected=uninterrupted.history[index].witness
-            @test all(
-                field->isequal(getfield(actual, field), getfield(expected, field)),
-                fieldnames(QCLNEGFRunner.SCBAPhysicsWitness)[1:10],
+            restored=load_production_restart(
+                checkpoint,
+                problem;
+                algorithms,
+                solver_options = options,
+            )
+            @test restored.scba.mixer_state.method==:anderson
+            @test all(row->row.witness!==nothing, restored.scba.history)
+            @test all(row->row.physical_markers!==nothing, restored.scba.history)
+            for index in eachindex(restored.scba.history)
+                actual=restored.scba.history[index].witness
+                expected=uninterrupted.history[index].witness
+                @test all(
+                    field->isequal(getfield(actual, field), getfield(expected, field)),
+                    fieldnames(QCLNEGFRunner.SCBAPhysicsWitness)[1:10],
+                )
+            end
+            @test first(restored.scba.history).witness.matrices==first(uninterrupted.history).witness.matrices
+            witness=last(restored.scba.history).witness
+            @test !isempty(witness.matrices)
+            @test witness.matrices["Gn_normalized_dimensionless"] ==
+                  -im .* QCLNEGFRunner._matrix_block(
+                restored.scba.green.Gˡ,
+                witness.energy_index,
+                witness.momentum_index,
+            )
+            # A rejected accelerated step can legitimately clear Anderson history.
+            # The first mixing step still gives a non-empty checkpoint to round-trip.
+            if stop_at==2
+                @test !isempty(restored.scba.mixer_state.states)
+            end
+            for field in (:states, :residuals)
+                expected=getfield(boundary[], field)
+                actual=getfield(restored.scba.mixer_state, field)
+                @test length.(actual)==length.(expected)
+                for (saved, loaded) in zip(expected, actual)
+                    for (left, right) in zip(saved, loaded), component in (:Σᴿ, :Σˡ, :Σᵍ)
+                        @test getfield(left, component)==getfield(right, component)
+                    end
+                end
+            end
+            @test length(restored.scba.mixer_state.states)==length(
+                restored.scba.mixer_state.residuals,
+            )
+            continued=solve_scba_production(
+                problem,
+                restored.Uᴴ;
+                options,
+                production_options = production,
+                initial = restored.scba,
+                resume_iterations = true,
+            )
+            @test continued.green.Gᴿ==uninterrupted.green.Gᴿ
+            @test continued.green.Gˡ==uninterrupted.green.Gˡ
+            @test continued.embedding_plus.Σˡ==uninterrupted.embedding_plus.Σˡ
+            @test isequal(
+                [
+                    Tuple(getfield(row, f) for f in fieldnames(SCBAIteration) if f!==:witness)
+                    for row in continued.history
+                ],
+                [
+                    Tuple(getfield(row, f) for f in fieldnames(SCBAIteration) if f!==:witness)
+                    for row in uninterrupted.history
+                ],
             )
         end
-        @test first(restored.scba.history).witness.matrices==first(uninterrupted.history).witness.matrices
-        witness=last(restored.scba.history).witness
-        @test !isempty(witness.matrices)
-        @test witness.matrices["Gn_normalized_dimensionless"] ==
-              -im .* QCLNEGFRunner._matrix_block(
-            restored.scba.green.Gˡ,
-            witness.energy_index,
-            witness.momentum_index,
-        )
-        @test !isempty(restored.scba.mixer_state.states)
-        @test length(restored.scba.mixer_state.states)==length(
-            restored.scba.mixer_state.residuals,
-        )
-        continued=solve_scba_production(
-            problem,
-            restored.Uᴴ;
-            options,
-            production_options = production,
-            initial = restored.scba,
-            resume_iterations = true,
-        )
-        @test continued.green.Gᴿ==uninterrupted.green.Gᴿ
-        @test continued.green.Gˡ==uninterrupted.green.Gˡ
-        @test continued.embedding_plus.Σˡ==uninterrupted.embedding_plus.Σˡ
-        @test isequal(
-            [
-                Tuple(getfield(row, f) for f in fieldnames(SCBAIteration) if f!==:witness)
-                for row in continued.history
-            ],
-            [
-                Tuple(getfield(row, f) for f in fieldnames(SCBAIteration) if f!==:witness)
-                for row in uninterrupted.history
-            ],
-        )
     end
 end
 

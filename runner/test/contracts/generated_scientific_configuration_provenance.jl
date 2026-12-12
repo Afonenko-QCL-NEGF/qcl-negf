@@ -38,7 +38,6 @@ const Workflow = QCLNEGFRunner.QCLScientificWorkflow
         end
         expected = [
             ("run.name", "generated-test-warmer", "run-identity"),
-            ("solver.convergence.mode", "research_continue", "convergence-policy"),
             ("study.mode", "single", "single-study"),
             ("study.voltages_per_period", ["0.05 V"], "single-study"),
             ("study.temperatures", ["200.0 K"], "single-study"),
@@ -67,6 +66,19 @@ const Workflow = QCLNEGFRunner.QCLScientificWorkflow
             @test isequal(actual, value)
             @test sources[path] == vcat(get(original_sources, path, String[]), [definition_path * "#generated:" * reason])
         end
+        # An inherited mode keeps its source. Only an explicit policy adds a writer.
+        mode = "solver.convergence.mode"
+        @test raw["solver"]["convergence"]["mode"] == "research_continue"
+        @test sources[mode] == original_sources[mode] == [base_path]
+        strict_path = joinpath(directory, "strict.yaml")
+        YAML.write_file(strict_path, merge(recipe, Dict(
+            "policies" => Dict("scba_to_poisson" => "strict_fail_fast"),
+        )))
+        strict_definition = Workflow.read_scientific_definition(repository, strict_path)
+        strict = Workflow.resolve_scientific_configuration(repository, strict_definition, variant, inherited)
+        @test strict.raw["solver"]["convergence"]["mode"] == "strict_fail_fast"
+        @test strict.provenance.sources[mode] ==
+            [base_path, strict_path * "#generated:convergence-policy"]
         for section in ("numerical", "scattering")
             @test raw[section] == original_raw[section]
         end

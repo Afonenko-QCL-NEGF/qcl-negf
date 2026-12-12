@@ -266,6 +266,12 @@ using HDF5
             dataset = file["numerical_inputs/Nz"]
             HDF5.write(dataset, problem.numerical.N_z - 1)
         end
+        # A stale seal must fail before any restart metadata is trusted.
+        @test_throws "production checkpoint failed SHA-256 validation" load_production_restart(
+            checkpoint, problem,
+        )
+        # Reseal only the test fixture to exercise the independent grid check.
+        QCLNEGFRunner._seal_production_checkpoint!(checkpoint)
         incompatible_bytes = read(checkpoint)
         observed_points = Tuple{Int,Int}[]
         continued = run_production_sweep(
