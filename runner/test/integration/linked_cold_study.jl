@@ -88,6 +88,21 @@ end
         baseline = Runner.freeze_linked_input(card,joinpath(directory,"baseline"))
         loaded = Runner._read_linked_checkpoint(baseline)
         @test loaded.identity["input_seed_sha256"] == events[1]["input"]["input_seed_sha256"]
+        @testset "Проверка бинарного архива без загрузки исходного seed" begin
+            probe = Runner._read_linked_checkpoint(baseline;load_seed=false)
+            @test loaded.seed isa Array{Float64,5}
+            @test isnothing(probe.seed)
+            @test probe.identity == loaded.identity
+            @test probe.problem.h == loaded.problem.h
+            damaged = cp(baseline,joinpath(directory,"damaged"))
+            path = joinpath(damaged,"seed_packed_LG.bin")
+            bytes = read(path)
+            bytes[1] ⊻= 0x01
+            write(path,bytes)
+            @test_throws "SHA-256 mismatch" Runner._read_linked_checkpoint(damaged;load_seed=false)
+            write(path,bytes[1:end-1])
+            @test_throws "Wrong size" Runner._read_linked_checkpoint(damaged;load_seed=false)
+        end
         @test length(loaded.radial_nodes) == 2
         @test loaded.identity["input_kind"] == "declared_cold"
         @test loaded.identity["cold_origin"]["physics"]["causal_anchor"] == "zero"

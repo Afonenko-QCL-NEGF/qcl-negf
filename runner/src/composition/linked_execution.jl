@@ -234,7 +234,7 @@ function _linked_target_on_energy(target, active, recipe)
 end
 
 function _linked_radial_transition(directory, original, p, seed, recipe, old_nodes, options; counter=nothing, layer_passport=nothing)
-    target = _admit_linked_input(_read_linked_checkpoint(directory),layer_passport)
+    target = _admit_linked_input(_read_linked_checkpoint(directory;load_seed=false),layer_passport)
     new_nodes = target.radial_nodes
     !isnothing(old_nodes) && !isnothing(new_nodes) ||
         throw(ArgumentError("radial transfer requires physical radial nodes in both archives"))
@@ -309,7 +309,7 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
         evidence["diagnostics"] = diagnostics
     end
     isnothing(chosen) && return original,p,seed,evidence
-    target = _admit_linked_input(_read_linked_checkpoint(directories[chosen]),layer_passport)
+    target = _admit_linked_input(_read_linked_checkpoint(directories[chosen];load_seed=false),layer_passport)
     target.spatial == candidates[chosen] ||
         throw(ArgumentError("linked spatial candidate changed after selection"))
     from_faces, target_faces = original.required_spatial_faces, target.required_spatial_faces
@@ -337,7 +337,7 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
 end
 
 function _linked_kernel_target(directory, original, active, recipe, radial_nodes;layer_passport=nothing)
-    target = _admit_linked_input(_read_linked_checkpoint(directory),layer_passport)
+    target = _admit_linked_input(_read_linked_checkpoint(directory;load_seed=false),layer_passport)
     identity_fields = ("source_geometry_model_sha256","device","temperature_K")
     all(key -> original.identity[key] == target.identity[key], identity_fields) &&
         original.current_midpoints == target.current_midpoints && original.spatial == target.spatial &&
@@ -380,7 +380,7 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
             checkpoint = if !isnothing(prepared_input)
                 prepared_input
             elseif isnothing(options.historical_recipe)
-                _read_linked_checkpoint(directory)
+                _read_linked_checkpoint(directory;load_seed=isnothing(options.resume))
             else
                 _read_linked_historical_checkpoint(directory,options.historical_recipe)
             end

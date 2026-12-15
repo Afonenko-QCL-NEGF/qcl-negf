@@ -49,7 +49,7 @@ end
 Read a sealed legacy linked-map checkpoint into arrays for the in-memory Core
 map. Keep archive identity and device labels with the Runner.
 """
-function _read_linked_checkpoint(directory)
+function _read_linked_checkpoint(directory;load_seed=true)
     Base.ENDIAN_BOM == 0x04030201 || error("The packed archive requires a little-endian host")
     manifest = _linked_manifest(directory)
     spec_path = joinpath(directory,"spec.toml")
@@ -65,10 +65,18 @@ function _read_linked_checkpoint(directory)
         ("ne","nk","r","nb","nz","n_modes","n_interfaces"))
     offsets = spec["periods"]
     asset_digests = Dict{String,String}()
-    function field(name,T,dims...)
-        values = _read_linked_array(directory,name,T,dims...)
+    function field(name,T,dims...;load=true)
         filename = name*".bin"
-        digest = bytes2hex(sha256(reinterpret(UInt8,vec(values))))
+        if load
+            values = _read_linked_array(directory,name,T,dims...)
+            digest = bytes2hex(sha256(reinterpret(UInt8,vec(values))))
+        else
+            # При рестарте и переносе сетки исходный seed нужен только для проверки архива.
+            path = joinpath(directory,filename)
+            filesize(path) == prod(big,dims)*sizeof(T) || error("Wrong size for $path")
+            digest = _linked_file_digest(path)
+            values = nothing
+        end
         _verify_linked_asset(manifest,filename,digest)
         asset_digests[filename] = digest
         return values
@@ -89,7 +97,7 @@ function _read_linked_checkpoint(directory)
     problem = LinkedProblem(energy,we,wk,modes,nb,offsets,spec["voltage"],spec["reach"],
         h,hops,anchor,kernels;spin_degeneracy=spec["g_s"],current_scale=spec["J0"],
         density_scale=spec["density_scale"],target_dimless=spec["target_dimless"])
-    seed = field("seed_packed_LG",Float64,r^2,2,ne,nk,length(COLLISION_CHANNELS))
+    seed = field("seed_packed_LG",Float64,r^2,2,ne,nk,length(COLLISION_CHANNELS);load=load_seed)
     seed_digest = asset_digests["seed_packed_LG.bin"]
     expected_digest = get(get(spec,"restart",Dict()),"new_seed_sha256",seed_digest)
     seed_digest == expected_digest || error("Packed seed SHA-256 differs from the checkpoint")
