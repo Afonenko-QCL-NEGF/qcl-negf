@@ -46,6 +46,7 @@ function postprocess_series(
         "figures"=>Any[],
     )
     rows=series["points"]
+    projections=_projection_index(operations)
     for operation in operations
         try
             value=if operation=="optical_recompute"
@@ -58,9 +59,9 @@ function postprocess_series(
             elseif operation in ("iv", "gain_voltage", "differential_conductance")
                 _scalar_series(rows, operation)
             elseif operation=="optical_map"
-                _optical_series(rows, root)
+                _optical_series(rows, root, projections)
             else
-                _projection_series(rows, root, operation)
+                _projection_series(rows, root, operation, projections)
             end
             derived["operations"][operation]=Dict("status"=>"completed", "data"=>value)
             if operation in ("iv", "gain_voltage", "differential_conductance")
@@ -205,46 +206,106 @@ function _scalar_series(rows, operation)
     end
     return output
 end
-function _analysis_path(point, root)
-    commit_path=get(point["data"], "result_commit", nothing)
-    commit_path===nothing &&
-        throw(ArgumentError("point has no committed scientific artifacts"))
-    absolute=_result_path(root, commit_path)
-    commit=verify_point_artifacts(absolute)
-    candidates=[a for a in commit["artifacts"] if a["role"]=="physics.analysis"]
-    if isempty(candidates) && haskey(commit, "science_parent_commit")
-        parent=commit["science_parent_commit"]
-        absolute=normpath(joinpath(dirname(dirname(absolute)), parent["path"]))
-        bytes2hex(open(sha256, absolute))==parent["sha256"] ||
-            throw(ArgumentError("science parent digest differs"))
-        commit=verify_point_artifacts(absolute)
-        candidates=[a for a in commit["artifacts"] if a["role"]=="physics.analysis"]
-    end
-    length(candidates)==1 ||
-        throw(ArgumentError("point has no unambiguous native analysis artifact"))
-    return joinpath(dirname(absolute), only(candidates)["path"])
-end
 
-function _projection_series(rows, root, operation)
-    datasets=operation=="energy_density_map" ?
-             ["axes/z_nm", "axes/energy_eV", "observables/spatial_energy_density"] :
-             operation=="populations" ? ["basis/sheet_density_matrix_per_m2"] :
-             operation=="density_map" ? ["axes/z_nm", "observables/density_per_m3"] :
-             [
+function _projection_datasets(operation)
+    operation=="energy_density_map" &&
+        return ["axes/z_nm", "axes/energy_eV", "observables/spatial_energy_density"]
+    operation=="populations" && return ["basis/sheet_density_matrix_per_m2"]
+    operation=="density_map" && return ["axes/z_nm", "observables/density_per_m3"]
+    operation=="optical_map" && return ["optical"]
+    operation=="potential_map" || return String[]
+    return [
         "axes/z_nm",
         (
             "observables/potential_"*kind*"_eV" for
             kind in ("structure", "external", "hartree", "total")
         )...,
     ]
+end
+
+function _projection_index(operations)
+    datasets=Set(dataset for op in operations for dataset in _projection_datasets(op))
+    return (; datasets, generations=Dict{String,Union{NamedTuple,Exception}}())
+end
+
+# Индекс действует в пределах одного postprocess_series. Фиксируем свойства
+# файлов до проверки SHA, чтобы заметить замену и при чтении наборов HDF5,
+# и при последующих обращениях к тому же поколению.
+function _inspect_generation(path, bytes, digest, stamps, datasets)
+    directory=dirname(path)
+    manifest=YAML.load(String(bytes); dicttype = Dict{String,Any})
+    for artifact in manifest["artifacts"]
+        file=_result_path(directory, artifact["path"])
+        stamps[file]=lstat(file)
+        if artifact["role"]=="recovery"
+            physical=joinpath(dirname(file), "physics.h5")
+            stamps[physical]=lstat(physical)
+        end
+    end
+    commit=verify_point_artifacts(path)
+    candidates=[a for a in commit["artifacts"] if a["role"]=="physics.analysis"]
+    length(candidates)<=1 ||
+        throw(ArgumentError("point has no unambiguous native analysis artifact"))
+    analysis=if !isempty(candidates)
+        record=only(candidates)
+        file=_result_path(directory, record["path"])
+        available=h5open(file, "r") do io
+            Set(name for name in datasets if haskey(io, name))
+        end
+        (; path=file, sha256=record["sha256"], available)
+    end
+    return (; digest, stamps, analysis, parent=get(commit, "science_parent_commit", nothing))
+end
+
+function _projection_generation(index, path, parent=nothing)
+    check(digest) = parent===nothing || digest==parent["sha256"] ||
+        throw(ArgumentError("science parent digest differs"))
+    generation=get!(index.generations, path) do
+        stamps=Dict(path=>lstat(path))
+        isfile(stamps[path]) || throw(ArgumentError("expected a regular point commit"))
+        bytes=read(path)
+        digest=bytes2hex(sha256(bytes))
+        check(digest)
+        try
+            _inspect_generation(path, bytes, digest, stamps, index.datasets)
+        catch error
+            error isa InterruptException && rethrow()
+            error
+        end
+    end
+    generation isa Exception && throw(generation)
+    check(generation.digest)
+    all(lstat(file)==stamp for (file, stamp) in generation.stamps) ||
+        throw(ArgumentError("committed generation changed during postprocessing"))
+    return generation
+end
+
+function _analysis_artifact(point, root, index)
+    commit_path=get(point["data"], "result_commit", nothing)
+    commit_path===nothing &&
+        throw(ArgumentError("point has no committed scientific artifacts"))
+    absolute=_result_path(root, commit_path)
+    generation=_projection_generation(index, absolute)
+    if generation.analysis===nothing && generation.parent!==nothing
+        parent=generation.parent
+        directory=dirname(dirname(absolute))
+        path=_result_path(directory, parent["path"])
+        _result_path(realpath(root), realpath(path))
+        generation=_projection_generation(index, path, parent)
+    end
+    generation.analysis===nothing &&
+        throw(ArgumentError("point has no unambiguous native analysis artifact"))
+    return generation.analysis
+end
+
+function _projection_series(rows, root, operation, index)
+    datasets=_projection_datasets(operation)
     result=Any[]
     for point in rows
         get(point["data"], "result_commit", nothing)===nothing && continue
-        path=_analysis_path(point, root)
-        h5open(path, "r") do file
-            all(dataset->haskey(file, dataset), datasets) ||
-                throw(ArgumentError("required native $(operation) datasets absent"))
-        end
+        analysis=_analysis_artifact(point, root, index)
+        issubset(datasets, analysis.available) ||
+            throw(ArgumentError("required native $(operation) datasets absent"))
         push!(
             result,
             Dict(
@@ -254,8 +315,8 @@ function _projection_series(rows, root, operation)
                 "quality"=>point["quality"],
                 "native_grid"=>true,
                 "data"=>Dict(
-                    "artifact"=>replace(relpath(path, root), '\\'=>'/'),
-                    "sha256"=>bytes2hex(open(sha256, path)),
+                    "artifact"=>replace(relpath(analysis.path, root), '\\'=>'/'),
+                    "sha256"=>analysis.sha256,
                     "datasets"=>datasets,
                 ),
             ),
@@ -266,22 +327,20 @@ function _projection_series(rows, root, operation)
     return result
 end
 
-function _optical_series(rows, root)
+function _optical_series(rows, root, index)
     result=Any[]
     for point in rows
         get(point["data"], "optical", nothing)===nothing && continue
-        path=_analysis_path(point, root)
-        h5open(path, "r") do file
-            haskey(file, "optical") ||
-                throw(ArgumentError("saved native optical response is absent"))
-        end
+        analysis=_analysis_artifact(point, root, index)
+        "optical" in analysis.available ||
+            throw(ArgumentError("saved native optical response is absent"))
         push!(
             result,
             Dict(
                 "point_id"=>point["id"],
                 "coordinates"=>point["coordinates"],
                 "quality"=>point["quality"],
-                "artifact"=>replace(relpath(path, root), '\\'=>'/'),
+                "artifact"=>replace(relpath(analysis.path, root), '\\'=>'/'),
                 "dataset"=>"optical",
             ),
         )
