@@ -144,7 +144,9 @@ function _write_linked_action(path,p,source,input_id)
         "julia_order"=>["packed_hermitian","kinetic_component","energy","ring"],
         "kinetic_components"=>["lesser","greater"],
     );sorted=true))
-    arrays = (p.en,p.we,p.wk,source[:,:,:,:,1])
+    # HDF5 читает непрерывный буфер. В плотном массиве канал занимает один блок.
+    lo = source isa Array{Float64,5} ? view(source,:,:,:,:,1) : source[:,:,:,:,1]
+    arrays = (p.en,p.we,p.wk,lo)
     digest = _linked_state_digest(binding,arrays)
     target = abspath(path)
     mkpath(dirname(target))
