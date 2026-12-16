@@ -28,13 +28,17 @@ def test_linked_refined_energy_restart(tmp_path):
 
     def invoke(*args, ok=True):
         process = subprocess.run([*base, *map(str, args)], env=env, capture_output=True, text=True, timeout=240)
+        if (process.returncode == 0) != ok:
+            (tmp_path / "failure.log").write_text(process.stdout + process.stderr, encoding="utf-8")
         assert (process.returncode == 0) == ok, process.stdout + process.stderr
         return process
 
     invoke(Path(__file__).with_name("linked_energy_continuation.jl"), archive, expected)
     first, second = (tmp_path / f"step{i}.json" for i in (1, 2))
     first_checkpoint, second_checkpoint = (tmp_path / f"step{i}.h5" for i in (1, 2))
-    cli = RUNNER / "bin/qcl-negf"
+    cli = Path(project) / "bin/qcl-negf"
+    if not cli.is_file():
+        cli = RUNNER / "bin/qcl-negf"
     passport = ("--layer-passport", tmp_path / "layer-passport.toml")
     invoke(cli, "run-linked", archive, first, "--checkpoint", first_checkpoint, "--mixing", "0.4",
            "--lo-displacement", "0.35", "--shape-rtol", "0.3", "--shape-atol", "1e-5",
@@ -84,13 +88,15 @@ def test_linked_refined_energy_restart(tmp_path):
 def test_linked_restart_contract_from_independent_hdf5(tmp_path):
     path = tmp_path / "receipt.h5"
 
-    def write(*, packed_entries=4, cuts=(0, 1, 2, 3), duplicate_revision="recorded", bind_producer=True):
+    def write(*, packed_entries=4, cuts=(0, 1, 2, 3), duplicate_revision="recorded",
+              bind_producer=True, acoustic_metadata=""):
         binding = f"""
 schema = "qcl-negf-linked-restart/v1"
 julia_next_order = ["packed_hermitian", "kinetic_component", "energy", "ring", "channel"]
 channels = ["LO", "acoustic", "impurity", "IFR", "alloy"]
 kinetic_components = ["lesser", "greater"]
 current_cuts_nm = {list(cuts)}
+{acoustic_metadata}
 
 [recipe]
 mixing = 0.4
@@ -140,3 +146,13 @@ mixing = 0.4
     write(packed_entries=3)
     with pytest.raises(ValueError, match="packing axis must equal rank squared"):
         read_linked_restart(path)
+
+    # Each changed binding carries its own valid SHA-256.
+    write(acoustic_metadata='acoustic_model = "elastic"\nacoustic = {elastic=true, model="elastic"}')
+    assert read_linked_restart(path)["binding"]["acoustic"]["elastic"]
+    for metadata in ('acoustic_model = "inelastic"', 'origin.la = {}', 'la_cutoff_meV = 19.0',
+                     'model = [[{inelastic_la=false}]]', 'restart.acoustic = {elastic=1}',
+                     'acoustic = {elastic=false}', 'steps = [{acoustic={model="inelastic"}}]'):
+        write(acoustic_metadata=metadata)
+        with pytest.raises(ValueError, match="cannot represent inelastic LA"):
+            read_linked_restart(path)

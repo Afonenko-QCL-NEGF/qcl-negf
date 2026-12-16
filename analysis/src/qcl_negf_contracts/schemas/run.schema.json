@@ -199,6 +199,18 @@
               "kernel_build": {
                 "const": "direct"
               },
+              "elastic_retarded": {
+                "const": "hilbert"
+              },
+              "occupation_normalization": {
+                "enum": [
+                  "paired_convex",
+                  "scalar_lesser"
+                ]
+              },
+              "embedding": {
+                "const": "full_cell_resolvent"
+              },
               "contraction": {
                 "enum": [
                   "literal",
@@ -296,6 +308,9 @@
               "retarded_real_part": {
                 "const": "kramers_kronig"
               },
+              "embedding": {
+                "const": "full_cell_resolvent"
+              },
               "self_energy_structure": {
                 "const": "full"
               },
@@ -310,6 +325,26 @@
             "properties": {
               "algorithms": {
                 "anyOf": [
+                  {
+                    "required": [
+                      "occupation_normalization"
+                    ],
+                    "properties": {
+                      "occupation_normalization": {
+                        "const": "unconstrained"
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "elastic_retarded"
+                    ],
+                    "properties": {
+                      "elastic_retarded": {
+                        "const": "direct_green"
+                      }
+                    }
+                  },
                   {
                     "properties": {
                       "kernel_build": {
@@ -452,6 +487,37 @@
             "properties": {
               "energy_shift": {
                 "const": "dense"
+              },
+              "hilbert": {
+                "const": "direct"
+              },
+              "contraction": {
+                "const": "literal"
+              },
+              "mixing": {
+                "const": "linear"
+              },
+              "embedding": {
+                "const": "full_cell_resolvent"
+              },
+              "occupation_normalization": {
+                "const": "paired_convex"
+              },
+              "retarded_real_part": {
+                "const": "kramers_kronig"
+              },
+              "self_energy_structure": {
+                "const": "full"
+              },
+              "transverse_momentum": {
+                "const": "resolved"
+              }
+            }
+          },
+          "domain_adaptation": {
+            "properties": {
+              "mode": {
+                "const": "none"
               }
             }
           }
@@ -1244,6 +1310,10 @@
         "current_continuity": {
           "$ref": "#/$defs/nonnegativeNumber"
         },
+        "equilibrium_current_A_m2": {
+          "$ref": "#/$defs/nonnegativeNumber",
+          "default": 0
+        },
         "collision": {
           "$ref": "#/$defs/nonnegativeNumber"
         },
@@ -1661,6 +1731,20 @@
         "low_rank",
         "anderson"
       ],
+      "if": {
+        "properties": {
+          "retarded_real_part": {
+            "const": "drop"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "elastic_retarded": {
+            "const": "hilbert"
+          }
+        }
+      },
       "properties": {
         "energy_shift": {
           "enum": [
@@ -1703,6 +1787,13 @@
             "none",
             "real_space"
           ]
+        },
+        "elastic_retarded": {
+          "enum": [
+            "hilbert",
+            "direct_green"
+          ],
+          "default": "hilbert"
         },
         "retarded_real_part": {
           "enum": [
@@ -1768,6 +1859,7 @@
         "embedding": {
           "enum": [
             "full_cell_resolvent",
+            "periodic_surface",
             "finite_chain"
           ]
         },
@@ -1778,7 +1870,8 @@
         "occupation_normalization": {
           "enum": [
             "paired_convex",
-            "scalar_lesser"
+            "scalar_lesser",
+            "unconstrained"
           ],
           "default": "paired_convex"
         }

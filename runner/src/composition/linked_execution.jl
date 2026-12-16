@@ -4,6 +4,72 @@ using QCLNEGF.LinkedTransport: linked_fresh_map, project_linked, project_linked_
     linked_spatial_probe, select_linked_spatial_target, transfer_linked_spatial_source, linked_energy_transfers,
     LinkedDysonCounter, linked_dyson_count
 
+# Major arrays at the planned energy-node limit. Adaptive quadrature, LAPACK
+# workspaces, output metadata and Julia runtime memory are additional.
+function _linked_storage(ne,nk,nz,r,nb,periods;recipe=Dict(),workers=1,voltage=nothing,nfaces=0)
+    dims = (ne,nk,nz,r,nb,periods)
+    all(x->x isa Int && x>0,dims) && nb <= r <= nz && isodd(periods) && periods>=3 &&
+        nfaces isa Int && nfaces>=0 && workers>=1 ||
+        throw(ArgumentError("invalid linked dimensions"))
+    ne,nk,nz,r,nb,periods = big.(dims)
+    nfaces = big(nfaces)
+    modes = periods * nb
+    axis_limit = big(get(recipe,"max_nodes",1 + (ne-1)*get(recipe,"storage_subdivisions",1)))
+    axis_limit >= ne || throw(ArgumentError("linked energy budget is below the input axis size"))
+    # One packed L/G pair per ring and energy, then all source channels.
+    pair = 16r^2 * nk * axis_limit
+    source = length(COLLISION_CHANNELS) * pair
+    covariance = 24nz^2 * nk^2
+    geometry = 16(modes^2 * nk + nz * periods * modes + nz * r + r*nfaces)
+    # Packed input, two dense LO transfers in the packed file and cold builder.
+    input = covariance + geometry + 16ne^2 + 16r^2 * nk * ne * length(COLLISION_CHANNELS)
+    # CausalRows shares the PV rows across periods at exactly zero bias.
+    shifted = !isnothing(voltage) && iszero(voltage) ? 1 : periods
+    pv = 8shifted * axis_limit^2
+    nodal = 72r^2 * shifted * axis_limit
+    collision = min(8,workers,axis_limit) * (
+        16(nz^2*nk + nz^2 + nz*r + 2r^2 + nfaces*r) + 8(nz + nfaces*nk + nfaces + 2r^2))
+    residual = min(5nk,workers) * 16r^2 * axis_limit
+    workspace = pv + source + 8pair + 16(18nb^2 + modes*r) * nk * axis_limit +
+        max(nodal,collision,residual)
+    maximum((input,workspace,source)) <= typemax(Int) ||
+        throw(ArgumentError("linked dimensions exceed addressable storage"))
+    return (;input=Int(input),workspace=Int(workspace),action=Int(pair),checkpoint=Int(source),
+        pv=Int(pv),nodal=Int(nodal),collision=Int(collision),residual=Int(residual))
+end
+
+function _linked_output_directory(path)
+    directory = dirname(abspath(path))
+    while !isdir(directory)
+        parent = dirname(directory)
+        parent == directory && throw(ArgumentError("linked output volume is unavailable"))
+        directory = parent
+    end
+    return directory
+end
+
+function _linked_map_admission(p,recipe,options;before_loading=false)
+    growth = before_loading || isnothing(options.resume) ? recipe :
+        filter(kv->first(kv)!="storage_subdivisions",recipe)
+    workers = min(max(options.workers,options.chunks),Threads.nthreads(:default))
+    nfaces = hasproperty(p,:nfaces) ? p.nfaces : size(p.v.interface_probes,1)
+    storage = _linked_storage(p.ne,p.nk,p.nz,p.r,p.nb,length(p.geo.offsets);
+        recipe=growth,workers,voltage=p.geo.voltage,nfaces)
+    memory_bytes = before_loading ? Base.checked_add(storage.input,storage.workspace) : storage.workspace
+    observed = _admit_execution_resources(;memory_bytes,blas_threads=1)
+    # Independent volumes must be checked at their own destination.
+    required = Dict{String,Int}()
+    for (path,bytes) in ((options.checkpoint,storage.checkpoint),(options.action,storage.action))
+        isnothing(path) && continue
+        directory = _linked_output_directory(path)
+        required[directory] = Base.checked_add(get(required,directory,0),bytes)
+    end
+    for (directory,bytes) in required
+        _admit_execution_resources(;disk_bytes=bytes,directory,blas_threads=1)
+    end
+    return merge(observed,Dict("linked_major_arrays_bytes"=>storage))
+end
+
 const _LINKED_USAGE =
     "run-linked INPUT OUTPUT [--strict-build true] [--action HDF5] [--direct-lo-displacement D] [--historical-recipe TOML] [--layer-passport TOML] [--projector fixed|uniform|resonance|distance] [--solve full|selected] " *
     "[--collision-measure projected|normalized-nodal] [--order N] [--subdivisions N] " *
@@ -17,16 +83,43 @@ const _LINKED_USAGE =
     "[--spatial-density-rtol R --spatial-density-atol A --spatial-current-rtol R " *
     "--spatial-current-atol A --max-spatial-cells N]]]"
 
+function _linked_lo_displacement(recipe; quantum=nothing)
+    displacement = quantum
+    for key in ("lo_displacement","direct_lo_displacement")
+        haskey(recipe,key) || continue
+        value = recipe[key]
+        value isa Real && !(value isa Bool) && isfinite(value) && value > 0 ||
+            throw(ArgumentError("linked $key must be positive and finite"))
+        isnothing(displacement) || isapprox(value,displacement; rtol=64eps(Float64)) ||
+            throw(ArgumentError("linked $key differs from the physical LO displacement"))
+        isnothing(displacement) && (displacement = value)
+    end
+    return displacement
+end
+
+function _check_linked_recipe(p,recipe; quantum=nothing)
+    get(recipe,"max_nodes",p.ne) >= p.ne ||
+        throw(ArgumentError("linked energy node budget is below the input axis size"))
+    displacement = _linked_lo_displacement(recipe;quantum)
+    isnothing(displacement) && return nothing
+    # A shift reaching beyond the full band produces two empty matrices.
+    # They cannot identify a requested shift on a legacy archive.
+    isnothing(quantum) && displacement >= last(p.en)-first(p.en) &&
+        throw(ArgumentError("archived energy band cannot identify the requested LO shift"))
+    transfers = linked_energy_transfers(p.en,displacement)
+    isapprox(transfers.weights,p.we;rtol=1e-12,atol=1e-14) &&
+        isapprox(transfers.plus,p.v.lo_plus;rtol=1e-12,atol=1e-14) &&
+        isapprox(transfers.minus,p.v.lo_minus;rtol=1e-12,atol=1e-14) ||
+        throw(ArgumentError("linked input has incompatible base energy measure or LO operators"))
+    return displacement
+end
+
 function _linked_recipe_controls(recipe)
     if haskey(recipe,"mixing")
         mixing = recipe["mixing"]
         isfinite(mixing) && 0 < mixing <= 1 || throw(ArgumentError("linked mixing must be in (0, 1]"))
     end
-    if haskey(recipe,"storage_subdivisions")
-        displacement = recipe["lo_displacement"]
-        isfinite(displacement) && displacement >= 0 ||
-            throw(ArgumentError("linked LO displacement must be finite and nonnegative"))
-    end
+    _linked_lo_displacement(recipe)
     refinement = haskey(recipe,"max_nodes") ? LinkedEnergyRefinement(recipe["lo_displacement"];
         relative_tolerance=recipe["shape_rtol"],absolute_tolerance=recipe["shape_atol"],
         max_nodes=recipe["max_nodes"]) : nothing
@@ -165,10 +258,7 @@ function _linked_options(arguments)
         "order"=>order,"subdivisions"=>subdivisions)
     if haskey(options,"--direct-lo-displacement")
         isnothing(resume) || throw(ArgumentError("linked resume inherits the LO reference rule"))
-        displacement = parse(Float64,options["--direct-lo-displacement"])
-        isfinite(displacement) && displacement>=0 ||
-            throw(ArgumentError("direct LO displacement must be finite and nonnegative"))
-        recipe["direct_lo_displacement"] = displacement
+        recipe["direct_lo_displacement"] = parse(Float64,options["--direct-lo-displacement"])
     end
     if haskey(options,"--mixing")
         recipe["mixing"] = parse(Float64,options["--mixing"])
@@ -221,15 +311,20 @@ function _linked_current_state(p, current_midpoints, projected)
 end
 
 function _linked_target_on_energy(target, active, recipe)
-    target.en == active.en && return target
+    _require_linked_archive_model(target)
+    _require_linked_archive_model(active)
+    target.energy_scale_eV == active.energy_scale_eV ||
+        throw(ArgumentError("mesh target changes the energy scale"))
+    if target.en == active.en
+        target.we == active.we && target.v.lo_plus == active.v.lo_plus &&
+            target.v.lo_minus == active.v.lo_minus && target.v.bose == active.v.bose ||
+            throw(ArgumentError("mesh target changes the energy measure or LO operators"))
+        return target
+    end
     haskey(recipe,"lo_displacement") ||
         throw(ArgumentError("mesh target cannot reconstruct the active energy grid"))
-    displacement = recipe["lo_displacement"]
-    expected = linked_energy_transfers(target.en,displacement)
-    isapprox(expected.weights,target.we;rtol=1e-12,atol=1e-14) &&
-        isapprox(expected.plus,target.v.lo_plus;rtol=1e-12,atol=1e-14) &&
-        isapprox(expected.minus,target.v.lo_minus;rtol=1e-12,atol=1e-14) ||
-        throw(ArgumentError("mesh target has incompatible base energy measure or LO operators"))
+    displacement = _check_linked_recipe(target,recipe)
+    target.v.bose == active.v.bose || throw(ArgumentError("mesh target changes the LO Bose factor"))
     return regrid_linked_energy(target,active.en,displacement)
 end
 
@@ -294,7 +389,13 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
         cuts = _linked_current_cuts(spec)
         origin = first(original.required_spatial_faces)
         _check_spatial_interfaces(cuts .- origin, original.required_spatial_faces .- origin)
-        return _linked_spatial_metadata(spec, cuts)
+        candidate = _linked_spatial_metadata(spec,cuts)
+        if haskey(spec,"cold_origin_json")
+            cold = YAML.load(spec["cold_origin_json"];dicttype=Dict{String,Any})
+            candidate = _linked_cold_spatial(candidate,Dict("cold_origin"=>cold);
+                legacy=!haskey(spec,"energy_scale_eV"))
+        end
+        return candidate
     end
     all(c->!isnothing(c) && c.model == spatial.model && c.interfaces == spatial.interfaces,candidates) ||
         throw(ArgumentError("spatial target archives must preserve the physical model and heterointerfaces"))
@@ -337,6 +438,7 @@ function _linked_spatial_transition(directories, original, p, seed, recipe, radi
 end
 
 function _linked_kernel_target(directory, original, active, recipe, radial_nodes;layer_passport=nothing)
+    _require_linked_archive_model(active)
     target = _admit_linked_input(_read_linked_checkpoint(directory;load_seed=false),layer_passport)
     identity_fields = ("source_geometry_model_sha256","device","temperature_K")
     all(key -> original.identity[key] == target.identity[key], identity_fields) &&
@@ -362,21 +464,20 @@ end
 function _execute_linked_run(directory, options; prepared_input=nothing)
     start = time_ns()
     counter = LinkedDysonCounter()
-    former_blas_threads = BLAS.get_num_threads()
-    BLAS.set_num_threads(1)
-    try
+    return _with_execution_threads() do
         event = Dict{String,Any}(
             "schema"=>"qcl-negf-linked-run/v1",
             "input"=>Dict{String,Any}("directory"=>abspath(directory)),
-            "core"=>_package_revision(QCLNEGF),
-            "runner"=>_package_revision(@__MODULE__),
-            "environment"=>Dict("julia_version"=>string(VERSION),"architecture"=>string(Sys.ARCH),
-                "julia_threads"=>Threads.nthreads(:default),"blas_backend"=>string(BLAS.get_config())),
+            "core"=>_package_revision(QCLNEGF),"runner"=>_package_revision(@__MODULE__),
+            "source_identity"=>_linked_package_identity(),
+            "environment"=>_runtime_toolchain_provenance(),
+            "convergence_status"=>"not_assessed","physical_validation_status"=>"not_assessed",
             "mode"=>merge(copy(options.recipe),Dict("requested_workers"=>options.workers,
                 "requested_chunk_workers"=>options.chunks)),
             "archive_comparisons"=>[], "metrics"=>nothing, "state"=>nothing, "error"=>nothing,
         )
         try
+            event["admission"] = _admit_execution_resources()
             checkpoint = if !isnothing(prepared_input)
                 prepared_input
             elseif isnothing(options.historical_recipe)
@@ -403,6 +504,8 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
                 (checkpoint.problem,checkpoint.seed,get(checkpoint.identity,"historical_map_number",0),options.recipe) :
                 (restored.p,restored.seed,restored.step,restored.recipe)
             (;refinement,quadrature) = _linked_recipe_controls(recipe)
+            quantum = get(checkpoint.identity,"lo_displacement",nothing)
+            _check_linked_recipe(p,recipe;quantum)
             radial_nodes = isnothing(restored) ? checkpoint.radial_nodes : restored.radial_nodes
             radial_transition = nothing
             radial_history = isnothing(restored) ? Dict{String,Any}[] : restored.radial_history
@@ -422,8 +525,10 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
                 checkpoint = target
             end
             merge!(event["mode"],recipe)
-            workers = min(options.workers,Threads.nthreads(:default),p.nk)
-            chunk_workers = min(options.chunks,Threads.nthreads(:default))
+            observed = event["admission"]
+            cpu_limit = min(observed["julia_threads"],observed["effective_logical_cpus"])
+            workers = min(options.workers,cpu_limit)
+            chunk_workers = min(options.chunks,cpu_limit)
             event["mode"]["workers"] = workers
             event["mode"]["chunk_workers"] = chunk_workers
             projector = Dict("fixed"=>project_linked_uniform, "uniform"=>project_linked_uniform,
@@ -440,6 +545,10 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
                     options.spatial_selection,options.spatial_loss,map_options;layer_passport)
                 spatial_transition["source_step"] = previous_step
                 push!(spatial_history,spatial_transition)
+            end
+            event["map_admission"] = _linked_map_admission(p,recipe,options)
+            if !isnothing(radial_transition) || !isnothing(spatial_transition) || !isnothing(options.kernel_target)
+                _check_linked_recipe(p,recipe;quantum=get(checkpoint.identity,"lo_displacement",nothing))
             end
             next = nothing
             if isnothing(options.checkpoint)
@@ -462,19 +571,26 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
                     state_sha256=restored.state_sha256,previous_confirmations_reused=false)
             end
             event["metrics"] = result.summary
+            width = max(workers,chunk_workers)
+            event["mode"]["phase_worker_limits"] = (;projection_rings=min(workers,p.nk),
+                projection_chunks=chunk_workers,nodal=min(width,p.ne),collision=min(8,width,p.ne),
+                residual=min(width,length(COLLISION_CHANNELS)*p.nk))
+            event["axis_units"] = _linked_axis_units(p,checkpoint.identity)
             event["active_input_id"] = checkpoint.identity["id"]
             event["active_spatial_mesh"] = (;faces_nm=checkpoint.current_midpoints,
                 required_faces_nm=checkpoint.required_spatial_faces,
                 layer_passport_sha256=checkpoint.layer_passport_sha,device_binding=checkpoint.layer_device_binding)
             event["state"] = _linked_current_state(p,checkpoint.current_midpoints,result.projected)
             if !isnothing(options.action)
-                event["lo_action"] = _write_linked_action(options.action,p,result.source,checkpoint.identity["id"])
+                event["lo_action"] = _write_linked_action(options.action,p,result.source,
+                    checkpoint.identity["id"];identity=checkpoint.identity)
             end
             comparison = [_linked_compare_archive(path,result,p,checkpoint.identity) for path in options.references]
             event["archive_comparisons"] = comparison
             if !isnothing(next)
                 receipt = _write_linked_restart(options.checkpoint,checkpoint,p,next,
                     previous_step+1,recipe;producer_core=event["core"],producer_runner=event["runner"],strict_build,
+                    source_identity=event["source_identity"],
                     radial_history,radial_nodes,spatial_history,layer_passport_sha=checkpoint.layer_passport_sha,
                     required_spatial_faces=checkpoint.required_spatial_faces)
                 event["linked_step"]["receipt"] = receipt
@@ -491,10 +607,24 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
         event["peak_rss_bytes"] = Int(Sys.maxrss())
         event["dyson_node_solves"] = linked_dyson_count(counter)
         return event
-    finally
-        BLAS.set_num_threads(former_blas_threads)
     end
 end
+
+function _check_linked_destinations(options,output=nothing)
+    paths = filter(!isnothing,[output,options.checkpoint,options.action])
+    allunique(abspath.(paths)) || throw(ArgumentError("linked output, action and checkpoint must use distinct paths"))
+    for path in paths
+        (ispath(path) || islink(path)) && throw(ArgumentError("linked output already exists: $path"))
+    end
+end
+
+"""Run one linked map on a sealed source. Returns the event, including any execution failure."""
+function run_linked_map(input::AbstractString,arguments::AbstractVector{<:AbstractString}=String[])
+    options = _linked_options(arguments)
+    _check_linked_destinations(options)
+    return _execute_linked_run(input,options)
+end
+public run_linked_map
 
 function _write_linked_event(path, event)
     event["result_size_bytes"] = 0
@@ -527,20 +657,8 @@ function _run_linked_cli(arguments)
     end
     length(arguments) >= 2 || throw(ArgumentError(_LINKED_USAGE))
     input,output = arguments[1:2]
-    (ispath(output) || islink(output)) && throw(ArgumentError("linked output already exists: $output"))
     options = _linked_options(arguments[3:end])
-    if !isnothing(options.action)
-        paths = filter(!isnothing, [output, options.checkpoint, options.action])
-        allunique(abspath.(paths)) || throw(ArgumentError("linked output, action and checkpoint must use distinct paths"))
-        (ispath(options.action) || islink(options.action)) &&
-            throw(ArgumentError("linked action already exists: $(options.action)"))
-    end
-    if !isnothing(options.checkpoint)
-        abspath(options.checkpoint) != abspath(output) ||
-            throw(ArgumentError("linked result and checkpoint require distinct paths"))
-        (ispath(options.checkpoint) || islink(options.checkpoint)) &&
-            throw(ArgumentError("linked checkpoint already exists: $(options.checkpoint)"))
-    end
+    _check_linked_destinations(options,output)
     event = _execute_linked_run(input,options)
     path = _write_linked_event(output,event)
     isnothing(event["error"]) || println(stderr,event["error"])

@@ -507,16 +507,7 @@ function scientific_memory_estimate(
     ::FilesystemScientificDefinitions,
     c::ResolvedRunConfiguration,
 )
-    mechanisms=count(name->getfield(c.scattering, name), fieldnames(typeof(c.scattering)))
-    mechanisms+=c.physical_models.electron_electron.mode===:none ? 0 : 1
-    estimate(n) = estimate_production_memory(
-        n,
-        mechanisms;
-        dense_mechanism_count = mechanisms,
-        lo_kernel = c.scattering.LO ? :dense : :absent,
-        options = c.production,
-        worker_capacity = Sys.CPU_THREADS,
-    )
+    estimate(n) = _configured_production_estimate(c, c.production; numerical=n)
     initial=estimate(c.numerical)
     policy=c.domain_adaptation
     (policy.mode===:none || policy.maximum_expansions==0) && return initial.peak_bytes

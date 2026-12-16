@@ -1,7 +1,7 @@
 using QCLNEGFRunner
 
 length(ARGS) == 1 ||
-    error("usage: julia --project=. examples/08_reference2019_expert_report.jl CONFIG_DIRECTORY")
+    error("usage: julia --project=. examples/08_reference2019_expert_report.jl CONFIG.yaml")
 
 configuration = load_run_configuration(only(ARGS))
 configuration.study.mode === :comparison ||
@@ -11,12 +11,12 @@ reference === nothing && error("the comparison requires reference_profile")
 output = configuration_output_directory(configuration)
 catalog = joinpath(output, "method_catalog.csv")
 isfile(catalog) ||
-    error("missing $catalog; run examples/09_reference_production_study.jl first")
+    error("missing $catalog; run examples/09_reference2019_production_study.jl first")
 report_directory = joinpath(output, configuration.output.report_directory)
 generated = generate_expert_report(
     catalog,
     report_directory;
-    reference_id = Symbol(reference),
+    reference_id = Symbol(splitext(basename(reference))[1]),
     title = "reference design NEGF production method comparison",
 )
 

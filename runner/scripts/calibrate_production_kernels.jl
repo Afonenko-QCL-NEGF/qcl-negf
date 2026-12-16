@@ -70,6 +70,7 @@ function _write_state(
     state::SCBAResult,
     U,
     density,
+    passport,
 )
     names=String[]
     function write_array(file, name, value)
@@ -130,6 +131,7 @@ function _write_state(
         attributes["schema"]=SCHEMA
         attributes["contract_set"]=CONTRACT_SET
         attributes["physical_accepted"]=false
+        attributes["operating_point_json"]=sprint(QCLNEGFRunner._light_json, passport)
         attributes["history_columns"]=join(String.(columns), ",")
         attributes["complex_encoding"]="paired Float64 real/imag datasets; original Julia E,k,b,b axes"
         attributes["julia_version"]=string(VERSION)
@@ -192,6 +194,12 @@ function calibrate(
     execution_id::AbstractString,
     steps::Integer,
 )
+    return QCLNEGFRunner._with_execution_threads() do
+        _calibrate(plan_path, output, execution_id, steps)
+    end
+end
+
+function _calibrate(plan_path, output, execution_id, steps)
     fixed_work_options(SolverOptions(), steps)
     plan_bytes=read(plan_path)
     plan=load_scientific_plan(plan_path)
@@ -214,15 +222,16 @@ function calibrate(
     mkpath(output)
     BLAS.set_num_threads(1)
     FFTW.set_num_threads(1)
+    observed=QCLNEGFRunner._admit_execution_resources(;
+        memory_bytes = execution.estimated_peak_bytes,
+        disk_bytes = QCLNEGFRunner._execution_disk_estimate(:stationary, configuration),
+        directory = output, blas_threads = 1,
+    )
     build_started=time_ns()
     configured=build_configured_problem(configuration)
-    problem=retarget_problem(
-        configured.problem;
-        V_period = point.voltage_per_period_V*u"V",
-        Tᴸ = point.temperature_K*u"K",
-        Tᴸᴼ = point.temperature_K*u"K",
-        energy_shift = configuration.algorithms.energy_shift,
-    )
+    problem=QCLNEGFRunner._configured_operating_point(configured.problem, configuration, point)
+    options=fixed_work_options(configuration.solver, steps)
+    passport=QCLNEGFRunner._configured_point_passport(problem, configuration, point; options)
     phase_measurements=Dict{String,Dict{String,Any}}()
     phase_observer=_phase_cost_observer(phase_measurements)
     production=QCLNEGFRunner.with_production_options(
@@ -239,7 +248,6 @@ function calibrate(
     )
     cache=build_production_cache(problem; options = production)
     build_seconds=(time_ns()-build_started)/1e9
-    options=fixed_work_options(configuration.solver, steps)
     U=zeros(problem.numerical.N_z)
     kernel_started=time_ns()
     state=solve_scba_production(problem, U; options, production_options = production, cache)
@@ -269,7 +277,7 @@ function calibrate(
         throw(ArgumentError("nonfinite fixed-work observables"))
     arrays_path=joinpath(output, "calibration-state.h5")
     temporary_arrays=arrays_path*".pending"
-    datasets=_write_state(temporary_arrays, problem, state, U, density)
+    datasets=_write_state(temporary_arrays, problem, state, U, density, passport)
     mv(temporary_arrays, arrays_path)
     fingerprint=workload_fingerprint(plan_bytes, execution_id, steps)
     result=Dict{String,Any}(
@@ -280,6 +288,8 @@ function calibrate(
         "scientific_accepted"=>false,
         "execution_id"=>String(execution_id),
         "point_id"=>point.id,
+        "operating_point"=>passport,
+        "observed_resources"=>observed,
         "plan_fingerprint"=>plan.fingerprint,
         "plan_sha256"=>bytes2hex(sha256(plan_bytes)),
         "effective_input_fingerprint"=>fingerprint,

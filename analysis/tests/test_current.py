@@ -36,6 +36,8 @@ def test_current_uses_saved_measure_and_orients_both_seams():
     kinetic_scale = 1.054571817e-34**2 / (2 * 9.1093837139e-31 * 0.1 * 1.602176634e-19 * 1e-16)
     assert streamed["current_density"] == pytest.approx([-2.0, -4 * kinetic_scale, 2.0])
     assert streamed["current_density"] == pytest.approx(full["current_density"])
+    assert streamed["sheet_density_per_m2"] == pytest.approx(6e16/np.pi)
+    assert streamed["density_per_m3"] == pytest.approx(np.array([8., 4.])*1e24/np.pi)
     assert streamed["z_nm"] == pytest.approx([0.0, 5.0, 10.0])
 
 

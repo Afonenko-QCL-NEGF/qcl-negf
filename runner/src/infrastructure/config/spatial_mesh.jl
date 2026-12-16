@@ -15,8 +15,18 @@ function _required_spatial_interfaces(layer_widths_nm, interfaces_nm)
 end
 
 _layer_widths_nm(p) = [ustrip(u"nm", layer.d) for layer in p.layers]
-_required_spatial_interfaces(p) =
-    _required_spatial_interfaces(_layer_widths_nm(p), ustrip.(u"nm", p.interfaces))
+function _required_spatial_interfaces(p)
+    widths = _layer_widths_nm(p)
+    faces = [0.; cumsum(widths)]
+    expected = [faces[i] for i in eachindex(p.layers)
+        if p.layers[i].Eᶜ != p.layers[mod1(i-1,length(p.layers))].Eᶜ]
+    declared = sort(ustrip.(u"nm", p.interfaces))
+    tolerance = _spatial_face_tolerance(last(faces))
+    length(declared)==length(expected) && all(abs.(declared.-expected) .<= tolerance) &&
+        (isempty(expected) || !iszero(first(expected)) || iszero(first(declared))) ||
+        throw(ArgumentError("declare each band-edge jump once, including a seam at z=0 when present. Expected $expected nm, got $declared nm"))
+    return _required_spatial_interfaces(widths, declared)
+end
 
 function _check_spatial_interfaces(faces_nm, required_nm)
     length(faces_nm) >= 2 && all(isfinite, faces_nm) && all(>(0), diff(faces_nm)) ||
@@ -86,6 +96,8 @@ end
 function _spatial_grid_faces_nm(grids, scales)
     # Recover faces from each cell centre to avoid accumulating hundreds of
     # rounding errors in a prefix sum of widths.
+    length(grids.x)==length(grids.wˣ)>0 ||
+        throw(ArgumentError("spatial centres and widths must have the same nonzero length"))
     scale_nm = scales.L₀_m*1e9
     left = (grids.x .- grids.wˣ./2) .* scale_nm
     right = (grids.x .+ grids.wˣ./2) .* scale_nm

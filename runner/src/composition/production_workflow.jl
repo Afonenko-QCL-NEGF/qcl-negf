@@ -44,6 +44,34 @@ function _configured_optical_response!(
     return response
 end
 
+_inferred_lo_temperature(p, temperature) = p.Tᴸᴼ == p.Tᴸ ? temperature : p.Tᴸᴼ
+
+function _sweep_process_status(records)
+    any(r -> r.status === :execution_failed, records) && return :failed
+    return all(r -> r.converged && isempty(r.warnings), records) ?
+        :completed : :completed_with_warnings
+end
+
+function _sweep_axes(p, voltage, temperature, lo = _inferred_lo_temperature(p, temperature))
+    return (
+        voltage_per_period_V = Float64(ustrip(u"V", voltage)),
+        temperature_K = _kelvin(temperature),
+        lo_temperature_K = _kelvin(lo),
+    )
+end
+
+function _retarget_point(base::NEGFProblem, algorithms::AlgorithmOptions, point)
+    algorithms.embedding === :periodic_surface && !iszero(point.voltage_per_period_V) &&
+        throw(ArgumentError("periodic_surface requires zero bias"))
+    return retarget_problem(
+        base;
+        V_period = point.voltage_per_period_V*u"V",
+        Tᴸ = point.temperature_K*u"K",
+        Tᴸᴼ = point.lo_temperature_K*u"K",
+        energy_shift = algorithms.energy_shift,
+    )
+end
+
 """
     run_production_sweep(base_problem, voltages, temperatures; ...)
 
@@ -56,6 +84,9 @@ end
 `checkpoint_prefix` задаёт имена файлов HDF5 точек. При
 `save_full_state=false` решатель не получает путь контрольной точки.
 При `save_csv=false` сводка и оптическая диагностика остаются в памяти.
+Если в исходной задаче температуры решётки и LO равны, температура LO следует
+за решёткой. Иначе температура LO сохраняется. Явная функция `Tᴸᴼ_of_Tᴸ`
+имеет приоритет.
 
 При `resume_from_checkpoints=true` совместимая контрольная точка имеет
 приоритет над начальным приближением из решения на предыдущем напряжении.
@@ -76,6 +107,8 @@ end
 или `:state_and_analysis` для внешней границы. `observation_sink` получает
 компактный профиль, а `checkpoint_observer` заимствует тяжёлое состояние
 для синхронного чтения.
+`point_start(problem, it, iv, resume)` настраивает часы сохранения и может вернуть
+проверенное поколение с полями `path`, `sha256`, `restore_history` для продолжения.
 
 См. [серийные расчёты и возобновление](https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl/blob/main/docs/src/theory/19_production.md)
 и [схему контрольных точек HDF5](@ref native-result-formats).
@@ -91,7 +124,7 @@ function run_production_sweep(
     checkpoint_prefix::AbstractString = "state",
     save_full_state::Bool = true,
     save_csv::Bool = true,
-    Tᴸᴼ_of_Tᴸ::Function = identity,
+    Tᴸᴼ_of_Tᴸ::Function = T -> _inferred_lo_temperature(base_problem.physical, T),
     fail_fast::Bool = false,
     photon_energies = nothing,
     optical_edge_tolerance::Real = 1e-4,
@@ -99,6 +132,7 @@ function run_production_sweep(
     strict_build::Bool = false,
     observation_sink::Union{Nothing,Function} = nothing,
     checkpoint_observer::Union{Nothing,Function} = nothing,
+    point_start::Union{Nothing,Function} = nothing,
     checkpoint_request::Union{Nothing,Function} = nothing,
     history_observer::Union{Nothing,Function} = nothing,
     domain_adaptation::DomainAdaptationPolicy = DomainAdaptationPolicy(),
@@ -108,6 +142,9 @@ function run_production_sweep(
     temperature_values = collect(temperatures)
     isempty(voltage_values) && throw(ArgumentError("voltage sweep is empty"))
     isempty(temperature_values) && throw(ArgumentError("temperature sweep is empty"))
+    production_options.algorithms.solver_backend === :production ||
+        throw(ArgumentError("run_production_sweep requires production algorithms"))
+    _validate_solver_capabilities(production_options.algorithms, domain_adaptation, voltage_values)
     _validate_production_checkpoint_prefix(checkpoint_prefix)
     resume_from_checkpoints &&
         !save_full_state &&
@@ -145,13 +182,8 @@ function run_production_sweep(
             )
             point_started = time_ns()
             try
-                problem = retarget_problem(
-                    base_problem;
-                    V_period = voltage,
-                    Tᴸ = temperature,
-                    Tᴸᴼ = Tᴸᴼ_of_Tᴸ(temperature),
-                    energy_shift = production_options.algorithms.energy_shift,
-                )
+                axes = _sweep_axes(base_problem.physical, voltage, temperature, Tᴸᴼ_of_Tᴸ(temperature))
+                problem = _retarget_point(base_problem, production_options.algorithms, axes)
                 cache = retarget_production_cache(base_cache, problem)
                 checkpoint =
                     save_full_state ?
@@ -166,17 +198,28 @@ function run_production_sweep(
                 resume_scba = false
                 initial_Uᴴ = previous === nothing ? nothing : previous.Uᴴ
                 initial_scba = previous === nothing ? nothing : previous.scba
-                if resume_from_checkpoints && isfile(checkpoint)
+                source = point_start === nothing ? nothing :
+                    point_start(problem, it, iv, resume_from_checkpoints)
+                recovery = source === nothing ? checkpoint : source.path
+                if resume_from_checkpoints && (source !== nothing || isfile(recovery))
                     restart = load_production_restart(
-                        checkpoint,
+                        recovery,
                         problem;
-                        incompatible = incompatible_checkpoint,
+                        incompatible = source === nothing ? incompatible_checkpoint : :error,
                         strict_build,
+                        archive_sha256 = source === nothing ? nothing : source.sha256,
                         algorithms = production_options.algorithms,
                         solver_options = options,
                     )
                     if restart !== nothing
-                        if restart.transition !== nothing
+                        if source !== nothing
+                            if restart.transition === nothing
+                                restart.completed || source.restore_history(restart)
+                            else
+                                restart.transition["previous_checkpoint"] = relpath(recovery, output_directory)
+                            end
+                            restart.completed && (checkpoint = recovery)
+                        elseif restart.transition !== nothing
                             original = checkpoint * ".prior-" * restart.transition["checkpoint_sha256"] * ".h5"
                             isfile(original) || hardlink(checkpoint,original)
                             _verify_production_checkpoint(original) == restart.transition["checkpoint_sha256"] ||
@@ -189,7 +232,7 @@ function run_production_sweep(
                         initial_outer_history = restart.outer_history
                         resume_scba = restart.resume_scba
                         production_options.event_sink === nothing &&
-                            @info("Resuming $point_label from $(basename(checkpoint))")
+                            @info("Resuming $point_label from $(relpath(recovery, output_directory))")
                     end
                 end
                 production_options.event_sink === nothing && @info(
@@ -344,8 +387,9 @@ function run_production_sweep(
                         production_options,
                         :point,
                         true;
-                        status = (solution.converged || solution.status === :approximate) ?
-                                 :completed : :incomplete,
+                        status = solution.converged ? :completed :
+                                 solution.status === :approximate ? :completed_with_warnings :
+                                 :incomplete,
                         iteration = point_index,
                         total = total_points,
                         metrics = SolverMetric(
@@ -381,6 +425,7 @@ function run_production_sweep(
                     solution.scba.quality === :strictly_converged ? solution : nothing
             catch error
                 error isa InterruptException && rethrow()
+                error isa _NativePhasePressure && rethrow()
                 fail_fast && rethrow()
                 failure = Dict{String,Any}(
                     "code"=>"CASE_FAILED",
@@ -436,7 +481,7 @@ function run_production_sweep(
             production_options,
             :sweep,
             true;
-            status = :completed,
+            status = _sweep_process_status(records),
             iteration = total_points,
             total = total_points,
             metrics = SolverMetric(:points, total_points),

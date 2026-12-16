@@ -91,13 +91,18 @@ def scientific_plan(value: object) -> Object:
             or plan.get('model_revision') != 'transport-contract-v3'):
         raise ContractError('unsupported scientific plan', 'incompatible_contract')
     implementation = object_value(plan.get('implementation'), 'implementation')
-    if set(implementation) != {'core', 'runner'}:
+    if set(implementation) - {'toolchain'} != {'core', 'runner'}:
         raise ContractError('implementation requires core and runner identities')
-    for role, value in implementation.items():
-        identity = object_value(value, role)
-        for field in ('version', 'uuid', 'source_tree_sha256'):
+    if 'toolchain' in implementation:
+        object_value(implementation['toolchain'], 'toolchain')
+    for role in ('core', 'runner'):
+        identity = object_value(implementation[role], role)
+        for field in ('version', 'uuid'):
             string(identity, field)
-        if re.fullmatch(r'[0-9a-f]{64}', string(identity, 'source_tree_sha256')) is None:
+        if 'source_tree_sha256' not in identity:
+            if identity.get('source_status') not in ('unknown', 'working_copy_unverified'):
+                raise ContractError(f'{role} has no declared source status')
+        elif re.fullmatch(r'[0-9a-f]{64}', string(identity, 'source_tree_sha256')) is None:
             raise ContractError(f'{role} source identity requires a SHA-256 digest')
     for field in ('root_definition_id', 'name', 'fingerprint'):
         string(plan, field)
@@ -114,6 +119,26 @@ def scientific_plan(value: object) -> Object:
     points = cast(list[Object], plan['points'])
     if len(points) != plan['computation_count']:
         raise ContractError('plan computation_count disagrees with points')
+    executions = cast(list[Object], plan['executions'])
+    if any('point_ids' in e for e in executions) or any('execution_id' in p for p in points):
+        members: dict[str, list[str]] = {string(row, 'id'): [] for row in executions}
+        for point in points:
+            owner = string(point, 'execution_id')
+            if owner not in members:
+                raise ContractError('plan point has an unknown execution')
+            members[owner].append(string(point, 'id'))
+        for execution in executions:
+            if execution.get('point_ids') != members[string(execution, 'id')]:
+                raise ContractError('plan execution point IDs differ in order or multiplicity')
+    if any('branch_id' in point for point in points):
+        branches = {}
+        for point in points:
+            branch = string(point, 'branch_id')
+            key = (point['temperature_K'], point['lo_temperature_K'], string(point, 'branch'))
+            expected_key, count = branches.get(branch, (key, 0))
+            if expected_key != key or integer(point, 'order', 1) != count + 1:
+                raise ContractError('physical branch crosses thermostats or has inconsistent order')
+            branches[branch] = (key, count + 1)
     return plan
 
 

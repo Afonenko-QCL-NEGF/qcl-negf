@@ -101,6 +101,7 @@ QCLNEGFRunner.configured_resource_plan
 ```@docs
 QCLNEGFRunner.freeze_linked_input
 QCLNEGFRunner.resolve_linked_study
+QCLNEGFRunner.run_equilibrium
 ```
 
 ## Адаптер численного решателя

@@ -170,7 +170,7 @@ function load_resolved_configuration_envelope(path)
     return configuration
 end
 
-function _verify_recovery_reference(path, envelope)
+function _verify_recovery_reference(path, envelope; physical_record=nothing)
     get(envelope, "contract_set", nothing)==_RESULT_CONTRACT_SET ||
         throw(ArgumentError("unsupported recovery contract set"))
     get(envelope, "schema", nothing)=="qcl-negf-recovery-reference-v1" ||
@@ -180,8 +180,12 @@ function _verify_recovery_reference(path, envelope)
         throw(ArgumentError("recovery must reference its canonical physics payload"))
     physical=joinpath(dirname(path), "physics.h5")
     islink(physical) && throw(ArgumentError("recovery payload cannot be a symbolic link"))
-    filesize(physical)==payload["bytes"] &&
-    bytes2hex(open(sha256, physical))==payload["sha256"] ||
+    # When verifying a whole commit the physical artifact is hashed in the
+    # artifact loop. Check the reference against that exact record.
+    matches = physical_record === nothing ?
+              bytes2hex(open(sha256, physical))==payload["sha256"] :
+              all(k -> physical_record[k]==payload[k], ("path","bytes","sha256"))
+    filesize(physical)==payload["bytes"] && matches ||
         throw(ArgumentError("recovery payload identity differs"))
     h5open(physical, "r") do file
         String(read_attribute(file["metadata"], "checkpoint_boundary")) ==
@@ -359,6 +363,7 @@ function save_analysis_physics(
     path::AbstractString,
     solution::NEGFSolution;
     identity = Dict{String,Any}(),
+    algorithms = nothing,
     scientific_status = _solution_point_status(_point_process(solution), solution),
 )
     problem=solution.problem
@@ -396,6 +401,9 @@ function save_analysis_physics(
         attributes(metadata)["current_convention"]="positive electron flow toward +z"
         attributes(metadata)["energy_reference"]="absolute physical energy = scaled energy * E0 + E_ref"
         metadata["identity_json"]=sprint(_light_json, identity)
+        if haskey(solution.observables, :operating_point)
+            metadata["operating_point_json"] = sprint(_light_json, solution.observables[:operating_point])
+        end
         _persist_model_scope!(metadata, solution)
         metadata["capabilities_json"]=sprint(
             _light_json,
@@ -408,14 +416,12 @@ function save_analysis_physics(
         metadata["model_identity_yaml"]=YAML.write(
             Dict(String(k)=>v for (k, v) in pairs(physical_model_identity(problem.models))),
         )
+        contract = _checkpoint_contract(solution, algorithms)
         metadata["solver_contract_yaml"]=YAML.write(
-            get(
-                solution.observables,
-                :restart_contract,
-                _solver_restart_contract(solution.options, AlgorithmOptions()),
-            ),
+            contract === nothing ? Dict("status"=>"not_recorded") : contract,
         )
         metadata["temperature_K"]=_kelvin(problem.physical.Tᴸ)
+        metadata["lo_temperature_K"]=_kelvin(problem.physical.Tᴸᴼ)
         metadata["voltage_per_period_V"]=_volts_per_metre(problem.physical.F_bias)*_metres(
             period_length(problem.physical),
         )
@@ -682,7 +688,7 @@ function commit_point_artifacts(
         push!(artifacts, recovery)
         if analysis
             path=joinpath(stage, "analysis.h5")
-            save_analysis_physics(path, solution; identity, scientific_status)
+            save_analysis_physics(path, solution; identity, algorithms, scientific_status)
             push!(
                 artifacts,
                 _artifact_record(
@@ -745,7 +751,7 @@ function commit_point_artifacts(
             "generation"=>generation,
             "identity"=>identity,
             "physics_ready"=>true,
-            "checkpoint_ready"=>true,
+            "checkpoint_ready"=>_checkpoint_contract(solution, algorithms) !== nothing,
             "presentation_ready"=>false,
             "scientific_status"=>scientific_status,
             "history_boundary"=>history_boundary,
@@ -799,6 +805,9 @@ function commit_point_artifacts(
         _observability_atomic_text(joinpath(stage, "commit.json")) do io
             _light_json(io, commit)
         end
+        # Check the serialized envelope and native metadata while the files
+        # are still private. The digests were taken on the closed payloads.
+        _verify_point_artifacts(joinpath(stage, "commit.json"), artifacts)
         _prepare_generation!(stage)
         mv(stage, final; force = false)
         _sync_artifact_directory(root)
@@ -821,8 +830,59 @@ function commit_point_artifacts(
     end
 end
 
+"""Проверить малый указатель на поколение до допуска загрузки тяжёлых массивов."""
+function _current_point_commit(directory::AbstractString)
+    root = joinpath(abspath(directory), "artifacts")
+    reference = joinpath(root, "current.json")
+    isfile(reference) || return nothing
+    !islink(root) && !islink(reference) ||
+        throw(ArgumentError("checkpoint pointer cannot be a symbolic link"))
+    pointer = YAML.load_file(reference; dicttype=Dict{String,Any})
+    generation = get(pointer, "generation", nothing)
+    generation isa Integer && !(generation isa Bool) && generation > 0 ||
+        throw(ArgumentError("invalid checkpoint generation"))
+    name = "generation-" * lpad(string(generation), 6, '0')
+    get(pointer, "schema", nothing) == "qcl-negf.artifact-pointer.v2" &&
+    get(pointer, "contract_set", nothing) == _RESULT_CONTRACT_SET &&
+    get(pointer, "commit_path", nothing) == name * "/commit.json" ||
+        throw(ArgumentError("invalid checkpoint pointer"))
+    path = joinpath(root, name, "commit.json")
+    !islink(dirname(path)) && !islink(path) && isfile(path) ||
+        throw(ArgumentError("invalid checkpoint envelope path"))
+    bytes = read(path)
+    digest = bytes2hex(sha256(bytes))
+    digest == get(pointer, "sha256", nothing) ||
+        throw(ArgumentError("checkpoint commit SHA-256 differs from durable pointer"))
+    commit = YAML.load(String(bytes); dicttype=Dict{String,Any})
+    get(commit, "schema", nothing) == POINT_COMMIT_SCHEMA &&
+    get(commit, "contract_set", nothing) == _RESULT_CONTRACT_SET &&
+    get(commit, "generation", nothing) === generation &&
+    get(commit, "checkpoint_ready", false) === true ||
+        throw(ArgumentError("checkpoint pointer and generation disagree"))
+    return (; path, commit, sha256=digest)
+end
+
 """Проверяет идентификаторы неизменяемых артефактов и метаданные формата. Научная приёмка оценивается отдельно."""
-function verify_point_artifacts(commit_path::AbstractString)
+verify_point_artifacts(commit_path::AbstractString) = _verify_point_artifacts(commit_path, nothing)
+
+function _verify_restart_coordinates(file, commit)
+    coordinates = get(commit, "restart_coordinates", nothing)
+    coordinates isa AbstractDict || throw(ArgumentError("missing accepted restart coordinates"))
+    status = String(read_attribute(file["metadata"], "status"))
+    last_iteration(name) = let table=file["convergence/"*name]
+        rows = size(table, 2)
+        rows == 0 ? 0 : Int(table[1, rows])
+    end
+    outer = last_iteration("outer")
+    get(coordinates, "solver_status", nothing) == status &&
+    get(coordinates, "last_inner", nothing) === last_iteration("scba") &&
+    get(coordinates, "last_completed_outer", nothing) === outer &&
+    get(coordinates, "outer_iteration", nothing) === outer + (status == "running_scba") ||
+        throw(ArgumentError("restart coordinates differ from the committed physical history"))
+    return nothing
+end
+
+function _verify_point_artifacts(commit_path, staged_artifacts)
     commit=YAML.load_file(commit_path; dicttype = Dict{String,Any})
     get(commit, "schema", nothing)==POINT_COMMIT_SCHEMA ||
         throw(ArgumentError("unknown result commit schema"))
@@ -832,8 +892,28 @@ function verify_point_artifacts(commit_path::AbstractString)
         throw(ArgumentError("obsolete point scientific acceptance field"))
     scientific_status = _validate_point_scientific_status(get(commit, "scientific_status", nothing))
     root=dirname(abspath(commit_path))
+    generation = get(commit, "generation", nothing)
+    generation isa Integer && !(generation isa Bool) && generation > 0 ||
+        throw(ArgumentError("invalid point generation"))
+    if startswith(basename(root), "generation-")
+        basename(root) == "generation-" * lpad(string(generation), 6, '0') ||
+            throw(ArgumentError("point generation differs from its directory"))
+    end
+    artifacts = commit["artifacts"]
+    staged_artifacts === nothing || staged_artifacts == artifacts ||
+        throw(ArgumentError("serialized artifact list differs from the staged records"))
+    !isempty(artifacts) && allunique(a["role"] for a in artifacts) &&
+        allunique(a["path"] for a in artifacts) ||
+        throw(ArgumentError("point commit requires unique artifact paths and roles"))
+    physical = findfirst(a -> a["role"] == "physics.full", artifacts)
+    if get(commit, "checkpoint_ready", false)
+        physical !== nothing && any(a -> a["role"] == "recovery", artifacts) ||
+            throw(ArgumentError("checkpoint commit lacks its physical payload or recovery reference"))
+    end
     history_boundary = nothing
-    for artifact in commit["artifacts"]
+    for artifact in artifacts
+        get(artifact, "identity", nothing) == commit["identity"] ||
+            throw(ArgumentError("point artifact identity differs from commit"))
         schema=String(artifact["schema"])
         expected_role=schema=="qcl-negf-recovery-reference-v1" ? "recovery" :
                       schema=="qcl-negf-resolved-configuration-v3" ? "model" :
@@ -859,7 +939,7 @@ function verify_point_artifacts(commit_path::AbstractString)
         islink(path) && throw(ArgumentError("point artifact cannot be a symbolic link"))
         filesize(path)==artifact["bytes"] ||
             throw(ArgumentError("artifact byte count differs"))
-        bytes2hex(open(sha256, path))==artifact["sha256"] ||
+        staged_artifacts !== nothing || bytes2hex(open(sha256, path))==artifact["sha256"] ||
             throw(ArgumentError("artifact digest differs"))
         if artifact["media_type"]=="application/x-hdf5"
             h5open(path, "r") do file
@@ -867,8 +947,13 @@ function verify_point_artifacts(commit_path::AbstractString)
                 schema=artifact["schema"]
                 if schema in ("qcl-negf-checkpoint-v4", "qcl-negf-physics-v4")
                     _require_native_scba_tables(file["convergence"])
+                    _verify_restart_coordinates(file, commit)
+                    YAML.load(read(file["metadata/point_identity_json"])) == commit["identity"] ||
+                        throw(ArgumentError("checkpoint identity differs from commit"))
                 elseif schema=="qcl-negf-physics-analysis-v4"
                     _require_native_scba_tables(file["diagnostics"])
+                    YAML.load(read(file["metadata/identity_json"])) == commit["identity"] ||
+                        throw(ArgumentError("analysis identity differs from commit"))
                     haskey(file, "metadata/scientific_status_json") ||
                         throw(ArgumentError("analysis payload lacks scientific status"))
                     saved_status=YAML.load(read(file["metadata/scientific_status_json"]))
@@ -888,7 +973,8 @@ function verify_point_artifacts(commit_path::AbstractString)
             if artifact["role"]=="model"
                 load_resolved_configuration_envelope(path)
             elseif artifact["role"]=="recovery"
-                _verify_recovery_reference(path, payload)
+                physical === nothing && throw(ArgumentError("recovery requires physics.full"))
+                _verify_recovery_reference(path, payload; physical_record=artifacts[physical])
             elseif artifact["role"]=="science.comparison"
                 get(payload, "schema", nothing)=="qcl-negf-operator-diagnostics-v4" &&
                 get(payload, "schema_version", nothing)==_CHECKPOINT_SCHEMA_VERSION ||
@@ -1023,17 +1109,27 @@ function _write_optical_group!(file, response)
 end
 
 function save_optical_physics(path, response; source_sha256 = "")
-    h5open(path, "w") do file
-        metadata=create_group(file, "metadata")
-        metadata["toolchain_json"] = sprint(_light_json, _runtime_toolchain_provenance())
-        attributes(metadata)["schema"]="qcl-negf-optical-v4"
-        attributes(metadata)["schema_version"]=_CHECKPOINT_SCHEMA_VERSION
-        attributes(metadata)["contract_set"]=_RESULT_CONTRACT_SET
-        attributes(metadata)["artifact_role"]="physics.analysis"
-        attributes(metadata)["source_sha256"]=source_sha256
-        _write_optical_group!(file, response)
-        _annotate_physics_tree!(file)
-        _attach_native_dimensions!(file)
+    directory = dirname(abspath(path))
+    temporary, stream = mktemp(directory)
+    close(stream)
+    try
+        h5open(temporary, "w") do file
+            metadata=create_group(file, "metadata")
+            metadata["toolchain_json"] = sprint(_light_json, _runtime_toolchain_provenance())
+            attributes(metadata)["schema"]="qcl-negf-optical-v4"
+            attributes(metadata)["schema_version"]=_CHECKPOINT_SCHEMA_VERSION
+            attributes(metadata)["contract_set"]=_RESULT_CONTRACT_SET
+            attributes(metadata)["artifact_role"]="physics.analysis"
+            attributes(metadata)["source_sha256"]=source_sha256
+            _write_optical_group!(file, response)
+            _annotate_physics_tree!(file)
+            _attach_native_dimensions!(file)
+        end
+        _sync_artifact_file(temporary)
+        _atomic_replace_file(temporary, path)
+        _sync_artifact_directory(directory)
+    finally
+        isfile(temporary) && rm(temporary; force=true)
     end
     return path
 end

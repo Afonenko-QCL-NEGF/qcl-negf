@@ -32,6 +32,10 @@ function _freeze_configuration(config::ResolvedRunConfiguration)
         ]
     end
 
+    if hasproperty(config.solver.tolerances, :equilibrium_current_A_m2)
+        data["solver"]["tolerances"]["equilibrium_current_A_m2"] =
+            config.solver.tolerances.equilibrium_current_A_m2
+    end
     convergence = config.solver.convergence
     convergence_data = data["solver"]["convergence"]
     convergence_data["mode"] = String(convergence.mode)
@@ -53,7 +57,7 @@ function _freeze_configuration(config::ResolvedRunConfiguration)
         data["kernel_construction"]["longitudinal_relative_tolerance"] =
             config.kernels.longitudinal_relative_tolerance
     end
-    for field in (:occupation_normalization, :embedding, :embedding_periods)
+    for field in (:occupation_normalization, :embedding, :embedding_periods, :elastic_retarded)
         data["algorithms"][String(field)] = _frozen_scalar(getproperty(config.algorithms, field))
     end
     for field in (:debug_hdf5, :light_max_space_points, :light_max_energy_points,

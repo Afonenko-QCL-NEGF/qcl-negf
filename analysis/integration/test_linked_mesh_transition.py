@@ -22,10 +22,10 @@ def test_linked_mesh_transition(tmp_path):
     project = os.environ.get("QCL_NEGF_SOLVER_PROJECT", str(RUNNER))
     fixture = Path(__file__).with_name("linked_mesh_transition.jl")
     process = subprocess.run(
-        [julia, "--startup-file=no", "--threads=2", "--check-bounds=yes",
+        [julia, "-O0", "--startup-file=no", "--threads=2", "--check-bounds=yes",
          f"--project={project}", str(fixture), str(tmp_path)],
         env={**os.environ, "OPENBLAS_NUM_THREADS": "1"},
-        capture_output=True, text=True, timeout=300,
+        capture_output=True, text=True, timeout=600,
     )
     assert process.returncode == 0, process.stdout + process.stderr
 

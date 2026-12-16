@@ -1,13 +1,22 @@
 const SCIENTIFIC_PLAN_SCHEMA = "qcl-negf-scientific-plan-v3"
 const SCIENTIFIC_MODEL_REVISION = "transport-contract-v3"
 
-function _scientific_implementation(;strict_build=false)
-    identity = strict_build ? _package_source_identity : _package_revision
+function _scientific_implementation(;strict_build=false, executing=false)
+    identity(package) = strict_build ? _package_source_identity(package) :
+        merge(_package_revision(package), _package_source_identity(package))
     implementation = Dict{String,Any}(
         "core" => identity(QCLNEGF),
         "runner" => identity(parentmodule(@__MODULE__)),
     )
-    strict_build && (implementation["toolchain"] = _runtime_toolchain_provenance())
+    if strict_build
+        toolchain = _runtime_toolchain_provenance()
+        if !executing
+            # Planning must not alter the caller's global thread pools.
+            # The executor checks both values inside _with_execution_threads.
+            toolchain["blas_threads"] = toolchain["fftw_threads"] = 1
+        end
+        implementation["toolchain"] = toolchain
+    end
     return implementation
 end
 
@@ -32,6 +41,7 @@ _point_dict(p::ScientificPoint) = Dict(
     "lo_temperature_K"=>p.lo_temperature_K,
     "voltage_per_period_V"=>p.voltage_per_period_V,
     "branch"=>p.branch,
+    "branch_id"=>p.branch_id,
     "order"=>p.order,
     "predecessor_id"=>p.predecessor_id,
     "initialization"=>String(p.initialization),
@@ -62,6 +72,14 @@ function _effective_scientific_inputs(configuration; spatial_mesh=true)
     )
     spatial_mesh && (inputs["spatial_mesh"] = _effective_spatial_mesh(configuration))
     return inputs
+end
+
+function _validate_point_method(config, operation, voltages, continuation)
+    operation === :stationary || return
+    config.algorithms.embedding === :periodic_surface && !all(iszero, voltages) &&
+        throw(ArgumentError("periodic_surface requires zero voltage at every executed point"))
+    continuation && config.execution.solver_backend === :educational &&
+        throw(ArgumentError("educational solves require independent cold starts"))
 end
 
 function _resolved_lo_temperature(definition, configuration, temperature, index)
@@ -321,15 +339,14 @@ function _resolve_scientific_plan(
             inherited_overrides,
         )
         # A queue unit is one independent point or one complete continuation branch.
-        units=definition.policies.voltage.mode===:independent ?
-              [
-            ScientificBranch(b.id, [voltage]) for b in definition.branches for
-            voltage in b.voltages
-        ] : definition.branches
+        independent = definition.policies.voltage.mode === :independent
+        units = independent ?
+            [(b, i, [v]) for b in definition.branches for (i,v) in enumerate(b.voltages)] :
+            [(b, 1, b.voltages) for b in definition.branches]
         for variant in definition.variants,
             repeat = 1:definition.repetitions,
             (temperature_index, T) in enumerate(definition.temperatures),
-            branch in units
+            (branch, first_order, voltages) in units
 
             author_inputs = Dict{String,String}[]
             config=resolve_scientific_configuration(
@@ -341,6 +358,8 @@ function _resolve_scientific_plan(
             )
             _validate_controlled_variant(base, config, variant)
             T_LO = _resolved_lo_temperature(definition, config, T, temperature_index)
+            _validate_point_method(config, definition.operation, voltages,
+                !independent && length(voltages)>1)
             policies = ScientificPolicies(config.solver.convergence.mode,
                 definition.policies.voltage, definition.policies.on_child_failure)
             identity=Dict(
@@ -362,6 +381,18 @@ function _resolve_scientific_plan(
             # after canonicalizing the effective seed used by the solver.
             effective=effective_seed_parameters(config.numerical, config.scales)
             identity["configuration"]["numerical"]["seed_broadening"]="$(effective.effective_eV) eV"
+            # Define the physical curve before splitting it into queue jobs.
+            branch_key = Dict{String,Any}(
+                "inputs"=>_scientific_point_configuration(identity["configuration"]),
+                "device"=>definition.device, "variant"=>variant.id, "repeat"=>repeat,
+                "operation"=>String(definition.operation), "branch"=>identity["branch"],
+                "temperature_K"=>T, "lo_temperature_K"=>T_LO,
+                "continuation"=>String(policies.voltage.mode),
+            )
+            definition.repetitions>1 && (branch_key["inclusion"]=inclusion_id)
+            branch_id=bytes2hex(sha256(canonical_bytes(_canonical_scientific_numbers(branch_key))))
+            identity["branch_id"]=branch_id
+            identity["first_order"]=first_order
             fingerprint=bytes2hex(sha256(canonical_bytes(_canonical_scientific_numbers(identity))))
             if haskey(owners, fingerprint)
                 push!(inclusion.execution_ids, owners[fingerprint])
@@ -370,7 +401,7 @@ function _resolve_scientific_plan(
             execution_id="execution-$(length(executions)+1)"
             ids=String[]
             previous=nothing
-            for (order, V) in enumerate(branch.voltages)
+            for (index, V) in enumerate(voltages)
                 point_id="point-$(length(points)+1)"
                 predecessor=definition.policies.voltage.mode===:independent ? nothing :
                             previous
@@ -383,9 +414,10 @@ function _resolve_scientific_plan(
                         T_LO,
                         V,
                         "T$(temperature_index)/"*branch.id,
-                        order,
+                        first_order+index-1,
                         predecessor,
                         predecessor===nothing ? :cold : :predecessor,
+                        branch_id,
                     ),
                 )
                 push!(ids, point_id)
@@ -410,7 +442,8 @@ function _resolve_scientific_plan(
                     policies,
                     definition.outputs,
                     definition.operation===:stationary ?
-                    scientific_memory_estimate(repository, config) : 0,
+                    scientific_memory_estimate(repository, config) :
+                    _operator_memory_estimate(definition.operation, config),
                     definition.purpose,
                     repeat,
                     definition.operation,
@@ -549,7 +582,7 @@ function _scientific_document(data::AbstractDict)
         ) for execution in data["executions"]
     ]
     points = [
-        Dict(key => value for (key, value) in point if key ∉ ("effective_inputs", "branch"))
+        Dict(key => value for (key, value) in point if key ∉ ("effective_inputs", "branch", "branch_id"))
         for point in data["points"]
     ]
     return _canonical_scientific_numbers(Dict(

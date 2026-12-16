@@ -227,9 +227,14 @@ def validate_native_handle(handle: Any, role: str | None = None,
     if declared_schema is not None and schema != declared_schema:
         raise ValueError("native schema differs from the committed artifact schema")
     if schema == "qcl-negf-physics-analysis-v4":
+        from .transport import check_analysis_quantities
         saved_status = read_native_scientific_status(metadata)
         if scientific_status is not None and saved_status != scientific_status:
             raise ValueError("analysis payload scientific status differs from commit")
+        check_analysis_quantities(handle)
+    if schema == "qcl-negf-physics-v4" or (schema == "qcl-negf-checkpoint-v4" and "grids_dimensionless" in handle):
+        from .transport import check_state_grid
+        check_state_grid(handle)
     parents = {HISTORY_SCHEMA: "", "qcl-negf-physics-analysis-v4": "diagnostics",
                "qcl-negf-checkpoint-v4": "convergence", "qcl-negf-physics-v4": "convergence"}
     if schema in parents:

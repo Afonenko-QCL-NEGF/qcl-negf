@@ -14,8 +14,37 @@ const _NATIVE_PHASE_ADMISSIONS = Dict{String,Dict{String,Any}}()
 struct _NativePhasePressure <: Exception
     evidence::Dict{String,Any}
 end
-Base.showerror(io::IO, error::_NativePhasePressure) =
-    print(io, "phase memory envelope denied before allocation: ", error.evidence["phase"])
+function Base.showerror(io::IO, error::_NativePhasePressure)
+    data = error.evidence
+    print(io, "resource denied before ", data["phase"], " (", data["reason"], ")")
+    if data["reason"] == "checkpoint_disk_bound"
+        print(io, ", required bytes=", data["required_disk_bytes"],
+            ", available bytes=", data["available_disk_bytes"])
+    else
+        print(io, ", required bytes=", data["required_memory_bytes"],
+            ", limit bytes=", data["limit_bytes"])
+    end
+end
+
+function _admit_output_storage(directory, config; slot = _execution_slot())
+    volume = abspath(directory)
+    while !isdir(volume)
+        parent = dirname(volume)
+        parent == volume && throw(ArgumentError("checkpoint volume is unavailable"))
+        volume = parent
+    end
+    # Old immutable generations may have filled the slot since initial
+    # admission. Check one new generation against the remaining capacity.
+    required = _checkpoint_bytes(config)
+    available = _available_disk_bytes(volume, slot)
+    required <= available && return nothing
+    throw(_NativePhasePressure(Dict{String,Any}(
+        "reason" => "checkpoint_disk_bound",
+        "phase" => "checkpoint",
+        "required_disk_bytes" => required,
+        "available_disk_bytes" => available,
+    )))
+end
 
 function _native_phase_journal(directory::String)
     return get!(_NATIVE_PHASE_JOURNALS, directory) do
@@ -101,6 +130,12 @@ function _record_native_phase!(directory::Union{Nothing,String}, event::SolverEv
         "iteration" => event.iteration,
         "stage_path" => String(event.stage),
         "status" => String(event.status),
+        "process_resident_bytes" => _process_resident_bytes(),
+        "available_filesystem_bytes" => Base.Filesystem.diskstat(directory).available,
+        "available_commit_bytes" => _available_commit_bytes(),
+        "julia_threads" => Threads.nthreads(:default),
+        "blas_threads" => BLAS.get_num_threads(),
+        "fftw_threads" => FFTW.get_num_threads(),
     )
     admission=beginning ? journal.admissions[span] : pop!(journal.admissions, span)
     for name in (
@@ -129,58 +164,66 @@ function _record_native_phase!(directory::Union{Nothing,String}, event::SolverEv
     return nothing
 end
 
-"""Ограничить число параллельных задач фиксированным пулом потоков Julia и
-учитывать запас памяти по cgroup v2.
-
-Распределением ресурсов управляет Slurm. При отказе выделения ресурсов
-последнее зафиксированное научное состояние сохраняется через штатный
-механизм обработки исключений.
-"""
+"""Проверить бюджет фазы независимо от включения записи телеметрии."""
 function _native_phase_request(
     directory::Union{Nothing,String};
     proc_root::String = "/proc",
     cgroup_root::String = "/sys/fs/cgroup",
+    hardware = probe_hardware(; proc_root, cgroup_root),
 )
     groups = _cgroup_ancestors(cgroup_root, _process_cgroup_path(proc_root))
+    width = min(Threads.nthreads(:default), hardware.logical_cpus)
     return function (request)
         maximum = Int(request.task_width)
         maximum >= 1 || throw(ArgumentError("phase task width must be positive"))
-        _native_phase_memory_permit!(directory, groups, request)
-        return min(maximum, Threads.nthreads(:default))
+        _native_phase_memory_permit!(directory, groups, request; slot = hardware.slot)
+        return min(maximum, width)
     end
 end
 
-function _native_phase_memory_permit!(directory, groups::Vector{String}, request)
-    directory === nothing && return nothing
+function _native_phase_memory_permit!(
+    directory, groups::Vector{String}, request;
+    slot = _execution_slot(), commit_probe = _available_commit_bytes,
+)
     decision = Dict{String,Any}("memory_admission_mode" => "unavailable")
-    _NATIVE_PHASE_ADMISSIONS[directory] = decision
+    directory === nothing || (_NATIVE_PHASE_ADMISSIONS[directory] = decision)
     burst = get(request, :memory_burst_bytes, nothing)
     burst === nothing && return nothing
-    burst isa Integer && !(burst isa Bool) && burst >= 0 ||
+    burst isa Integer && !(burst isa Bool) && 0 <= burst <= typemax(Int) ||
         throw(ArgumentError("invalid incremental phase memory estimate"))
-    limits = [(group, _resource_integer(_resource_read(joinpath(group, "memory.max"))))
-              for group in groups]
+    limits = [(group, name, _resource_integer(_resource_read(joinpath(group, name))))
+              for group in groups for name in ("memory.max", "memory.high")]
     filter!(entry -> last(entry) != typemax(Int), limits)
-    isempty(limits) && return nothing
     function available()
-        snapshots = [(group, limit, _resource_integer(_resource_read(joinpath(group, "memory.current"))))
-                     for (group, limit) in limits]
-        all(last(item) != typemax(Int) for item in snapshots) ||
-            throw(ArgumentError("finite cgroup limit has unreadable memory.current"))
-        return snapshots[argmin([limit - current for (_, limit, current) in snapshots])]
+        free = _memory_available_from_proc("/proc")
+        free == 0 && (free = Int(Sys.free_memory()))
+        total = Int(Sys.total_memory())
+        snapshots = [("system", total, max(0, total - free))]
+        for (group, name, limit) in limits
+            current = _resource_integer(_resource_read(joinpath(group, "memory.current")))
+            current == typemax(Int) &&
+                throw(ArgumentError("finite cgroup limit has unreadable memory.current"))
+            mode = name == "memory.max" ? "cgroup_v2" : "cgroup_v2_high"
+            push!(snapshots, (mode, limit, current))
+        end
+        slot === nothing || push!(snapshots, ("batch_slot", slot.memory_bytes, _process_resident_bytes()))
+        commit = commit_probe()
+        # A commit observation is a headroom, with no total or current assumed.
+        commit === nothing || push!(snapshots, ("windows_commit_headroom", commit, 0))
+        return argmin(item -> item[2] - item[3], snapshots)
     end
-    _, limit, before = available()
+    mode, limit, before = available()
     current = before
     gc_seconds = 0.0
     if current > limit - burst
         started = time_ns()
         GC.gc(true)
         gc_seconds = (time_ns() - started) * 1e-9
-        _, limit, current = available()
+        mode, limit, current = available()
     end
     permitted = current <= limit - burst
     merge!(decision, Dict(
-        "memory_admission_mode" => "cgroup_v2",
+        "memory_admission_mode" => mode,
         "memory_current_before_bytes" => before,
         "memory_current_after_gc_bytes" => current,
         "memory_effective_current_bytes" => current,
@@ -194,19 +237,22 @@ function _native_phase_memory_permit!(directory, groups::Vector{String}, request
         "schema" => "qcl-negf.phase-pressure.v2",
         "contract_set" => "qcl-negf.results.v1",
         "reason" => "phase_memory_bound",
+        "memory_admission_mode" => mode,
         "phase" => String(get(request, :name, :unknown)),
         "iteration" => get(request, :iteration, 0),
         "current_bytes" => current,
         "incremental_estimate_bytes" => Int(burst),
-        "required_memory_bytes" => current + Int(burst),
+        "required_memory_bytes" => big(current) + burst,
         "limit_bytes" => limit,
         "action" => "pause_before_allocation_restore_last_committed_state",
         "requested_unix" => time(),
         "producer_monotonic_ns" => Int(time_ns()),
     )
-    _observability_atomic_text(joinpath(directory, "resource-pressure.json")) do io
-        _light_json(io, evidence)
-        println(io)
+    if directory !== nothing
+        _observability_atomic_text(joinpath(directory, "resource-pressure.json")) do io
+            _light_json(io, evidence)
+            println(io)
+        end
     end
     throw(_NativePhasePressure(evidence))
 end

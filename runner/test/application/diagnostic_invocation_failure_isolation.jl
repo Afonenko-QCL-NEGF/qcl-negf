@@ -13,11 +13,13 @@ include("../support/configured_study.jl")
     mktempdir() do temporary
         configured = BN._method_configuration(diagnostics, exact, temporary)
         @test !configured.output.fail_fast
+        failures = String[]
         captured = BN._run_diagnostic_invocation(
             configured;
             invocation_kind = :method_repetition,
             identity = "synthetic",
             runner = _ -> error("synthetic diagnostic failure"),
+            failed_invocations = failures,
         )
         @test isfile(captured.failure_path)
         @test isfile(captured.sweep.summary_path)
@@ -28,6 +30,27 @@ include("../support/configured_study.jl")
         failure_csv = read(captured.failure_path, String)
         @test occursin("synthetic diagnostic failure", failure_csv)
         @test occursin("execution_failed,invalid", failure_csv)
+        @test failures == ["method_repetition/synthetic"]
+        for (kind, name) in ((:method_repetition, "dense/repetition_2"),
+                             (:convergence_grid, "energy_49"), (:convergence_grid, "energy_97"))
+            BN._run_diagnostic_invocation(
+                configured; invocation_kind = kind, identity = name,
+                runner = _ -> captured, failed_invocations = failures,
+            )
+        end
+        @test failures == [
+            "method_repetition/synthetic", "method_repetition/dense/repetition_2",
+            "convergence_grid/energy_49", "convergence_grid/energy_97",
+        ]
+        empty!(failures)
+        incomplete = (status = :max_iterations, metrics = Dict{Symbol,Float64}())
+        for config in (configured, exact)
+            BN._run_diagnostic_invocation(
+                config; invocation_kind = :method_repetition, identity = "incomplete",
+                runner = _ -> (sweep=(records=[incomplete],),), failed_invocations = failures,
+            )
+        end
+        @test failures == ["method_repetition/incomplete/optical_response_unavailable"]
 
         @test_throws InterruptException BN._run_diagnostic_invocation(
             configured;

@@ -20,7 +20,7 @@ from qcl_negf_contracts.artifacts import CONTRACT_SET
 
 from .presentation import atomic_json, inside, read_contract_json
 
-RENDERER_REVISION = "qcl-negf-materialized-v4.1"
+RENDERER_REVISION = "qcl-negf-materialized-v4.2"
 CONVERGENCE_REFERENCES = ((1e-4, "10⁻⁴"), (1e-6, "10⁻⁶"), (1e-8, "10⁻⁸"))
 COLORS = ("#176d52", "#a43b31", "#365b9e", "#8a651d", "#7b488c")
 MAX_CURVE_POINTS = 4096
@@ -350,16 +350,6 @@ def materialize(generation: Path, commit: dict[str, Any], commit_hash: str, dest
             item = record[name]
             if not isinstance(item, h5py.Dataset):
                 raise ValueError(f"{name} must be a native dataset")
-            expected_axes = {"axes/z_nm": "z", "axes/energy_eV": "E", "axes/k_per_nm": "k",
-                             "observables/spatial_energy_density": "E,z", "observables/spectral": "E,k",
-                             "observables/occupied_spectral": "E,k", "basis/effective_wavefunctions/real": "z,state"}.get(name)
-            if name.startswith("observables/potential_") or name == "observables/density_per_m3":
-                expected_axes = "z"
-            if expected_axes and (item.ndim != len(expected_axes.split(",")) or _text(item.attrs.get("logical_axis_order", "")) != expected_axes):
-                raise ValueError(f"{name} has missing or inconsistent logical axis annotation")
-            shape = _text(item.attrs.get("logical_shape", ""))
-            if shape and tuple(int(size) for size in shape.split(",")) != item.shape:
-                raise ValueError(f"{name} logical shape disagrees with its stored shape")
             return np.asarray(item[...])
         for field in ("validation", "positivity"):
             key_path = f"diagnostics/{field}_json"
@@ -430,28 +420,54 @@ def materialize_series(points: list[dict[str, Any]], destination: Path) -> list[
     """Render scalar currents with continuous lines reserved for stationary candidates."""
     from qcl_negf_contracts.messages import point_scientific_status
 
-    groups: dict[tuple[str, Any, Any], list[dict[str, Any]]] = {}
+    groups: dict[tuple, list[dict[str, Any]]] = {}
+    seen = set()
     for point in points:
+        if point["id"] in seen:
+            raise ValueError("duplicate point ID in series")
+        seen.add(point["id"])
         coordinates = point.get("coordinates") or {}
-        if point.get("observables", {}).get("current_density_A_per_m2") is None:
-            continue
-        key = (point.get("execution_id", "unknown"), coordinates.get("temperature_K"), coordinates.get("branch"))
+        branch = coordinates.get("branch_id")
+        legacy = branch is None
+        if legacy:
+            branch = point["execution_id"]
+        if not isinstance(branch, str) or not branch:
+            raise ValueError("missing physical branch identity")
+        key = (legacy, branch, coordinates["temperature_K"], coordinates.get("lo_temperature_K"), coordinates["branch"])
         groups.setdefault(key, []).append(point)
     curves = []
-    for key, rows in groups.items():
-        rows.sort(key=lambda p: p["coordinates"].get("order", 0))
-        xs = [p["coordinates"]["voltage_per_period_V"] for p in rows]
-        statuses = [point_scientific_status(row, process=row.get("status")) for row in rows]
-        candidates = [status["process"] == "completed" and status["physical_candidate"] == "passed"
-                      for status in statuses]
-        ys = [p["observables"]["current_density_A_per_m2"] if candidate else float("nan")
-              for p, candidate in zip(rows, candidates, strict=True)]
-        curves.append((f"{key[0]} · {key[1]} K · {key[2]}", xs, ys))
-        for point, candidate in zip(rows, candidates, strict=True):
+    for (legacy, branch, lattice, lo, direction), rows in groups.items():
+        rows.sort(key=lambda p: p["coordinates"]["order"])
+        xs, ys = [], []
+        previous = None
+        for point in rows:
+            coordinates = point["coordinates"]
+            order = coordinates["order"]
+            if type(order) is not int or previous == order:
+                raise ValueError("invalid or duplicate order in physical branch")
+            if previous is not None and order != previous + 1:
+                xs.append(math.nan)
+                ys.append(math.nan)
+            previous = order
+            voltage = coordinates["voltage_per_period_V"]
+            status = point_scientific_status(point, process=point.get("status"))
+            current = point.get("observables", {}).get("current_density_A_per_m2")
+            candidate = (status["process"] in ("completed", "completed_with_warnings")
+                         and status["iterative_convergence"] == "passed"
+                         and status["physical_candidate"] == "passed")
+            xs.append(voltage)
+            ys.append(current if candidate and current is not None else math.nan)
+            if current is None:
+                continue
+            if type(current) not in (int, float) or not math.isfinite(current):
+                raise ValueError("invalid scalar current in series")
             if not candidate:
                 curves.append((f"{point['id']} · стационарность не подтверждена",
-                               [point["coordinates"]["voltage_per_period_V"]],
-                               [point["observables"]["current_density_A_per_m2"]]))
+                               [voltage], [current]))
+        if any(math.isfinite(value) for value in ys):
+            scope = "только одно исполнение · " if legacy else ""
+            temperatures = f"{lattice} K" + (f" · LO {lo} K" if lo is not None else "")
+            curves.append((f"{scope}{branch} · {temperatures} · {direction}", xs, ys))
     if not curves:
         return []
     render_key = hashlib.sha256(json.dumps(points, sort_keys=True, ensure_ascii=False, allow_nan=False).encode() + CONTRACT_SET.encode() + RENDERER_REVISION.encode()).hexdigest()

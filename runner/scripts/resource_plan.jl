@@ -59,14 +59,16 @@ function main(arguments)
     options = parse_arguments(arguments)
     configuration = load_run_configuration(options.configuration)
     hardware = probe_hardware()
-    plan, calibration = calibrate_execution_plan(
-        configuration;
+    resource = configured_resource_plan(
+        configuration,
+        options.configuration;
         hardware,
         run_benchmark = options.benchmark,
         maximum_seconds = options.maximum_seconds,
         repetitions = options.repetitions,
     )
-    destination = save_resource_diagnostics(options.output, plan; calibration)
+    (; plan, calibration, campaign) = resource
+    destination = save_resource_diagnostics(options.output, plan; calibration, campaign)
     println("Resource diagnostics: ", destination)
     println(
         "CPU: ",
@@ -80,7 +82,7 @@ function main(arguments)
         plan.memory_budget_bytes,
         " bytes; ",
         "estimated peak: ",
-        plan.estimated_peak_bytes,
+        campaign["maximum_estimated_peak_bytes"],
         " bytes",
     )
     println(

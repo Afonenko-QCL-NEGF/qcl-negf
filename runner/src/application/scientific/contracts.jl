@@ -61,6 +61,7 @@ struct ScientificPoint
     lo_temperature_K::Float64
     voltage_per_period_V::Float64
     branch::String
+    branch_id::String
     order::Int
     predecessor_id::Union{Nothing,String}
     initialization::Symbol
@@ -74,6 +75,7 @@ struct ScientificPoint
         order::Int,
         predecessor::Union{Nothing,String},
         initialization::Symbol,
+        branch_id::String = execution,
     )
         _scientific_identity(id, "point id")
         _scientific_identity(execution, "execution id")
@@ -93,6 +95,7 @@ struct ScientificPoint
             Float64(T_LO),
             Float64(V),
             branch,
+            _scientific_identity(branch_id, "branch id"),
             order,
             predecessor,
             initialization,
@@ -173,8 +176,8 @@ struct ScientificPointResult
     execution_id::String
     attempt::Int
     coordinates::NamedTuple{
-        (:temperature_K, :voltage_per_period_V, :branch, :order),
-        Tuple{Float64,Float64,String,Int},
+        (:temperature_K, :lo_temperature_K, :voltage_per_period_V, :branch, :branch_id, :order),
+        Tuple{Float64,Float64,Float64,String,String,Int},
     }
     initialization::NamedTuple{
         (:kind, :source_point_id, :checkpoint, :fallback_reason),

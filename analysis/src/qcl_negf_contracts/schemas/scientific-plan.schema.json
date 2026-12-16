@@ -323,6 +323,10 @@
             "type": "string",
             "minLength": 1
           },
+          "branch_id": {
+            "type": "string",
+            "minLength": 1
+          },
           "order": {
             "type": "integer",
             "minimum": 1

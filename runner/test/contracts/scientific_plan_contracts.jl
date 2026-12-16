@@ -187,7 +187,7 @@ end
         @test only(first["points"])["effective_inputs"]["lo_temperature_K"] == 200
         @test only(first["points"])["effective_inputs"]["axes_applied"] === false
         @test only(first["points"])["effective_inputs"]["axis_source"] == "fixed_operator_fixture"
-        @test !haskey(first["implementation"]["core"], "source_tree_sha256")
+        @test length(first["implementation"]["core"]["source_tree_sha256"]) == 64
         @test haskey(first["implementation"]["core"], "source_status")
         strict = scientific_plan_dict(resolve_scientific_plan(definition;
             base_directory=directory,strict_build=true))

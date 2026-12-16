@@ -221,21 +221,20 @@ function _configured_execution_resource_plan(
     profile_root::AbstractString;
     hardware::HardwareProfile = probe_hardware(),
     run_benchmark::Bool = false,
+    maximum_seconds::Real = 5.0,
+    repetitions::Integer = 3,
 )
     cases = _configured_resource_cases(configuration, profile_root)
     plans = ExecutionPlan[]
     calibrations = ExecutionCalibrationReport[]
     estimates = Int[]
     for case in cases
-        plan, calibration = calibrate_execution_plan(case.configuration; hardware)
-        effective = _configuration_with_execution_plan(case.configuration, plan)
-        # The educational schedule reports no production scheduling estimate.
-        # It still uses the common allocation guard before building the model.
-        estimate =
-            _configured_production_estimate(effective, effective.production).peak_bytes
+        plan, calibration = calibrate_execution_plan(
+            case.configuration; hardware, maximum_seconds, repetitions,
+        )
         push!(plans, plan)
         push!(calibrations, calibration)
-        push!(estimates, estimate)
+        push!(estimates, plan.estimated_peak_bytes)
     end
     worst = argmax(estimates)
     if run_benchmark
@@ -245,11 +244,10 @@ function _configured_execution_resource_plan(
             cases[worst].configuration;
             hardware,
             run_benchmark = true,
+            maximum_seconds,
+            repetitions,
         )
-        effective =
-            _configuration_with_execution_plan(cases[worst].configuration, plans[worst])
-        estimates[worst] =
-            _configured_production_estimate(effective, effective.production).peak_bytes
+        estimates[worst] = plans[worst].estimated_peak_bytes
         worst = argmax(estimates)
     end
     entries = Dict{String,Any}[]

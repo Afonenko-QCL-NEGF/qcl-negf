@@ -112,7 +112,7 @@ include("../support/common.jl")
     @test manual.requested_strategy == :manual
     @test manual.worker_count == oracle.production.worker_count
     @test manual.blas_threads == oracle.execution.blas_threads
-    @test manual.estimated_peak_bytes == 0
+    @test 0 < manual.estimated_peak_bytes <= manual.memory_budget_bytes
     manual_configuration, _ = resolve_execution_strategy(oracle; hardware)
     @test manual_configuration === oracle
 

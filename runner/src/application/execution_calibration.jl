@@ -44,8 +44,10 @@ function _calibration_problem_shape(
     Nb = min(configuration.numerical.N_b, 6)
     Nk = min(configuration.numerical.N_k, 16)
     chunk = max(1, min(plan.energy_chunk, 16))
-    target_workers = plan.parallel_backend === :threads ? max(1, plan.worker_count) : 1
-    NE = min(configuration.numerical.N_E, max(64, min(512, 2 * target_workers * chunk)))
+    # All candidates see exactly the same operator and energy range. Only
+    # chunking and the division of work may vary between measurements.
+    pool = min(plan.hardware.julia_threads, plan.hardware.logical_cpus)
+    NE = min(configuration.numerical.N_E, clamp(32 * pool, 64, 512))
     return NE, Nk, Nb, chunk
 end
 
@@ -66,16 +68,24 @@ end
 
 function _benchmark_execution_candidate(
     configuration::ResolvedRunConfiguration,
-    plan::ExecutionPlan;
+    plan::ExecutionPlan,
+    inputs,
+    reference;
     deadline::Float64,
     repetitions::Int,
 )
     NE, Nk, Nb, chunk = _calibration_problem_shape(configuration, plan)
-    operator, green, weights = _calibration_arrays(NE, Nk, Nb)
+    operator, green, weights = inputs
     times = Float64[]
     output_norm = NaN
     note = "bounded synthetic dense contraction; E1 scheduling only"
     BLAS.set_num_threads(plan.blas_threads)
+    BLAS.get_num_threads() == plan.blas_threads ||
+        throw(ArgumentError("calibration BLAS threads differ from the requested plan"))
+    plan.worker_count <= Threads.nthreads(:default) ||
+        throw(ArgumentError("calibration requires a larger Julia default pool"))
+    # Round-off in a dense dot product scales with the contracted dimension.
+    tolerance = 64eps(Float64) * Nk * Nb^2
     if time() < deadline
         warm_output = production_static_contraction(
             operator,
@@ -87,6 +97,8 @@ function _benchmark_execution_candidate(
             worker_count = plan.worker_count,
         )
         output_norm = sqrt(sum(abs2, warm_output))
+        isapprox(warm_output, reference; rtol = tolerance, atol = 0.0) ||
+            throw(ArgumentError("warm-up differs from serial calibration reference"))
     end
     for _ = 1:repetitions
         time() >= deadline && break
@@ -103,6 +115,8 @@ function _benchmark_execution_candidate(
         )
         elapsed = (time_ns() - started) * 1e-9
         push!(times, elapsed)
+        isapprox(output, reference; rtol = tolerance, atol = 0.0) ||
+            throw(ArgumentError("result differs from serial calibration reference"))
         output_norm = sqrt(sum(abs2, output))
         isfinite(output_norm) || break
     end
@@ -204,8 +218,12 @@ function calibrate_execution_plan(
     started = time()
     deadline = started + Float64(maximum_seconds)
     samples = ExecutionCalibrationSample[]
-    previous_blas_threads = BLAS.get_num_threads()
-    try
+    _with_execution_threads() do
+        NE, Nk, Nb, chunk = _calibration_problem_shape(configuration, analytical)
+        inputs = _calibration_arrays(NE, Nk, Nb)
+        reference = production_static_contraction(
+            inputs..., 1.0; energy_chunk = chunk, parallel_backend = :blas, worker_count = 1,
+        )
         for candidate in candidates
             time() >= deadline && break
             try
@@ -213,7 +231,9 @@ function calibrate_execution_plan(
                     samples,
                     _benchmark_execution_candidate(
                         configuration,
-                        candidate;
+                        candidate,
+                        inputs,
+                        reference;
                         deadline,
                         repetitions = Int(repetitions),
                     ),
@@ -242,8 +262,6 @@ function calibrate_execution_plan(
                 )
             end
         end
-    finally
-        BLAS.set_num_threads(previous_blas_threads)
     end
     accepted = [(index, sample) for (index, sample) in pairs(samples) if sample.accepted]
     reasons = String[]
@@ -254,7 +272,7 @@ function calibrate_execution_plan(
         sort!(accepted; by = item -> item[2].median_seconds)
         winning_index, winner = first(accepted)
         decisive =
-            length(accepted) >= 2 &&
+            length(accepted) == length(candidates) &&
             winner.median_seconds <=
             accepted[2][2].median_seconds * (1 - Float64(minimum_winning_margin))
         if decisive
@@ -265,10 +283,10 @@ function calibrate_execution_plan(
                 "$(winner.parallel_backend) with $(winner.worker_count) " *
                 "Julia workers and $(winner.blas_threads) BLAS threads",
             )
-        elseif length(accepted) < 2
+        elseif length(accepted) < length(candidates)
             push!(
                 reasons,
-                "fewer than two stable candidates completed; " *
+                "incomplete comparison of stable candidates; " *
                 "deterministic analytical plan retained",
             )
         else

@@ -16,7 +16,7 @@ include("../support/configured_study.jl")
         structure = BN._structure_signature(study)
         physics = BN._physics_signature(study)
         @test startswith(structure, "reference design-structure-v2:")
-        @test startswith(physics, "reference design-physics-v2:")
+        @test startswith(physics, "reference design-physics-v3:")
         @test structure == BN._structure_signature(study)
         @test physics == BN._physics_signature(study)
         @test_throws ArgumentError BN._signature_value(Dict(:unknown => 1))
@@ -104,6 +104,7 @@ include("../support/configured_study.jl")
         end
 
         for (field, replacement) in (
+            (:embedding, :finite_chain),
             (
                 :retarded_real_part,
                 study.algorithms.retarded_real_part === :kramers_kronig ? :drop :

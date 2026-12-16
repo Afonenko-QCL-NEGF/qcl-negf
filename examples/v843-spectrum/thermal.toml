@@ -1,0 +1,30 @@
+# qcl-negf equilibrium examples/v843-spectrum/thermal.toml OUT [--check true]
+# Первый расчёт с фиксированным нулевым Хартри. Сходимость проверяется отдельно.
+schema = "qcl-negf-equilibrium/v1"
+study = "zero-140K.yaml"
+donor_center_nm = 2.2
+roughness = "exponential"
+
+cells = [9, 12, 2, 14, 4, 17, 2, 12]
+modes = 5
+periods = 3
+rank = 15
+rings = 7
+angles = 64
+qz_nodes = 401
+kmax_nm_inv = 0.6
+qmax_nm_inv = 10.0
+# Границы центров ячеек в единицах ħω_LO, фаза в долях шага ΔE.
+energy_lo_min = -4
+energy_lo_max = 16
+lo_steps = 16
+phase = 0.0
+projection_limit = 0.001
+eta_meV = 0.0
+seed_meV = 0.5
+mix = 0.55
+max_dress = 160
+tolerance = 1.0e-8
+free_steps = 3
+poisson_steps = 0
+fft = false

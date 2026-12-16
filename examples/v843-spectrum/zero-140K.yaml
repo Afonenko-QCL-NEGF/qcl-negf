@@ -1,0 +1,33 @@
+# Паспорт физической точки. Сетки и итерации задаёт thermal.toml.
+schema: qcl-negf-study-v2
+kind: study
+id: dupont-v843-zero-140K
+name: Dupont V843 at zero field and 140 K
+purpose: diagnostic
+operation: stationary
+configuration:
+  catalog: devices.yaml
+  device: dupont-v843
+  overrides:
+    physical_models:
+      screening: density_temperature
+      screening_temperature_K: 140.0
+      screening_mass_ratio: 0.067
+      dispersion: parabolic
+      lo_population: thermal
+      electron_electron:
+        mode: none
+    scattering:
+      lo_phonon: true
+      acoustic_phonon: true
+      ionized_impurity: true
+      interface_roughness: true
+      alloy_disorder: true
+axes:
+  temperatures:
+    values: [140]
+    unit: K
+  lo_thermostat: lattice
+  voltages:
+    values: [0]
+    unit: mV

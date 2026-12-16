@@ -180,14 +180,17 @@ end
 """
 function build_configured_problem(configuration::ResolvedRunConfiguration)
     algorithms = configuration.algorithms
+    algorithms == configuration.production.algorithms &&
+        algorithms.solver_backend === configuration.execution.solver_backend ||
+        throw(ArgumentError("requested and executable algorithms differ"))
+    _validate_solver_capabilities(
+        algorithms, configuration.domain_adaptation, configuration.study.voltages_per_period,
+    )
     # Fail before grid/basis/kernel allocation for every backend. The common
     # typed scattering port below owns direct/tabulated dispatch and format
     # validation; orchestration does not branch on concrete implementations.
-    _preflight_production_memory(
-        configuration.numerical,
-        configuration.scattering,
-        configuration.production,
-    )
+    _admit_production_memory(configuration)
+    _effective_spatial_mesh(configuration)
     built = build_configured_scattering_problem(
         physical = configuration.physical,
         numerical = configuration.numerical,
@@ -198,12 +201,37 @@ function build_configured_problem(configuration::ResolvedRunConfiguration)
         solver_backend = configuration.execution.solver_backend,
         physical_models = configuration.physical_models,
     )
+    _check_spatial_interfaces(
+        _spatial_grid_faces_nm(built.problem.grids, built.problem.scales),
+        _required_spatial_interfaces(built.problem.physical),
+    )
     estimate = estimate_production_memory(built.problem; options = configuration.production)
     return ConfiguredProblem(
         configuration,
         built.problem,
         built.kernel_diagnostics,
         estimate,
+    )
+end
+
+"""Применить обе температуры и падение напряжения, заданные точкой плана или серии."""
+function _configured_operating_point(base::NEGFProblem, configuration::ResolvedRunConfiguration, point)
+    return _retarget_point(base, configuration.algorithms, point)
+end
+
+function _solve_configured_reference(problem, configuration; history_observer = nothing)
+    algorithms = configuration.algorithms
+    algorithms.solver_backend === :educational ||
+        throw(ArgumentError("reference solve requires educational algorithms"))
+    _validate_solver_capabilities(algorithms, configuration.domain_adaptation, (problem.physical.F_bias,))
+    solution = solve(
+        problem; options = configuration.solver, history_observer,
+        elastic_retarded = algorithms.elastic_retarded,
+    )
+    return _with_checkpoint_metadata(
+        solution;
+        restart_contract = _solver_restart_contract(solution.options, algorithms),
+        model_capabilities = model_capabilities(problem, algorithms),
     )
 end
 
@@ -308,6 +336,10 @@ function _save_output_policy(
             "save_full_state" => Dict(
                 "value" => output.save_full_state,
                 "status" => "controls_optional_restart_checkpoint_files",
+            ),
+            "point_generations" => Dict(
+                "value" => true,
+                "status" => "always_writes_final_physics_hdf5",
             ),
             "intermediate_checkpoints" => Dict(
                 "value" => output.intermediate_checkpoints,
@@ -469,18 +501,13 @@ function _run_educational_sweep(
                 "T=$(compact_number(_kelvin(temperature))) K, " *
                 "Vₚ=$(compact_number(voltage_mV)) mV"
             begin_progress_stage!(reporter, :point; label, iteration = index, total)
-            problem = retarget_problem(
-                configured.problem;
-                V_period = voltage,
-                Tᴸ = temperature,
-                Tᴸᴼ = temperature,
-                energy_shift = configuration.algorithms.energy_shift,
-            )
+            point = _sweep_axes(configuration.physical, voltage, temperature)
+            problem = _configured_operating_point(configured.problem, configuration, point)
+            storage.start(problem, temperature_index, voltage_index, false)
             started = time_ns()
             solution = try
-                solve(
-                    problem;
-                    options = configuration.solver,
+                _solve_configured_reference(
+                    problem, configuration;
                     history_observer = (kind, outer, row, source)->storage.history(
                         kind,
                         outer,
@@ -508,7 +535,7 @@ function _run_educational_sweep(
                         _volts_per_metre(problem.physical.F_bias),
                         NaN,
                         false,
-                        :failed,
+                        :execution_failed,
                         :invalid,
                         0,
                         0,
@@ -619,7 +646,7 @@ function _run_educational_sweep(
                 )
         end
     end
-    end_progress_stage!(reporter, :sweep; iteration = total, total, status = :completed)
+    end_progress_stage!(reporter, :sweep; iteration = total, total, status = _sweep_process_status(records))
     result = ProductionSweepResult(records, summary_path)
     return result
 end
@@ -659,6 +686,12 @@ function run_from_configuration(
     solver_event_observer::Function = identity,
     resume_from_checkpoint::Union{Nothing,Bool} = nothing,
 )
+    return _with_execution_threads() do
+        _run_configured_sweep(configuration, solver_event_observer, resume_from_checkpoint)
+    end
+end
+
+function _run_configured_sweep(configuration, solver_event_observer, resume_from_checkpoint)
     study = configuration.study
     study.mode in (:single, :sweep) || throw(
         ArgumentError(
@@ -698,6 +731,16 @@ function run_from_configuration(
     configure_execution!(configuration)
     output_directory = configuration_output_directory(configuration)
     mkpath(output_directory)
+    observed = _admit_execution_resources(;
+        memory_bytes = execution_plan.estimated_peak_bytes,
+        disk_bytes = _execution_disk_estimate(
+            :stationary, configuration;
+            points = length(study.voltages_per_period) * length(study.temperatures),
+        ),
+        directory = output_directory,
+        blas_threads = execution_plan.blas_threads,
+    )
+    _save_resource_yaml(joinpath(output_directory, "observed_resources.yaml"), observed)
     _save_configuration_provenance(output_directory, configuration)
     save_execution_plan(joinpath(output_directory, "execution_plan.yaml"), execution_plan)
     save_hardware_profile(
@@ -783,6 +826,7 @@ function run_from_configuration(
                 save_full_state = configuration.output.save_full_state,
                 save_csv = configuration.output.save_csv,
                 checkpoint_observer = storage.checkpoint,
+                point_start = storage.start,
                 checkpoint_request = storage.request,
                 history_observer = storage.history,
                 fail_fast = configuration.output.fail_fast,
@@ -793,7 +837,8 @@ function run_from_configuration(
                 kernel_options = configuration.kernels,
             )
         end
-        end_progress_stage!(reporter, :study; status = :completed, message = "run finished")
+        status = _sweep_process_status(sweep.records)
+        end_progress_stage!(reporter, :study; status, message = "run finished")
     catch error
         _unwind_progress!(reporter; status = :failed, message = sprint(showerror, error))
         rethrow()
@@ -818,11 +863,19 @@ function _configured_storage_observers(
     output=configuration.output
     recorders=Dict{Tuple{Int,Int},ScientificHistoryRecorder}()
     clocks=Dict{Tuple{Int,Int},CheckpointDeadline}()
-    storage_started=time_ns()
+    prefixes=Dict{Tuple{Int,Int},Vector{String}}()
+    fingerprint=bytes2hex(sha256(canonical_bytes(_runtime_scientific_identity(configuration))))
+    point_directory(it, iv) = joinpath(output_directory, "points", "T$(it)-V$(iv)")
+    function point_axes(it, iv)
+        return _sweep_axes(
+            configuration.physical, configuration.study.voltages_per_period[iv],
+            configuration.study.temperatures[it],
+        )
+    end
     function recorder(it, iv)
         get!(recorders, (it, iv)) do
             point="T$(it)-V$(iv)"
-            parent=joinpath(output_directory, "points", point)
+            parent=point_directory(it, iv)
             mkpath(parent)
             attempts=[
                 parse(Int, match(r"^attempt-(\d+)$", name).captures[1]) for
@@ -833,9 +886,7 @@ function _configured_storage_observers(
                 "point_id"=>point,
                 "execution_id"=>"configured",
                 "attempt"=>attempt,
-                "plan_fingerprint"=>bytes2hex(
-                    sha256(sprint(_light_json, configuration.raw)),
-                ),
+                "plan_fingerprint"=>fingerprint,
             )
             ScientificHistoryRecorder(
                 joinpath(parent, "attempt-$(attempt)"),
@@ -844,6 +895,38 @@ function _configured_storage_observers(
                 Ref(0),
             )
         end
+    end
+    function start(problem, it, iv, resume)
+        clocks[(it, iv)] = CheckpointDeadline()
+        resume || return nothing
+        point = "T$(it)-V$(iv)"
+        directory = point_directory(it, iv)
+        current = _current_point_commit(directory)
+        current === nothing && return nothing
+        identity = current.commit["identity"]
+        get(identity, "execution_id", nothing) == "configured" &&
+            get(identity, "point_id", nothing) == point &&
+            get(identity, "plan_fingerprint", nothing) == fingerprint ||
+            throw(ArgumentError("saved configured point belongs to a different study or model"))
+        passport = _configured_point_passport(problem, configuration, point_axes(it, iv))
+        get(identity, "operating_point", nothing) == passport ||
+            throw(ArgumentError("saved configured point has a different operating point or grid"))
+        commit = verify_point_artifacts(current.path)
+        bytes2hex(open(sha256, current.path)) == current.sha256 ||
+            throw(ArgumentError("saved configured point changed during verification"))
+        payload = only(a for a in commit["artifacts"] if a["role"] == "physics.full")
+        function restore_history(restart)
+            prefix = scientific_history_prefix(current.path, commit)
+            prefix.scba >= length(restart.scba.history) &&
+                prefix.outer >= length(restart.outer_history) ||
+                throw(ArgumentError("configured checkpoint history is incomplete"))
+            prefixes[(it, iv)] = prefix.paths
+            saved = recorder(it, iv)
+            saved.scba_count[] = prefix.scba
+            saved.outer_count[] = prefix.outer
+        end
+        return (path = joinpath(dirname(current.path), payload["path"]),
+                sha256 = payload["sha256"], restore_history = restore_history)
     end
     history=(kind, outer, row, source, it, iv)->record_scientific_history!(
         recorder(it, iv),
@@ -860,15 +943,19 @@ function _configured_storage_observers(
         terminal=!(solution.status in (:running, :running_scba))
         saved=recorder(it, iv)
         flush_scientific_history!(saved)
-        clock=get!(() -> CheckpointDeadline(storage_started), clocks, (it, iv))
-        directory=dirname(saved.directory)
+        clock=get!(CheckpointDeadline, clocks, (it, iv))
+        # A failed attempt can leave history fragments. Publish one pointer
+        # per operating point, independent of the current attempt number.
+        directory=point_directory(it, iv)
+        _admit_output_storage(directory, configuration)
+        passport = _configured_point_passport(solution.problem, configuration, point_axes(it, iv))
         commit_point_artifacts(
             directory,
             solution;
-            identity = saved.identity,
+            identity = merge(saved.identity, Dict("operating_point"=>passport)),
             algorithms = configuration.algorithms,
             configuration = configuration.raw,
-            history_paths = scientific_history_sources(saved),
+            history_paths = vcat(get(prefixes, (it, iv), String[]), scientific_history_sources(saved)),
             analysis,
             terminal_status = terminal ? "completed" : "running",
             checkpoint_metadata = checkpoint_policy(clock),
@@ -883,7 +970,7 @@ function _configured_storage_observers(
            (context.iteration == 1 || context.iteration % analysis_cadence == 0)
             return CHECKPOINT_STATE_AND_ANALYSIS
         end
-        clock = get!(() -> CheckpointDeadline(storage_started), clocks, (it, iv))
+        clock = get!(CheckpointDeadline, clocks, (it, iv))
         cadence =
             context.stage === :scba ? configuration.production.checkpoint_every_scba :
             configuration.production.checkpoint_every_outer
@@ -891,6 +978,7 @@ function _configured_storage_observers(
         return due ? CHECKPOINT_STATE_ONLY : CHECKPOINT_NONE
     end
     return (
+        start = start,
         checkpoint = (solution, analysis, it, iv) -> persist(solution, it, iv; analysis),
         request = checkpoint_request,
         history = history,

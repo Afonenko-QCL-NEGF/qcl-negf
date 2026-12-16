@@ -73,21 +73,15 @@ function postprocess_series(
                        "Differential conductance density"
                 unit=operation=="iv" ? "A/m²" :
                      operation=="gain_voltage" ? "cm⁻¹" : "A/(m² V)"
-                groups=unique(
-                    (item["execution_id"], item["branch"], item["temperature_K"]) for
-                    item in value
-                )
                 curves=Any[]
-                for key in groups
-                    selected=[
-                        item for item in value if
-                        (item["execution_id"], item["branch"], item["temperature_K"])==key
-                    ]
+                for selected in _continuous_segments(value)
+                    first_row=first(selected)
+                    key=_curve_key(first_row)
                     push!(
                         curves,
                         Dict(
-                            "id"=>join(string.(key), "/"),
-                            "label"=>"$(key[1]); $(key[2]); T=$(key[3]) K",
+                            "id"=>join(string.(key), "/")*"/$(first_row["order"])",
+                            "label"=>"$(key[2]), T=$(key[3]) K, LO=$(key[4]) K",
                             "x"=>[item["voltage_per_period_V"] for item in selected],
                             "y"=>[item[field] for item in selected],
                             "quality"=>[item["quality"] for item in selected],
@@ -158,10 +152,31 @@ _stationary_candidate(row) =
     row["scientific_status"]["process"] == "completed" &&
     row["scientific_status"]["physical_candidate"] == "passed"
 
+# Historical files do not describe the relation between queue units.
+_curve_key(p) = (get(p,"branch_id",p["execution_id"]), p["branch"], p["temperature_K"],
+                 get(p,"lo_temperature_K",nothing))
+
+function _continuous_segments(rows)
+    segments = Vector{Vector{Any}}()
+    for key in unique(_curve_key(p) for p in rows)
+        group = sort!([p for p in rows if _curve_key(p)==key]; by=p->p["order"])
+        last_order = 0
+        for p in group
+            order = p["order"]
+            order > last_order || throw(ArgumentError("duplicate or invalid voltage order"))
+            (last_order==0 || order!=last_order+1) && push!(segments, Any[])
+            push!(last(segments),p)
+            last_order=order
+        end
+    end
+    return segments
+end
+
 function _scalar_series(rows, operation)
     field=operation=="gain_voltage" ? "gain_peak_per_cm" : "current_density_A_per_m2"
     output=Any[]
     for point in rows
+        operation=="gain_voltage" && !_stationary_candidate(point) && continue
         haskey(point["observables"], field) || continue
         value=point["observables"][field]
         value isa Real && isfinite(value) || continue
@@ -172,6 +187,8 @@ function _scalar_series(rows, operation)
                 "point_id"=>point["id"],
                 "execution_id"=>point["execution_id"],
                 "branch"=>coordinates["branch"],
+                "branch_id"=>get(coordinates,"branch_id",point["execution_id"]),
+                "lo_temperature_K"=>get(coordinates,"lo_temperature_K",nothing),
                 "order"=>coordinates["order"],
                 "temperature_K"=>coordinates["temperature_K"],
                 "voltage_per_period_V"=>coordinates["voltage_per_period_V"],
@@ -183,18 +200,11 @@ function _scalar_series(rows, operation)
     end
     isempty(output) && throw(ArgumentError("saved point observables do not contain $field"))
     if operation=="differential_conductance"
-        keys=unique((p["execution_id"], p["branch"], p["temperature_K"]) for p in output)
-        for key in keys
-            selected=[
-                p for
-                p in output if (p["execution_id"], p["branch"], p["temperature_K"])==key
-            ]
-            sort!(selected; by = p->p["order"])
-            all(_stationary_candidate, selected) || throw(
-                ArgumentError(
-                    "dJ/dV requires measured stationary candidates in branch $key",
-                ),
-            )
+        measured=filter(_stationary_candidate,output)
+        output=Any[]
+        for selected in _continuous_segments(measured)
+            length(selected) >= 2 || continue
+            append!(output, selected)
             derivative=differential_conductance(
                 Float64[p["voltage_per_period_V"] for p in selected],
                 Float64[p[field] for p in selected],
@@ -203,6 +213,7 @@ function _scalar_series(rows, operation)
                 point["differential_conductance_A_per_m2_V"]=value
             end
         end
+        isempty(output) && throw(ArgumentError("dJ/dV requires adjacent stationary points"))
     end
     return output
 end
@@ -519,7 +530,8 @@ function _recompute_optics(rows, root, output, photon_energies)
             response;
             source_sha256 = bytes2hex(open(sha256, _result_path(root, path))),
         )
-        peak=peak_gain(response)
+        eligible = _stationary_candidate(point) && any(response.trusted)
+        peak = eligible ? peak_gain(response) : nothing
         push!(
             result,
             Dict(
@@ -527,7 +539,10 @@ function _recompute_optics(rows, root, output, photon_energies)
                 "stationary_quality"=>point["quality"],
                 "photon_energy_eV"=>Float64.(ustrip.(u"eV", photon_energies)),
                 "optical_hdf5"=>relpath(destination, output),
-                "gain_peak_per_cm"=>Float64(ustrip(u"cm^-1", peak.gain)),
+                "optical_method"=>"bare_bubble",
+                "peak_status"=>!_stationary_candidate(point) ? "diagnostic_source" :
+                    !eligible ? "empty_trusted_interval" : "stationary_candidate",
+                "gain_peak_per_cm"=>eligible ? Float64(ustrip(u"cm^-1", peak.gain)) : nothing,
                 "initial_data_sha256"=>bytes2hex(open(sha256, _result_path(root, path))),
             ),
         )

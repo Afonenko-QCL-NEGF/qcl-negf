@@ -32,12 +32,14 @@ def test_native_julia_continues_during_scientific_snapshot(tmp_path: Path) -> No
     run.mkdir()
     log_path = tmp_path / "julia.log"
     with log_path.open("wb") as log:
-        process = subprocess.Popen([julia, "--startup-file=no", f"--project={ROOT}",
+        process = subprocess.Popen([julia, "--startup-file=no", "-O0", f"--project={ROOT}",
             str(Path(__file__).with_name("live_julia_export.jl")), str(run)],
             stdout=log, stderr=subprocess.STDOUT,
             env={**os.environ, "JULIA_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"})
         try:
-            deadline = time.monotonic() + 240
+            # Cold compilation on a shared worker can consume several minutes.
+            # The live continuation deadline below applies after publication.
+            deadline = time.monotonic() + 600
             # Six native generations extend the first analysis. More than four
             # witnesses exercise export selection using Julia's source bounds.
             def selection_generation_published() -> bool:

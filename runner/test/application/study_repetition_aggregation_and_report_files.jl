@@ -99,6 +99,21 @@ include("../support/configured_study.jl")
         @test occursin("converged;max_iterations", disagreement_csv)
         @test occursin("strictly_converged;unresolved", disagreement_csv)
 
+        failed = ProductionSweepResult(
+            [record(current=NaN, wall=1.0, metric=NaN, status=:execution_failed,
+                    converged=false, quality=:invalid, checkpoint="")],
+            "failure.csv",
+        )
+        mixed_status = BN._aggregate_sweep_repetitions(
+            [first_sweep, failed], joinpath(temporary, "failed_second"),
+        )
+        @test only(mixed_status.records).status === :converged
+        @test only(mixed_status.records).checkpoint == "state.h5"
+        @test only(mixed_status.records).current_A_per_m2 == 10.0
+        rows = readlines(joinpath(temporary, "failed_second", "repetition_aggregation.csv"))
+        @test endswith(first(rows), "aggregate_status,aggregate_quality,aggregate_converged")
+        @test all(row -> endswith(row, "execution_failed,invalid,false"), rows[2:end])
+
         finite = ProductionSweepResult(
             [
                 record(

@@ -21,6 +21,8 @@ def generation_fixture(root: Path, *, generation=1, quality="unconverged"):
         file["axes/z_nm"] = np.array([0., 1., 2.])
         file["axes/energy_eV"] = np.array([-.1, .2])
         file["axes/k_per_nm"] = np.array([0., 1.])
+        file["axes/state_index"] = np.arange(2)
+        file["axes/state_index"].attrs.update(logical_axis_order="state", units="1")
         for name in ("structure", "external", "hartree", "total"):
             file[f"observables/potential_{name}_eV"] = [0., .1, .2]
         file["observables/density_per_m3"] = [1e20, -1e-10, 2e20]
@@ -41,6 +43,11 @@ def generation_fixture(root: Path, *, generation=1, quality="unconverged"):
                            **{f"observables/potential_{name}_eV":"z" for name in ("structure", "external", "hartree", "total")}}.items():
             file[name].attrs["logical_axis_order"]=axes
             file[name].attrs["logical_shape"]=",".join(str(size) for size in file[name].shape)
+            file[name].attrs["units"] = {
+                "axes/z_nm": "nm", "axes/k_per_nm": "nm^-1", "observables/density_per_m3": "m^-3",
+                "observables/spectral": "eV^-1", "observables/occupied_spectral": "eV^-1",
+                "observables/spatial_energy_density": "m^-3/eV", "basis/effective_wavefunctions/real": "nm^-1/2",
+            }.get(name, "eV")
         declare_native(file, "qcl-negf-physics-analysis-v4", "physics.analysis", scba_rows=5,
                        scientific_status=status)
 
@@ -351,6 +358,7 @@ def test_tall_native_heatmap_materializes_as_landscape_without_changing_hdf5(tmp
         energy = np.linspace(-.1473913140194004, .263098718019446, 1921)
         record["axes/energy_eV"] = energy
         record["axes/energy_eV"].attrs["logical_axis_order"] = "E"
+        record["axes/energy_eV"].attrs["units"] = "eV"
         values = np.sin(np.arange(1921)[:, None] / 100) * np.array([[1., 2., 3.]]) * 1e22
         record["observables/spatial_energy_density"] = values
         record["observables/spatial_energy_density"].attrs.update(units="m^-3/eV", logical_axis_order="E,z")
@@ -417,3 +425,56 @@ def test_renderer_rejects_cached_view_from_another_contract_set(tmp_path):
     atomic_json(cache, stale)
     with pytest.raises(ValueError, match="contract set"):
         materialize(generation, commit, digest, destination)
+
+
+def _iv_points():
+    return [
+        {"id": f"p{i}-{lo}", "execution_id": f"job{i}-{lo}",
+         "status": "completed", "scientific_status": point_status(
+             "completed", iterative_convergence="passed", physical_candidate="passed"),
+         "coordinates": {"temperature_K": 70, "lo_temperature_K": lo, "voltage_per_period_V": i*.01,
+                         "branch": "forward", "branch_id": f"v843-{lo}", "order": i},
+         "observables": {"current_density_A_per_m2": i + lo}}
+        for lo in (70, 90) for i in (1, 2, 3)
+    ]
+
+
+@pytest.mark.parametrize("gap", ["missing_current", "missing_job", "unconverged", "missing_verdict"])
+def test_split_series_respects_physical_branches_and_missing_points(tmp_path, gap):
+    rows = _iv_points()
+    if gap == "missing_current":
+        rows[1]["observables"] = {}
+    elif gap == "missing_job":
+        rows.pop(1)
+    else:
+        status = rows[1]["scientific_status"]
+        status["iterative_convergence"] = "failed" if gap == "unconverged" else "unknown"
+    figure, = materialize_series(rows[::-1], tmp_path)
+    svg = (tmp_path / figure["path"]).read_text()
+    assert svg.count("<polyline") == 1
+    assert svg.count("<circle") == (2 if gap.startswith("missing_") and gap != "missing_verdict" else 3)
+    assert "LO 70 K" in svg and "LO 90 K" in svg
+
+
+def test_series_partition_invariance_and_duplicate_protection(tmp_path):
+    rows = _iv_points()
+    first, = materialize_series(rows, tmp_path)
+    for row in rows:
+        row["execution_id"] = "same"
+    second, = materialize_series(rows, tmp_path)
+    assert (tmp_path / first["path"]).read_bytes() == (tmp_path / second["path"]).read_bytes()
+    with pytest.raises(ValueError, match="duplicate point ID"):
+        materialize_series([*rows, rows[0]], tmp_path)
+    rows[1]["coordinates"]["order"] = rows[0]["coordinates"]["order"]
+    with pytest.raises(ValueError, match="duplicate order"):
+        materialize_series(rows, tmp_path)
+
+
+def test_native_renderer_rejects_relabelled_units_even_with_matching_hash(tmp_path):
+    generation, commit, digest = generation_fixture(tmp_path / "point")
+    path = generation / "analysis.h5"
+    with h5py.File(path, "r+") as record:
+        record["axes/energy_eV"].attrs["units"] = "meV"
+    commit["artifacts"][0].update(bytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    with pytest.raises(ValueError, match="must have units eV"):
+        materialize(generation, commit, digest, tmp_path / "views")

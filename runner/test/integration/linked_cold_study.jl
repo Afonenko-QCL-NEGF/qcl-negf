@@ -3,6 +3,7 @@ using Test
 using YAML
 using TOML
 import QCLNEGFRunner as Runner
+include(joinpath(@__DIR__,"..","..","scripts","linked_archive_replay.jl"))
 
 @testset "Fresh occupations retain separate ring, component and packing order" begin
     problem = (; r=2, nk=2, ne=2, we=[2.0, 5.0],
@@ -65,11 +66,19 @@ end
             value=event["metrics"]["projected_fresh"]["raw_sheet_cm2"],
             uncertainty=1.0,unit="cm^-2",
         ))
+        @test_throws ArgumentError Runner.preflight_linked_study(plan)
+        header = YAML.load(Runner.preflight_linked_study(plan;observations))
+        @test header["dimensions"]["energy"] == 41
+        @test header["input"]["lo_displacement"] ≈ 0.367
+        @test !haskey(header["input"],"input_seed_sha256")
+        @test all(c -> c["admission"]["required_memory_bytes"]>0,header["cases"])
         @test Runner.run_linked_study(plan;observations) == 0
         events = [YAML.load_file(case.result) for case in plan]
         @test all(e -> e["input"]["input_kind"]=="declared_cold",events)
         @test length(unique(e["input"]["id"] for e in events)) == 1
         @test all(e -> e["dyson_node_solves"] > 0, events)
+        @test all(e -> e["convergence_status"]=="not_assessed",events)
+        @test all(e -> e["environment"]["blas_threads"] == e["environment"]["fftw_threads"] == 1,events)
         @test events[2]["assertion"]["status"] == "pass"
         @test events[2]["assertion"]["unit"] == "cm^-2"
         @test events[3]["linked_step"]["energy_adaptation"]["inserted_nodes"] > 0
@@ -94,22 +103,45 @@ end
             @test isnothing(probe.seed)
             @test probe.identity == loaded.identity
             @test probe.problem.h == loaded.problem.h
+            for load_seed in (true,false)
+                header = Runner._read_linked_checkpoint(baseline;header_only=true,load_seed)
+                @test isnothing(header.seed)
+                @test header.identity == loaded.identity
+                @test !hasproperty(header.problem,:h)
+            end
             damaged = cp(baseline,joinpath(directory,"damaged"))
             path = joinpath(damaged,"seed_packed_LG.bin")
             bytes = read(path)
             bytes[1] ⊻= 0x01
             write(path,bytes)
             @test_throws "SHA-256 mismatch" Runner._read_linked_checkpoint(damaged;load_seed=false)
+            @test_throws "SHA-256 mismatch" Runner._read_linked_checkpoint(damaged;header_only=true)
             write(path,bytes[1:end-1])
             @test_throws "Wrong size" Runner._read_linked_checkpoint(damaged;load_seed=false)
+            @test_throws "Wrong size" Runner._read_linked_checkpoint(damaged;header_only=true)
         end
         @test length(loaded.radial_nodes) == 2
         @test loaded.identity["input_kind"] == "declared_cold"
         @test loaded.identity["cold_origin"]["physics"]["causal_anchor"] == "zero"
-        @test loaded.spatial.interfaces ≈ [0,3.26,11.25,13.15,21.55,24.45,29.61]
+        @test loaded.identity["energy_scale_eV"] ≈ 0.1
+        @test loaded.identity["length_scale_nm"] ≈ 10.0
+        @test loaded.identity["lo_bose"] ≈ loaded.problem.v.bose
+        denied = Runner.run_linked_map(baseline,["--direct-lo-displacement","0.36"])
+        @test denied["status"] == "failed"
+        @test occursin("LO displacement",denied["error"])
+        @test denied["dyson_node_solves"] == 0
+        @test_throws ArgumentError Runner._linked_options([
+            "--direct-lo-displacement","0.36","--lo-displacement","0.367",
+            "--uniform-storage-subdivisions","2","--checkpoint","unused","--mixing","0.35"])
+        @test loaded.spatial.interfaces ≈ [0,3.26,11.25,13.15]
+        required = Runner._admit_linked_input(loaded,nothing).required_spatial_faces
+        @test required ≈ [0,3.26,11.25,13.15,21.55,24.45,29.61]
+        legacy = merge(loaded.spatial,(;interfaces=required))
+        @test Runner._linked_cold_spatial(legacy,loaded.identity;legacy=true) == loaded.spatial
+        @test_throws ArgumentError Runner._linked_cold_spatial(legacy,loaded.identity;legacy=false)
         @test length(loaded.spatial.faces) == 19
         @test all(z -> count(x -> abs(x-z)<1e-12, loaded.current_midpoints)==1,
-            loaded.spatial.interfaces)
+            required)
 
         definition["configuration"]["overrides"]["numerical"]["momentum_nodes"] = 3
         YAML.write_file(joinpath(directory,"point.yaml"),definition)
@@ -160,6 +192,34 @@ end
         @test Runner.main(["run-linked",target,joinpath(directory,"invalid_angle.json"),
             "--resume",continued,"--checkpoint",joinpath(directory,"invalid_angle.h5"),
             "--kernel-target",baseline]) == 1
+
+        # A non-default scale and origin distinguish energy differences from absolute values.
+        overrides = definition["configuration"]["overrides"]
+        overrides["scales"] = Dict("energy"=>"0.2 eV")
+        overrides["physical"] = Dict("reference_energy"=>"20 meV","lo_temperature"=>"90 K")
+        YAML.write_file(joinpath(directory,"point.yaml"),definition)
+        @test_throws ArgumentError Runner.freeze_linked_input(card,joinpath(directory,"invalid_scale"))
+        first(filter(c->c["id"]=="local",authored["cases"]))["options"]["lo-displacement"] = 0.1835
+        open(io->TOML.print(io,authored),card,"w")
+        scaled = Runner.freeze_linked_input(card,joinpath(directory,"scaled"))
+        scaled_input = Runner._read_linked_checkpoint(scaled)
+        identity = scaled_input.identity
+        @test identity["temperature_K"] == 70
+        @test identity["lo_temperature_K"] == 90
+        @test identity["energy_scale_eV"] ≈ 0.2
+        @test identity["energy_reference_eV"] ≈ 0.02
+        @test identity["seed_chemical_potential_absolute_eV"] ≈
+            identity["seed_chemical_potential_relative_eV"] + 0.02
+        @test scaled_input.problem.v.bose ≈ inv(expm1(0.0367/(8.617333262145e-5*90))) rtol=1e-12
+        event = Runner.run_linked_map(scaled,["--projector","fixed","--order","6"])
+        @test event["status"] == "completed"
+        @test event["metrics"]["voltage_meV_per_period"] ≈ 56.
+        @test event["metrics"]["physical_E_measure_meV"] ≈ 2000.
+        replay_output = IOBuffer()
+        @test write_replay_summary(replay_output,"v3",event) == 0
+        replay = TOML.parse(String(take!(replay_output)))
+        @test replay["BLAS_threads"] == 1
+        @test replay["projection_recipe"] == "v3"
     end
 end
 end

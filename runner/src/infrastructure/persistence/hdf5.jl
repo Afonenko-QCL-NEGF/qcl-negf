@@ -144,11 +144,13 @@ function _write_complex(parent, name::AbstractString, X::AbstractArray{<:Complex
     return group
 end
 
-function _read_complex(parent, name::AbstractString)
+function _read_complex(parent, name::AbstractString; expected_shape = nothing)
     group = parent[name]
     shape=reverse(size(group["real"]))
     size(group["imag"])==reverse(shape) ||
         throw(DimensionMismatch("complex components differ"))
+    expected_shape === nothing || shape == expected_shape ||
+        throw(DimensionMismatch("complex field $name differs from the admitted restart dimensions"))
     values=Array{ComplexF64}(undef, shape)
     isempty(values) && return values
     block=_serialization_block(shape, sizeof(ComplexF64))
@@ -282,49 +284,33 @@ function _verify_production_checkpoint(path)
     end
 end
 
-const _PRODUCTION_BUILD_SESSION = Ref{Union{Nothing,String}}(nothing)
-const _PRODUCTION_BUILD_LOCK = ReentrantLock()
-
-function _production_build_package(package)
-    record = _package_revision(package)
-    if record["source_status"] == "working_copy_unverified"
-        root = pkgdir(package)
-        # Git checks the tracked stat cache and changed paths. A dirty or
-        # unavailable check never establishes a cross-process match.
-        try
-            status = readchomp(`git --no-optional-locks -C $root status --porcelain -- Project.toml src ext schema`)
-            record["source_status"] = isempty(status) ? "working_copy_clean" : "working_copy_changed"
-        catch error
-            error isa Union{Base.IOError,SystemError,ProcessFailedException} || rethrow()
-        end
-    end
-    return record
-end
-
 function _production_build_record(;strict=false)
-    identify = strict ? _package_source_identity : _production_build_package
-    record = Dict{String,Any}("core"=>identify(QCLNEGF),"runner"=>identify(@__MODULE__))
+    # A worker may have only an unpacked source tree. Process IDs, a missing
+    # .git directory and an identical package version cannot identify its code.
+    record = Dict{String,Any}(
+        "core"=>_package_source_identity(QCLNEGF),
+        "runner"=>_package_source_identity(@__MODULE__),
+    )
     if strict
         record["toolchain"] = _runtime_toolchain_provenance()
-    else
-        record["session"] = lock(_PRODUCTION_BUILD_LOCK) do
-            if isnothing(_PRODUCTION_BUILD_SESSION[])
-                _PRODUCTION_BUILD_SESSION[] = string(getpid(),"-",time_ns())
-            end
-            _PRODUCTION_BUILD_SESSION[]
-        end
     end
     return record
 end
 
 function _same_production_build(producer,consumer)
-    all(key -> get(producer,key,nothing) == consumer[key], ("core","runner")) || return false
-    get(producer,"session",nothing) == consumer["session"] && return true
     return all(("core","runner")) do key
-        package = consumer[key]
-        haskey(package,"commit") &&
-            package["source_status"] in ("working_copy_clean","unknown")
+        package = get(consumer, key, nothing)
+        package isa AbstractDict &&
+            occursin(r"^[0-9a-f]{64}$", get(package, "source_tree_sha256", "")) &&
+            get(producer, key, nothing) == package
     end
+end
+
+function _checkpoint_contract(solution, algorithms)
+    algorithms === nothing && return get(
+        solution.observables, :restart_contract, solution.scba.restart_contract,
+    )
+    return _solver_restart_contract(solution.options, algorithms)
 end
 
 """
@@ -361,6 +347,9 @@ function _write_checkpoint(
             throw(ArgumentError("checkpoint Poisson streak is outside the completed history"))
         attributes(metadata)["poisson_convergence_streak"] = streak
         metadata["point_identity_json"] = sprint(_light_json, identity)
+        if haskey(solution.observables, :operating_point)
+            metadata["operating_point_json"] = sprint(_light_json, solution.observables[:operating_point])
+        end
         _persist_model_scope!(metadata, solution)
         attributes(metadata)["package_version"] = _software_version()
         attributes(metadata)["schema_version"] = _CHECKPOINT_SCHEMA_VERSION
@@ -380,9 +369,7 @@ function _write_checkpoint(
         attributes(metadata)["julia_threads"] = Base.Threads.nthreads(:default)
         attributes(metadata)["blas_threads"] = BLAS.get_num_threads()
         attributes(metadata)["runtime_architecture"] = string(Sys.ARCH)
-        contract =
-            algorithms === nothing ? get(solution.observables, :restart_contract, nothing) :
-            _solver_restart_contract(solution.options, algorithms)
+        contract = _checkpoint_contract(solution, algorithms)
         if contract !== nothing
             metadata["restart_contract_yaml"] = YAML.write(contract)
             metadata["producer_build_yaml"] = YAML.write(_production_build_record())

@@ -2,6 +2,79 @@ module LinkedStudyGates
 using Test
 import QCLNEGFRunner as Runner
 
+@testset "Linked v1 rejects a nested inelastic LA declaration before reading arrays" begin
+    mktempdir() do directory
+        for contents in ("[passport.acoustic]\nmodel = \"inelastic\"",
+                         "[passport.acoustic]\nelastic = false",
+                         "[restart]\nacoustic_model = \"inelastic\"",
+                         "[[restart.stages]]\nacoustic_model = \"inelastic\"",
+                         "[physics.scattering]\nla_cutoff_meV = 19")
+            write(joinpath(directory,"spec.toml"),contents)
+            @test_throws ArgumentError Runner._read_linked_checkpoint(directory;header_only=true)
+        end
+    end
+    @test isnothing(Runner._check_linked_archive_model(Dict("passport"=>Dict(
+        "acoustic"=>Dict("model"=>"elastic","elastic"=>true)))))
+end
+
+@testset "The whole selected graph is checked before invoking the first map" begin
+    mktempdir() do directory
+        card = Dict("schema"=>"qcl-negf-linked-study/v1","input"=>"unused","cases"=>[
+            Dict("id"=>"first"),
+            Dict("id"=>"second","assertion"=>Dict(
+                "measurement"=>"missing","unit"=>"cm^-2","maximum"=>1.0)),
+        ])
+        plan = Runner.resolve_linked_study(card;base_directory=directory,output_directory=directory)
+        calls = Ref(0)
+        function execute(_, options; prepared_input)
+            calls[] += 1
+            return Dict("status"=>"completed","exit_code"=>0)
+        end
+        @test_throws ArgumentError Runner._run_linked_study(plan,execute,Dict())
+        @test_throws ArgumentError Runner.preflight_linked_study(plan)
+        @test_throws ArgumentError Runner._run_linked_study(plan,execute,Dict("missing"=>42))
+        @test calls[] == 0
+        @test isempty(readdir(directory))
+    end
+end
+
+@testset "One physical LO quantum for both direct and storage operators" begin
+    energy = [-1.,0.,1.]
+    op = Runner.linked_energy_transfers(energy,0.35)
+    v = (;lo_plus=op.plus,lo_minus=op.minus)
+    p = (;en=energy,we=op.weights,v,ne=length(energy))
+    direct = Dict("direct_lo_displacement"=>0.35)
+    both = merge(direct,Dict("lo_displacement"=>0.35))
+    @test Runner._check_linked_recipe(p,direct) ≈ 0.35
+    @test Runner._check_linked_recipe(p,both) ≈ 0.35
+    @test_throws ArgumentError Runner._linked_options(["--direct-lo-displacement","0"])
+    @test_throws ArgumentError Runner._check_linked_recipe(p,Dict("direct_lo_displacement"=>0.3))
+    @test_throws ArgumentError Runner._check_linked_recipe(p,merge(both,Dict("direct_lo_displacement"=>0.3)))
+    @test_throws ArgumentError Runner._check_linked_recipe(p,both;quantum=0.25)
+    @test_throws ArgumentError Runner._check_linked_recipe(merge(p,(;we=2op.weights)),direct)
+    @test_throws ArgumentError Runner._check_linked_recipe(p,Dict("max_nodes"=>2))
+end
+
+@testset "Oversized packed input rejected before reading its first array" begin
+    @test_throws ArgumentError Runner._linked_storage(5,2,2,1,1,3;recipe=Dict("max_nodes"=>typemax(Int)))
+    mktempdir() do directory
+        spec = Dict("coordinates_of_current_midpoints_nm"=>[0.,1.,2.],
+            "channels"=>["LO","acoustic","impurity","IFR","alloy"],
+            "ne"=>10_000_000,"nk"=>2,"nz"=>2,"r"=>1,"nb"=>1,
+            "n_modes"=>3,"n_interfaces"=>0,"periods"=>[-1,0,1])
+        open(io->Runner.TOML.print(io,spec),joinpath(directory,"spec.toml"),"w")
+        # The archive has no .bin files. A late check would see an I/O failure.
+        original_blas = Runner.BLAS.get_num_threads()
+        original_fftw = Runner.FFTW.get_num_threads()
+        event = Runner.run_linked_map(directory)
+        @test event["status"] == "failed"
+        @test event["dyson_node_solves"] == 0
+        @test occursin("refusing allocation",event["error"])
+        @test Runner.BLAS.get_num_threads() == original_blas
+        @test Runner.FFTW.get_num_threads() == original_fftw
+    end
+end
+
 function event(profile; cuts=[0.0,1.0], status="completed")
     return Dict(
         "status"=>status,

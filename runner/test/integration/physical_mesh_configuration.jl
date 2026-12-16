@@ -74,16 +74,19 @@ const Runner = QCLNEGFRunner
         original_physics = YAML.load_file(only(definition["configuration"]["sources"]))["physical"]
         layers = deepcopy(original_physics["layers"])
         foreach(layer -> layer["thickness"] = "2 nm", layers)
-        overrides["physical"] = Dict("layers"=>layers, "interfaces"=>["0 nm","2 nm","7 nm"])
+        overrides["physical"] = Dict("layers"=>layers, "interfaces"=>["0 nm","2 nm","4 nm","6 nm"])
         overrides["numerical"]["spatial_nodes"] = 12
         uniform = only(resolve_scientific_plan(definition;base_directory=directory).executions).configuration
         @test isnothing(uniform.numerical.spatial_layer_cells)
         @test Runner._effective_spatial_mesh(uniform)["faces_nm"] ≈ collect(0.:12.)
-        overrides["physical"]["interfaces"] = ["0 nm","2 nm","7.123 nm"]
-        if isdefined(Runner.QCLNEGF, :spatial_layer_counts)
-            fitted = only(resolve_scientific_plan(definition;base_directory=directory).executions).configuration
-            @test minimum(abs.(Runner._effective_spatial_mesh(fitted)["faces_nm"] .- 7.123)) < 1e-12
-        else
+        # Layer boundaries at 8 and 10 nm separate identical materials.
+        # Each actual conduction-band jump must be represented exactly once.
+        for invalid in (["0 nm","2 nm","7.123 nm"],
+                        ["0 nm","2 nm","4 nm","6 nm","6 nm"],
+                        ["0 nm","2 nm","4 nm","6 nm","12 nm"],
+                        ["2 nm","4 nm","6 nm"],
+                        ["0 nm","2 nm","4 nm","6 nm","8 nm"])
+            overrides["physical"]["interfaces"] = invalid
             @test_throws ConfigurationError resolve_scientific_plan(definition;base_directory=directory)
         end
     end

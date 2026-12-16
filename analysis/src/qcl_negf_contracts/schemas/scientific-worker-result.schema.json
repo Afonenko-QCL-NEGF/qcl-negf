@@ -211,6 +211,14 @@
                 "type": "string",
                 "minLength": 1
               },
+              "branch_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "lo_temperature_K": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
               "order": {
                 "type": "integer",
                 "minimum": 1
@@ -348,6 +356,14 @@
                 "type": "string",
                 "minLength": 1
               },
+              "branch_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "lo_temperature_K": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
               "order": {
                 "type": "integer",
                 "minimum": 1
@@ -431,6 +447,10 @@
         },
         "additionalProperties": false
       }
+    },
+    "executing_implementation": {
+      "type": "object",
+      "required": ["core", "runner"]
     },
     "selected_execution_id": {
       "type": [

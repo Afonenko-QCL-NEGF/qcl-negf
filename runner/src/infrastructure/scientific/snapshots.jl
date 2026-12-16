@@ -98,6 +98,7 @@ function load_scientific_plan(data::AbstractDict; strict_build=false)
             Int(p["order"]),
             p["predecessor_id"]===nothing ? nothing : String(p["predecessor_id"]),
             Symbol(p["initialization"]),
+            String(get(p,"branch_id",p["execution_id"])),
         ) for p in data["points"]
     ]
     for (point, raw) in zip(points, data["points"])
@@ -143,8 +144,23 @@ function load_scientific_plan(data::AbstractDict; strict_build=false)
         push!(previous, p.id)
     end
     for e in executions
-        Set(e.point_ids)==Set(p.id for p in points if p.execution_id==e.id) ||
-            throw(ArgumentError("execution point membership mismatch"))
+        members=[p for p in points if p.execution_id==e.id]
+        !isempty(members) && e.point_ids==[p.id for p in members] ||
+            throw(ArgumentError("execution point order or membership mismatch"))
+        continuation=e.policies.voltage.mode!==:independent
+        _validate_point_method(e.configuration,e.operation,
+            [p.voltage_per_period_V for p in members],continuation && length(members)>1)
+        for (i,p) in enumerate(members)
+            expected=continuation && i>1 ? members[i-1].id : nothing
+            p.predecessor_id==expected || throw(ArgumentError("inconsistent point predecessor"))
+        end
+    end
+    for id in unique(p.branch_id for p in points)
+        group=[p for p in points if p.branch_id==id]
+        [p.order for p in group]==collect(1:length(group)) ||
+            throw(ArgumentError("duplicate or missing order in scientific branch"))
+        length(unique((p.temperature_K,p.lo_temperature_K,p.branch) for p in group))==1 ||
+            throw(ArgumentError("branch crosses thermostat or direction"))
     end
     for i in inclusions
         all(id->id in execution_ids, i.execution_ids) ||
@@ -262,8 +278,13 @@ end
 function _validate_scientific_result_points(data; root = nothing)
     for field in ("points", "attempt_history")
         field == "attempt_history" && !haskey(data, field) && continue
+        seen = Set{Any}()
         for row in _vector_input(get(data, field, nothing), field)
             item = _mapping_input(row, "series point")
+            id = _identifier_input(get(item, "id", nothing), "point id")
+            key = field == "points" ? id : (id, get(item,"attempt",nothing))
+            key in seen && throw(ArgumentError("duplicate point in $field"))
+            push!(seen, key)
             haskey(item, "scientific_accepted") &&
                 throw(ArgumentError("obsolete point scientific acceptance field"))
             process = get(item, "status", nothing)
@@ -289,6 +310,10 @@ function _validate_committed_series_point(root, point, fingerprint, status)
         throw(ArgumentError("result commit path must be a portable relative path"))
     path = _result_path(root, reference)
     _result_path(realpath(root), realpath(path))
+    if haskey(references, "result_commit_sha256")
+        get(references,"result_commit_sha256",nothing) == bytes2hex(open(sha256,path)) ||
+            throw(ArgumentError("series point commit digest mismatch"))
+    end
     commit = _load_yaml_mapping(path)
     get(commit, "schema", nothing) == POINT_COMMIT_SCHEMA &&
     get(commit, "contract_set", nothing) == _RESULT_CONTRACT_SET ||

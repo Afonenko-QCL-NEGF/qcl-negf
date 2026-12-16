@@ -3,6 +3,43 @@ using QCLNEGF.LinkedTransport: COLLISION_CHANNELS, LinkedProblem, LocalCollision
 
 _linked_file_digest(path) = open(io->bytes2hex(sha256(io)),path)
 
+# Формат v1 хранит только локальную упругую вершину. Общий порядок
+# каналов сам по себе не доказывает совместимость двух моделей LA.
+function _require_linked_archive_model(problem)
+    if hasproperty(problem,:v) && hasproperty(problem.v,:la) && !isnothing(problem.v.la)
+        throw(ArgumentError("linked v1 cannot store, resume or replace inelastic LA"))
+    end
+    return nothing
+end
+
+function _check_linked_archive_model(metadata::AbstractDict,checked=Base.IdSet{Any}())
+    metadata in checked && return nothing
+    push!(checked,metadata)
+    for (name,value) in metadata
+        key = string(name)
+        if key in ("la","inelastic_la") || startswith(key,"la_") ||
+                (key == "acoustic_model" && value != "elastic") ||
+                (key == "acoustic" && value isa AbstractDict &&
+                    (get(value,"model","elastic") != "elastic" || get(value,"elastic",true) !== true))
+            throw(ArgumentError("linked v1 cannot represent inelastic LA"))
+        end
+        _check_linked_metadata_child(value,checked)
+    end
+    return nothing
+end
+
+function _check_linked_metadata_child(value,checked)
+    if value isa AbstractDict
+        _check_linked_archive_model(value,checked)
+    elseif value isa AbstractVector && !(value in checked)
+        push!(checked,value)
+        for item in value
+            _check_linked_metadata_child(item,checked)
+        end
+    end
+    return nothing
+end
+
 function _linked_manifest(directory)
     path = joinpath(directory,"files.sha256")
     isfile(path) || return nothing
@@ -45,11 +82,77 @@ function _linked_current_cuts(spec)
     return cuts
 end
 
+function _linked_packed_units(spec,cuts,energy,we,wk)
+    if !haskey(spec,"cold_origin_json")
+        # The original packed format used a fixed 0.1 eV energy unit.
+        scale = get(spec,"energy_scale_eV",0.1)
+        _is_historical_number(scale) && scale > 0 ||
+            throw(ArgumentError("invalid linked energy scale"))
+        return Dict{String,Any}("energy_scale_eV"=>Float64(scale),
+            "energy_scale_source"=>haskey(spec,"energy_scale_eV") ? "declared" : "legacy packed convention")
+    end
+    origin = YAML.load(spec["cold_origin_json"];dicttype=Dict{String,Any})
+    _check_linked_archive_model(origin)
+    physics = origin["physics"]
+    p = _parse_physical(physics["physical"])
+    s = _parse_scales(physics["scales"])
+    scattering = _parse_scattering(physics["scattering"],p)
+    n = _fitted_spatial_numerical(p,_parse_numerical(origin["numerical"]),s)
+    (n.N_z,n.N_k,n.N_E,n.N_b,n.P_basis) ==
+        (spec["nz"],spec["nk"],spec["ne"],spec["nb"],length(spec["periods"])÷2) ||
+        throw(ArgumentError("packed dimensions differ from the cold input"))
+    grids = build_grids(p,n,s)
+    faces = _spatial_grid_faces_nm(grids,s)
+    _check_spatial_interfaces(faces,_required_spatial_interfaces(p))
+    all(abs.(faces .- cuts) .<= _spatial_face_tolerance(last(faces))) ||
+        throw(ArgumentError("packed coordinates differ from the declared cold mesh"))
+    units = _linked_cold_units(p,s,scattering)
+    declared = ((spec["physical_T_K"],units["temperature_K"]),
+        (get(spec,"energy_scale_eV",s.E₀_eV),s.E₀_eV),
+        (spec["bose"],units["lo_bose"]), (spec["J0"],ustrip(u"A/cm^2",s.J₀)),
+        (spec["density_scale"],inv(s.L₀_m^2*1e4)),
+        (spec["voltage"],ustrip(u"V",p.F_bias*period_length(p))/s.E₀_eV),
+        (energy,grids.ε),(we,grids.wᴱ),(wk,grids.wᵏ),
+        (spec["radial_nodes_per_nm"],grids.κ ./ units["length_scale_nm"]))
+    all(isapprox(a,b;rtol=64eps(Float64)) for (a,b) in declared) ||
+        throw(ArgumentError("packed physical point, LO thermostat or measures differ from the cold input"))
+    spec["n_interfaces"] == (scattering.IFR ? length(p.interfaces) : 0) ||
+        throw(ArgumentError("packed IFR rows differ from the declared physical interfaces"))
+    relative_mu = origin["seed_chemical_potential_eV"]
+    return merge(units,Dict{String,Any}(
+        "cold_origin"=>origin,"input_kind"=>"declared_cold",
+        "scientific_fingerprint"=>spec["scientific_fingerprint"],
+        "seed_chemical_potential_eV"=>relative_mu,
+        "seed_chemical_potential_relative_eV"=>relative_mu,
+        "seed_chemical_potential_absolute_eV"=>relative_mu + units["energy_reference_eV"]))
+end
+
+function _linked_cold_spatial(spatial,identity;legacy)
+    isnothing(spatial) && throw(ArgumentError("cold linked input lacks its spatial description"))
+    origin = identity["cold_origin"]["physics"]["physical"]
+    geometry = _physical_layer_specification(origin)
+    interfaces = geometry.interfaces
+    expected = _required_spatial_interfaces(geometry.widths,interfaces)
+    tol = _spatial_face_tolerance(last(expected))
+    matches(axis) = length(axis)==length(spatial.interfaces) && all(abs.(axis.-spatial.interfaces) .<= tol)
+    # Older cold writers labelled the entire layer partition, including the
+    # right endpoint and changes of doping, as heterointerfaces.
+    matches(interfaces) || (legacy && matches(expected)) ||
+        throw(ArgumentError("linked heterointerfaces differ from the declared cold model"))
+    return merge(spatial,(;interfaces))
+end
+
 """
 Read a sealed legacy linked-map checkpoint into arrays for the in-memory Core
 map. Keep archive identity and device labels with the Runner.
 """
-function _read_linked_checkpoint(directory;load_seed=true)
+function _read_linked_checkpoint(directory;header_only=false,load_seed=true)
+    return _with_execution_threads() do
+        _read_linked_packed_data(directory,header_only,load_seed)
+    end
+end
+
+function _read_linked_packed_data(directory,header_only,load_seed)
     Base.ENDIAN_BOM == 0x04030201 || error("The packed archive requires a little-endian host")
     manifest = _linked_manifest(directory)
     spec_path = joinpath(directory,"spec.toml")
@@ -57,6 +160,7 @@ function _read_linked_checkpoint(directory;load_seed=true)
     spec_digest = bytes2hex(sha256(spec_bytes))
     _verify_linked_asset(manifest,"spec.toml",spec_digest)
     spec = TOML.parse(String(spec_bytes))
+    _check_linked_archive_model(spec)
     current_midpoints = _linked_current_cuts(spec)
     spatial = _linked_spatial_metadata(spec, current_midpoints)
     Tuple(Symbol.(spec["channels"])) == COLLISION_CHANNELS ||
@@ -64,6 +168,8 @@ function _read_linked_checkpoint(directory;load_seed=true)
     ne,nk,r,nb,nz,m,nfaces = (spec[key] for key in
         ("ne","nk","r","nb","nz","n_modes","n_interfaces"))
     offsets = spec["periods"]
+    storage = _linked_storage(ne,nk,nz,r,nb,length(offsets);nfaces)
+    _admit_execution_resources(;memory_bytes=storage.input,blas_threads=1)
     asset_digests = Dict{String,String}()
     function field(name,T,dims...;load=true)
         filename = name*".bin"
@@ -84,20 +190,33 @@ function _read_linked_checkpoint(directory;load_seed=true)
     energy = field("energy",Float64,ne)
     we = field("weights_E",Float64,ne)
     wk = field("weights_k",Float64,nk)
-    q = field("Q",ComplexF64,nz,r)
-    modes = field("W",ComplexF64,nz*length(offsets),m)
-    h = field("H",ComplexF64,m,m,nk)
-    hops = field("hop",Float64,nz+1,nk)
-    anchor = field("anchor_by_channel",ComplexF64,r,r,nk,length(COLLISION_CHANNELS))
-    kernels = LocalCollisionKernels(q,wk,field("acoustic",Float64,nz),field("alloy",Float64,nz),
-        field("ifr_sites",Float64,nfaces,nz),field("ifr_pair",Float64,nk,nk),
-        field("lo_covariance",ComplexF64,nz,nz,nk,nk),
-        field("impurity_covariance",Float64,nz,nz,nk,nk),
-        field("LO_plus",Float64,ne,ne),field("LO_minus",Float64,ne,ne),spec["bose"])
-    problem = LinkedProblem(energy,we,wk,modes,nb,offsets,spec["voltage"],spec["reach"],
-        h,hops,anchor,kernels;spin_degeneracy=spec["g_s"],current_scale=spec["J0"],
-        density_scale=spec["density_scale"],target_dimless=spec["target_dimless"])
-    seed = field("seed_packed_LG",Float64,r^2,2,ne,nk,length(COLLISION_CHANNELS);load=load_seed)
+    units = _linked_packed_units(spec,current_midpoints,energy,we,wk)
+    if haskey(units,"cold_origin")
+        spatial = _linked_cold_spatial(spatial,units;legacy=!haskey(spec,"energy_scale_eV"))
+    end
+    lo_plus,lo_minus = field("LO_plus",Float64,ne,ne),field("LO_minus",Float64,ne,ne)
+    m == nb*length(offsets) || throw(ArgumentError("linked mode count differs from the period layout"))
+    asset(name,T,dims...) = field(name,T,dims...;load=!header_only)
+    q = asset("Q",ComplexF64,nz,r)
+    modes = asset("W",ComplexF64,nz*length(offsets),m)
+    h = asset("H",ComplexF64,m,m,nk)
+    hops = asset("hop",Float64,nz+1,nk)
+    anchor = asset("anchor_by_channel",ComplexF64,r,r,nk,length(COLLISION_CHANNELS))
+    acoustic,alloy = asset("acoustic",Float64,nz),asset("alloy",Float64,nz)
+    sites,pair = asset("ifr_sites",Float64,nfaces,nz),asset("ifr_pair",Float64,nk,nk)
+    lo = asset("lo_covariance",ComplexF64,nz,nz,nk,nk)
+    impurity = asset("impurity_covariance",Float64,nz,nz,nk,nk)
+    problem = if header_only
+        (;ne,nk,nz,r,nb,nfaces,en=energy,we,v=(;lo_plus,lo_minus),geo=(;offsets,voltage=spec["voltage"]))
+    else
+        kernels = LocalCollisionKernels(q,wk,acoustic,alloy,sites,pair,lo,impurity,lo_plus,lo_minus,spec["bose"])
+        LinkedProblem(energy,we,wk,modes,nb,offsets,spec["voltage"],spec["reach"],
+            h,hops,anchor,kernels;spin_degeneracy=spec["g_s"],current_scale=spec["J0"],
+            density_scale=spec["density_scale"],target_dimless=spec["target_dimless"],
+            energy_scale_eV=units["energy_scale_eV"])
+    end
+    seed = field("seed_packed_LG",Float64,r^2,2,ne,nk,length(COLLISION_CHANNELS);
+        load=!header_only && load_seed)
     seed_digest = asset_digests["seed_packed_LG.bin"]
     expected_digest = get(get(spec,"restart",Dict()),"new_seed_sha256",seed_digest)
     seed_digest == expected_digest || error("Packed seed SHA-256 differs from the checkpoint")
@@ -115,12 +234,7 @@ function _read_linked_checkpoint(directory;load_seed=true)
         "id"=>_linked_input_id(spec_digest,asset_digests),"asset_sha256"=>asset_digests)
     haskey(spec,"device_sha256") && (identity["device_sha256"] =
         _historical_required(spec,"device_sha256",_is_historical_digest))
-    if haskey(spec,"cold_origin_json")
-        origin = YAML.load(spec["cold_origin_json"];dicttype=Dict{String,Any})
-        identity["cold_origin"] = origin
-        identity["input_kind"] = "declared_cold"
-        identity["scientific_fingerprint"] = spec["scientific_fingerprint"]
-    end
+    merge!(identity,units)
     local_source = spec["source_fresh_sha"]
     if occursin(r"^[0-9a-fA-F]{64}$",local_source)
         identity["input_local_archive_sha256"] = lowercase(local_source)
@@ -135,6 +249,7 @@ function _read_linked_checkpoint(directory;load_seed=true)
         restart_bytes = read(restart_path)
         identity["input_restart_sha256"] = bytes2hex(sha256(restart_bytes))
         restart = YAML.load(String(restart_bytes))
+        _check_linked_archive_model(restart)
         get(restart,"next_spec_sha256",spec_digest) == spec_digest ||
             error("Specification SHA-256 differs from the archived restart")
         get(restart,"next_seed_sha256",seed_digest) == seed_digest ||
@@ -244,6 +359,8 @@ function _linked_layer_evidence(input, passport)
     _is_historical_number(origin) && _is_historical_axis(interfaces) ||
         throw(ArgumentError("Linked layer passport requires origin_nm and heterointerfaces_nm"))
     device = _archived_device_layers(entry,input,passport.directory)
+    _check_linked_heterointerfaces(interfaces,origin,sum(device.widths))
+    _check_linked_heterointerfaces(device.interfaces,0.,sum(device.widths))
     all_interfaces = sort!(unique([Float64.(interfaces); origin .+ device.interfaces]))
     if !isnothing(geometry)
         tolerance = _spatial_face_tolerance(sum(geometry.widths))
@@ -264,6 +381,15 @@ end
 
 _validate_linked_layers(input, passport=nothing) = _linked_layer_evidence(input,passport).passport_sha
 
+function _check_linked_heterointerfaces(interfaces,origin,period)
+    tolerance = _spatial_face_tolerance(period)
+    positions = sort(collect(interfaces))
+    all(>(tolerance),diff(positions)) &&
+        !(length(positions)>1 && abs(first(positions)-origin)<=tolerance &&
+          abs(last(positions)-origin-period)<=tolerance) ||
+        throw(ArgumentError("linked layer passport repeats a physical heterointerface"))
+end
+
 function _check_linked_layer_faces(input, origin, widths, interfaces)
     cuts = input.current_midpoints
     !isempty(widths) && all(x -> isfinite(x) && x > 0, widths) &&
@@ -271,12 +397,14 @@ function _check_linked_layer_faces(input, origin, widths, interfaces)
         throw(ArgumentError("Linked layer widths and physical faces must be finite and increasing"))
     archived_interfaces = isnothing(input.spatial) ?
         get(input.identity, "historical_heterointerfaces_nm", Float64[]) : input.spatial.interfaces
+    _check_linked_heterointerfaces(archived_interfaces,origin,sum(widths))
     required = _required_spatial_interfaces(widths, sort!(unique([interfaces; archived_interfaces])) .- origin)
     _check_spatial_interfaces(cuts .- origin, required)
     return required .+ origin
 end
 
 function _admit_linked_input(input, passport)
+    _require_linked_archive_model(input.problem)
     evidence = _linked_layer_evidence(input,passport)
     return merge(input,(;layer_passport_sha=evidence.passport_sha,
         required_spatial_faces=evidence.required, layer_device_binding=evidence.device_binding))
@@ -331,10 +459,12 @@ function _linked_relative_difference(current, old)
 end
 
 function _linked_compare_archive(directory, result, problem, identity)
+    _require_linked_archive_model(problem)
     summary = result.summary
     reference_file = joinpath(directory,"fresh_source_LG_packed.bin")
     summary_path = joinpath(directory,"summary.toml")
     reference = TOML.parsefile(summary_path)
+    _check_linked_archive_model(reference)
     identity["input_spec_sha256"] == reference["input_spec_sha256"] ||
         error("Candidate and archive differ in input_spec_sha256")
     for key in ("collision_occupation","physical_radial_measure","physical_E_measure_meV")
@@ -373,6 +503,8 @@ function _linked_compare_archive(directory, result, problem, identity)
 end
 
 function _write_linked_cold_archive(directory, input)
+    _require_linked_archive_model(input.problem)
+    _check_linked_archive_model(input.identity["cold_origin"])
     Base.ENDIAN_BOM == 0x04030201 || error("The packed archive requires a little-endian host")
     destination = abspath(directory)
     (ispath(destination) || islink(destination)) &&
@@ -406,6 +538,7 @@ function _write_linked_cold_archive(directory, input)
             "n_modes"=>size(p.geo.modes,2),"n_interfaces"=>size(assets.ifr_sites,1),
             "periods"=>p.geo.offsets,"voltage"=>p.geo.voltage,"reach"=>p.geo.reach,
             "bose"=>ker.bose,"g_s"=>p.spin_degeneracy,"J0"=>p.current_scale,
+            "energy_scale_eV"=>p.energy_scale_eV,
             "density_scale"=>p.density_scale,"target_dimless"=>p.target_dimless,
             "coordinates_of_current_midpoints_nm"=>input.current_midpoints,
             "radial_nodes_per_nm"=>input.radial_nodes,

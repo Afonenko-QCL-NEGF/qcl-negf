@@ -43,6 +43,7 @@ end
         for (schema, role, media_type) in (
             ("qcl-negf-checkpoint-v4", "recovery", "application/octet-stream"),
             ("qcl-negf-checkpoint-v4", "recovery", "application/json"),
+            ("qcl-negf-recovery-reference-v1", "recovery", "application/x-hdf5"),
             (
                 "qcl-negf-operator-diagnostics-v4",
                 "science.comparison",
@@ -53,9 +54,12 @@ end
             commit=Dict(
                 "schema"=>BN.POINT_COMMIT_SCHEMA,
                 "contract_set"=>BN._RESULT_CONTRACT_SET,
+                "generation"=>1,
+                "identity"=>Dict("branch_id"=>"test"),
                 "scientific_status"=>BN._point_scientific_status(:completed),
                 "artifacts"=>[
-                    Dict("schema"=>schema, "role"=>role, "media_type"=>media_type),
+                    Dict("schema"=>schema, "role"=>role, "media_type"=>media_type,
+                         "identity"=>Dict("branch_id"=>"test"), "path"=>"absent"),
                 ],
             )
             open(path, "w") do io

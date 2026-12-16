@@ -85,7 +85,8 @@ def _series_point_commit(root: Path, series: dict, point: dict) -> PinnedCommit 
         path = safe_path(root, relative_path(reference.get("path")))
         digest = digest_value(reference.get("sha256"))
     else:
-        path, digest = safe_path(root, relative_path(reference)), None
+        path = safe_path(root, relative_path(reference))
+        digest = digest_value(data["result_commit_sha256"]) if "result_commit_sha256" in data else None
     commit = _pin(path, digest)
     committed_status = point_scientific_status(commit.value)
     if completed:
@@ -136,6 +137,7 @@ def _collect(root: Path) -> tuple[list[PinnedCommit], list[dict[str, Any]], dict
             rows = series.get(field)
             if not isinstance(rows, list):
                 raise ContractError(f"series {field} must be a list", "corrupt_result")
+            point_ids = set()
             for point in rows:
                 if not isinstance(point, dict) or not isinstance(point.get("status"), str):
                     raise ContractError(f"series {field} entry requires a process status", "corrupt_result")
@@ -144,10 +146,20 @@ def _collect(root: Path) -> tuple[list[PinnedCommit], list[dict[str, Any]], dict
                     if status["process"] in ("completed", "completed_with_warnings"):
                         _series_point_commit(root, series, point)
                     continue
+                if not isinstance(point.get("id"), str) or not point["id"] or point["id"] in point_ids:
+                    raise ContractError("missing or duplicate point ID in series", "corrupt_result")
+                point_ids.add(point["id"])
                 commit = _series_point_commit(root, series, point)
                 entry = {key: point[key] for key in ("id", "execution_id", "status", "quality", "converged")
                          if key in point}
                 entry["scientific_status"] = status
+                if status["process"] in ("completed", "completed_with_warnings"):
+                    if "coordinates" in point:
+                        entry["coordinates"] = point["coordinates"]
+                    observables = point.get("observables", {})
+                    for quantity in ("current_density_A_per_m2", "sheet_density_per_m2"):
+                        if quantity in observables:
+                            entry[quantity] = observables[quantity]
                 if commit is None:
                     entry["availability"] = "no_committed_physical_record"
                 else:
@@ -393,11 +405,15 @@ def _capture(source: Path, destination: Path, artifact: Artifact,
     _validate_container(destination, artifact.media_type, role=artifact.role, declared_schema=artifact.schema)
 
 
-def _verify_payload_status(commit: PinnedCommit, artifact: Artifact, captured: Path) -> None:
+def _verify_payload_status(commit: PinnedCommit, artifact: Artifact, captured: Path,
+                           point: dict | None = None) -> None:
     if artifact.schema == "qcl-negf-physics-analysis-v4":
         import h5py
         with h5py.File(captured, "r") as handle:
             status = read_native_scientific_status(handle["metadata"])
+            if point:
+                from .transport import check_series_observables
+                check_series_observables(handle, point)
         if status != commit.value["scientific_status"]:
             raise ContractError("analysis payload scientific status differs from commit", "corrupt_result")
     elif artifact.schema == "qcl-negf-operator-diagnostics-v4":
@@ -587,7 +603,7 @@ def export_snapshot(job_root: Path, destination: Path, *, profile: str = "scienc
     identity = hashlib.sha256(json_bytes({"schema": EXPORT_SCHEMA, "contract_set": CONTRACT_SET, "profile": profile,
         "commits": [item.sha256 for item in commits], "coverage": coverage,
         "native_format": "4.0", "history_closure": "verified-cumulative-physical-markers-psd-v4", "inventory": "complete-performance-v2",
-        "derivation": derivation, "exporter_revision": 3,
+        "derivation": derivation, "exporter_revision": 4,
         "size_policy": "actual-compressed-independent-parts-v1",
         "maximum_bytes": maximum_bytes,
         "compressor": compressor,
@@ -602,6 +618,8 @@ def export_snapshot(job_root: Path, destination: Path, *, profile: str = "scienc
         spool = Path(directory)
         files: dict[str, tuple[Path, dict[str, Any]]] = {}
         record_map = {record["source_commit_sha256"]: record for record in records}
+        point_map = {point["commit_sha256"]: point for point in coverage if "commit_sha256" in point
+                     and point["status"] in ("completed", "completed_with_warnings")}
         captured_bytes = 0
         report("capturing", completed_bytes=0, total_bytes=unique_size,
                completed_files=0, total_files=len(object_contracts))
@@ -619,7 +637,7 @@ def export_snapshot(job_root: Path, destination: Path, *, profile: str = "scienc
                 captured_bytes += artifact.size
                 report("capturing", completed_bytes=captured_bytes, total_bytes=unique_size,
                        completed_files=len(files), total_files=len(object_contracts))
-            _verify_payload_status(commit, artifact, files[name][0])
+            _verify_payload_status(commit, artifact, files[name][0], point_map.get(commit.sha256))
             _verify_recovery_closure(commit, artifact, files[name][0])
             window = profile == "science" and artifact.role == "performance.full"
             record_map[commit.sha256]["included"].append({

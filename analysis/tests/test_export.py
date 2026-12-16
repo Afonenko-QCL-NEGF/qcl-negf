@@ -606,3 +606,31 @@ def test_verified_history_reports_raw_size_without_using_it_for_admission(tmp_pa
     assert receipt["bytes"] < receipt["payload_bytes"]
     assert receipt["size_policy"]["maximum_bytes"] == 200_000_000
     assert receipt["size_policy"]["on_overflow"] == "paginate whole objects; explicit checksummed chunks for oversized objects"
+
+
+def test_export_validates_series_sha_and_current_even_after_caching(tmp_path):
+    root, output = tmp_path / "run", tmp_path / "exports"
+    generation = fixture(root, status="completed")
+    analysis = generation / "analysis.h5"
+    with h5py.File(analysis, "a") as handle:
+        handle["observables/current_density_A_per_m2"] = 3.125
+        handle["observables/current_density_A_per_m2"].attrs.update(logical_axis_order="scalar", units="A/m^2")
+    path = generation / "commit.json"
+    commit = json.loads(path.read_bytes())
+    commit["artifacts"][0].update(bytes=analysis.stat().st_size, sha256=hashlib.sha256(analysis.read_bytes()).hexdigest())
+    path.write_bytes(json_bytes(commit))
+    path = root / "series_result.json"
+    series = json.loads(path.read_bytes())
+    point = series["points"][0]
+    point["data"]["result_commit_sha256"] = hashlib.sha256(json_bytes(commit)).hexdigest()
+    point["observables"] = {"current_density_A_per_m2": 3.125}
+    path.write_bytes(json_bytes(series))
+    assert export_snapshot(root, output)["snapshot_consistent"]
+    point["observables"]["current_density_A_per_m2"] *= 1e4
+    path.write_bytes(json_bytes(series))
+    with pytest.raises(ContractError, match="current_density_A_per_m2"):
+        export_snapshot(root, output)
+    point["data"]["result_commit_sha256"] = "0"*64
+    path.write_bytes(json_bytes(series))
+    with pytest.raises(ContractError, match="commit hash"):
+        exporter.preview(root)

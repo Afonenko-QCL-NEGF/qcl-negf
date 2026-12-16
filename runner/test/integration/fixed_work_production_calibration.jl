@@ -41,6 +41,7 @@ function calibration_plan(directory, family)
         "configuration"=>Dict("sources"=>[source], "overrides"=>overrides),
         "axes"=>Dict(
             "temperatures"=>Dict("values"=>[70], "unit"=>"K"),
+            "lo_temperatures"=>Dict("values"=>[90], "unit"=>"K"),
             "voltages"=>Dict("values"=>[48], "unit"=>"mV"),
         ),
     )
@@ -69,6 +70,12 @@ end
             output=joinpath(directory, family*"-result")
             result=Calibration.calibrate(plan_path, output, id, 2)
             @test result["status"]=="completed"
+            passport=result["operating_point"]
+            @test passport["temperature_K"]==70
+            @test passport["lo_temperature_K"]==90
+            @test passport["lo_bath_occupation"] ≈ inv(expm1(
+                passport["lo_quantum_eV"]/(8.617333262145e-5 * 90),
+            ))
             @test !result["physical_accepted"] && !result["scientific_accepted"]
             @test result["kernel_calls"]==2
             @test result["total_candidate_calls"]==3
@@ -90,6 +97,7 @@ end
                 )
                 @test sort!(collect(keys(file)))==result["state_datasets"]
                 metadata=QCLNEGFRunner.attributes(file)
+                @test YAML.load(read(metadata["operating_point_json"])) == passport
                 @test Tuple(
                     read(metadata[name]) for
                     name in ("energy_unit", "momentum_unit", "hartree_unit", "density_unit")

@@ -653,11 +653,19 @@ const _TOLERANCE_KEYS = (
 
 function _parse_tolerances(mapping)
     path = "solver.tolerances"
-    _expect_keys(mapping, path; required = _TOLERANCE_KEYS)
+    key = "equilibrium_current_A_m2"
+    _expect_keys(mapping, path; required = _TOLERANCE_KEYS, optional = (key,))
+    extra = if haskey(mapping, key)
+        hasfield(SolverTolerances, :equilibrium_current_A_m2) ||
+            _configuration_error("$path.$key", "the installed Core lacks an equilibrium current tolerance")
+        (equilibrium_current_A_m2 = _real(mapping[key], "$path.$key"; minimum = 0.0),)
+    else
+        NamedTuple()
+    end
     values = Dict(
         key => _real(mapping[key], "$path.$key"; minimum = 0.0) for key in _TOLERANCE_KEYS
     )
-    return SolverTolerances(
+    return SolverTolerances(;
         r_D = values["dyson"],
         r_A = values["spectral_identity"],
         r_K = values["keldysh"],
@@ -679,6 +687,7 @@ function _parse_tolerances(mapping)
         r_tail = values["tail"],
         r_edge = values["energy_edge"],
         r_roundoff = values["fft_roundoff"],
+        extra...,
     )
 end
 
@@ -1071,7 +1080,7 @@ function _parse_algorithms(mapping, solver_backend::Symbol)
             "low_rank",
             "anderson",
         ),
-        optional = ("embedding", "embedding_periods", "occupation_normalization"),
+        optional = ("embedding", "embedding_periods", "occupation_normalization", "elastic_retarded"),
     )
     low_rank = _mapping(mapping["low_rank"], "$path.low_rank")
     _expect_keys(
@@ -1090,12 +1099,12 @@ function _parse_algorithms(mapping, solver_backend::Symbol)
         occupation_normalization = _choice(
             get(mapping, "occupation_normalization", "paired_convex"),
             "$path.occupation_normalization",
-            (:paired_convex, :scalar_lesser),
+            (:paired_convex, :scalar_lesser, :unconstrained),
         ),
         embedding = _choice(
             get(mapping, "embedding", "full_cell_resolvent"),
             "$path.embedding",
-            (:full_cell_resolvent, :finite_chain),
+            (:full_cell_resolvent, :finite_chain, :periodic_surface),
         ),
         embedding_periods = _integer(
             get(mapping, "embedding_periods", 8),
@@ -1154,6 +1163,11 @@ function _parse_algorithms(mapping, solver_backend::Symbol)
             anderson["regularization"],
             "$path.anderson.regularization";
             minimum = 0.0,
+        ),
+        elastic_retarded = _choice(
+            get(mapping, "elastic_retarded", "hilbert"),
+            "$path.elastic_retarded",
+            (:hilbert, :direct_green),
         ),
         retarded_real_part = _choice(
             mapping["retarded_real_part"],
@@ -1767,6 +1781,39 @@ function _parse_study(mapping)
     )
 end
 
+# The literal loop fixes these operators. Kernel construction and localization
+# are applied earlier by build_configured_scattering_problem. The elastic
+# closure is a separate, explicit keyword of the reference solver.
+const _REFERENCE_OPERATORS = (
+    energy_shift = :dense,
+    hilbert = :direct,
+    contraction = :literal,
+    mixing = :linear,
+    embedding = :full_cell_resolvent,
+    occupation_normalization = :paired_convex,
+    retarded_real_part = :kramers_kronig,
+    self_energy_structure = :full,
+    transverse_momentum = :resolved,
+)
+
+function _validate_solver_capabilities(algorithms, adaptation, voltages)
+    if algorithms.solver_backend === :educational
+        for (name, value) in pairs(_REFERENCE_OPERATORS)
+            getproperty(algorithms, name) === value || _configuration_error(
+                "algorithms.$name", "educational backend requires $name=$value",
+            )
+        end
+        adaptation.mode === :none || _configuration_error(
+            "domain_adaptation.mode", "energy-window adaptation requires production",
+        )
+    end
+    algorithms.embedding === :periodic_surface && !all(iszero, voltages) &&
+        _configuration_error("study.voltages_per_period", "periodic_surface requires zero bias")
+    algorithms.elastic_retarded === :direct_green && algorithms.retarded_real_part === :drop &&
+        _configuration_error("algorithms.elastic_retarded", "drop disables direct_green")
+    return nothing
+end
+
 function _resolve_configuration(mapping::Dict{String,Any}, provenance)
     _expect_keys(
         mapping,
@@ -1800,6 +1847,8 @@ function _resolve_configuration(mapping::Dict{String,Any}, provenance)
         _mapping(mapping["algorithms"], "algorithms"),
         execution.solver_backend,
     )
+    algorithms.localization === :real_space && numerical.N_b != numerical.N_z &&
+        _configuration_error("numerical.basis_states", "real_space requires one state per spatial cell")
     impact = algorithm_impact(algorithms)
     if !isnothing(kernels.longitudinal_relative_tolerance)
         scattering.LO || _configuration_error("kernel_construction.longitudinal_relative_tolerance",
@@ -1833,18 +1882,8 @@ function _resolve_configuration(mapping::Dict{String,Any}, provenance)
     output = _parse_output(_mapping(mapping["output"], "output"))
     study = _parse_study(_mapping(mapping["study"], "study"))
     _validate_output_contract(output, production, study)
-    execution.solver_backend === :educational &&
-        algorithms.energy_shift !== :dense &&
-        _configuration_error(
-            "algorithms.energy_shift",
-            "educational backend requires the dense reference energy shift",
-        )
-    execution.solver_backend === :educational &&
-        algorithms.occupation_normalization !== :paired_convex &&
-        _configuration_error(
-            "algorithms.occupation_normalization",
-            "legacy scalar_lesser comparison requires the production backend",
-        )
+    adaptation = _parse_domain_adaptation(get(mapping, "domain_adaptation", Dict{String,Any}()))
+    _validate_solver_capabilities(algorithms, adaptation, study.voltages_per_period)
     numerical = try
         _fitted_spatial_numerical(physical, numerical, scales)
     catch error
@@ -1867,7 +1906,7 @@ function _resolve_configuration(mapping::Dict{String,Any}, provenance)
         provenance,
         deepcopy(mapping),
         _parse_physical_models(get(mapping, "physical_models", Dict{String,Any}())),
-        _parse_domain_adaptation(get(mapping, "domain_adaptation", Dict{String,Any}())),
+        adaptation,
     )
 end
 

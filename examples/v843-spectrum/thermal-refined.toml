@@ -1,0 +1,39 @@
+# Энергетическая сетка 6018 с независимым последним шагом в координатах.
+# Самосогласованный контроль V843 при 140 К с тремя свободными шагами.
+# Совпадение на этой сетке проверяется отдельно от предела дискретизации.
+schema = "qcl-negf-equilibrium/v1"
+study = "zero-140K.yaml"
+donor_center_nm = 2.2
+roughness = "exponential"
+cells = [9, 12, 2, 14, 4, 17, 2, 12]
+modes = 5
+periods = 3
+rank = 15
+rings = 12
+angles = 64
+qz_nodes = 401
+kmax_nm_inv = 0.6
+qmax_nm_inv = 10.0
+energy_lo_min = -4
+energy_lo_max = 16
+lo_steps = 128
+phase = 0.0
+projection_limit = 0.001
+eta_meV = 0.0
+seed_meV = 0.5
+mix = 0.55
+max_dress = 220
+tolerance = 1e-10
+free_steps = 3
+poisson_steps = 40
+gauss_edges = [0.0,0.015625,0.0625,0.25,1.0]
+gauss_orders = [2, 3, 3, 4]
+fft = true
+spectral_scatter = true
+packed_vertices = true
+packed_kinetics = true
+poisson_interval = 6
+lo_longitudinal = "continuum"
+angular_tolerance = 1e-5
+poisson_mix = 0.8
+poisson_tolerance = 1e-11

@@ -38,7 +38,7 @@ function _scientific_pause_data(
         data["checkpoint_source_attempt"] = source_attempt
         data["recovery_origin"] = "last_committed_before_resource_pause"
     end
-    data["result_commit"] = replace(relpath(commit_path, root), '\\' => '/')
+    _bind_scientific_commit!(data, root, commit_path)
     data["full_state"] =
         replace(relpath(joinpath(dirname(commit_path), "physics.h5"), root), '\\' => '/')
     return data
@@ -58,6 +58,7 @@ function _scientific_validate_checkpoint_identity(commit, old, point, fingerprin
             throw(ArgumentError("invalid historical checkpoint provenance"))
     end
     identity = commit["identity"]
+    _positive_integer(get(identity, "attempt", nothing), "checkpoint attempt")
     expected = Dict(
         "point_id" => point.id,
         "execution_id" => point.execution_id,
@@ -82,6 +83,201 @@ function _scientific_checkpoint_payload(root, old, commit_path, commit)
     return physical, _scientific_checkpoint_file(commit_path, commit, "model"), receipt
 end
 
+function _remember_attempt!(history, record)
+    index = findlast(r -> r.id == record.id && r.attempt == record.attempt, history)
+    index === nothing ? push!(history, record) : (history[index] = record)
+    return record
+end
+
+function _bind_scientific_commit!(data, root, path)
+    data["result_commit"] = replace(relpath(path, root), '\\' => '/')
+    data["result_commit_sha256"] = bytes2hex(open(sha256, path))
+    return data
+end
+
+_scientific_commit_directory(path) = dirname(dirname(dirname(path)))
+
+function _verified_scientific_commit(root, old, point, fingerprint)
+    path = _result_path(root, old.data["result_commit"])
+    _result_path(realpath(root), realpath(path))
+    expected = get(old.data, "result_commit_sha256", nothing)
+    expected === nothing || bytes2hex(open(sha256, path)) == expected ||
+        throw(ArgumentError("point commit SHA-256 differs from series receipt"))
+    commit = verify_point_artifacts(path)
+    _scientific_validate_checkpoint_identity(commit, old, point, fingerprint)
+    if old.status === :completed
+        old.coordinates == _coordinates(point) && String(old.quality) == commit["quality"] &&
+            old.scientific_status == commit["scientific_status"] ||
+            throw(ArgumentError("saved series point differs from plan or committed status"))
+        if get(commit, "checkpoint_ready", false)
+            physical = _scientific_checkpoint_file(path, commit, "physics.full")
+            h5open(physical, "r") do file
+                metadata = file["metadata"]
+                Bool(read_attribute(metadata, "converged")) === old.converged ||
+                    throw(ArgumentError("series convergence differs from checkpoint"))
+                if haskey(metadata, "operating_point_json")
+                    YAML.load(read(metadata["operating_point_json"])) ==
+                        get(old.observables, "operating_point", nothing) ||
+                        throw(ArgumentError("series operating point differs from checkpoint"))
+                end
+            end
+        end
+    end
+    return path, commit
+end
+
+# The per-attempt pointer is atomically published before the series projection.
+# A killed process may leave a newer pointer, a failed admission may write a
+# newer status, and a flushed history segment may be newer than either. Only
+# the pointer binds the accepted generation to its commit digest.
+function _scientific_recovery_source(root, point, records, fingerprint)
+    parent = joinpath(root, "executions", point.execution_id, point.id)
+    latest = 0
+    if isdir(parent)
+        for name in readdir(parent)
+            result = match(r"^attempt-([1-9][0-9]*)$", name)
+            result === nothing && continue
+            isfile(joinpath(parent, name, "artifacts", "current.json")) || continue
+            latest = max(latest, parse(Int, only(result.captures)))
+        end
+    end
+    old_source = maximum((n for (n, record) in records
+                          if get(record.data, "result_commit", nothing) !== nothing); init=0)
+    latest >= old_source || throw(ArgumentError("saved checkpoint lacks its durable pointer"))
+    latest == 0 && return nothing
+    old = get(records, latest, nothing)
+    directory = joinpath(parent, "attempt-$latest")
+    current = _current_point_commit(directory)
+    current === nothing && throw(ArgumentError("checkpoint pointer changed during recovery"))
+    path, commit, digest = current.path, current.commit, current.sha256
+    _result_path(realpath(root), realpath(path))
+    generation = commit["generation"]
+    if old !== nothing && get(old.data, "result_commit", nothing) !== nothing
+        old_path = _result_path(root, old.data["result_commit"])
+        if old_path == path
+            get(old.data, "result_commit_sha256", digest) == digest ||
+                throw(ArgumentError("series and durable pointer reference different commits"))
+            _scientific_validate_checkpoint_identity(commit, old, point, fingerprint)
+            _scientific_checkpoint_payload(root, old, path, commit)
+            old.data["result_commit_sha256"] = digest
+            return old
+        end
+        old_generation = _positive_integer(_load_yaml_mapping(old_path)["generation"], "prior generation")
+        old_generation < generation && old.status !== :completed ||
+            throw(ArgumentError("checkpoint pointer would roll back or replace an accepted result"))
+    end
+    # Crash between publication of current.json and series_result.json.
+    data = Dict{String,Any}(
+        "artifact_root" => replace(relpath(directory, root), '\\' => '/'),
+        "result_commit" => replace(relpath(path, root), '\\' => '/'),
+        "result_commit_sha256" => digest,
+        "full_state" => replace(relpath(_scientific_checkpoint_file(path, commit, "physics.full"), root), '\\' => '/'),
+    )
+    status = Symbol(commit["scientific_status"]["process"])
+    record = if status === :running
+        _point_result(point, latest, _initialization("recovered_generation"), :running,
+                      Symbol(commit["quality"]), nothing; data)
+    elseif status === :completed
+        old !== nothing && old.attempt == latest && old.status in (:saving, :failed) ||
+            throw(ArgumentError("terminal generation has no matching stationary summary"))
+        data["analysis_physics"] = replace(relpath(_scientific_checkpoint_file(path, commit, "physics.analysis"), root), '\\' => '/')
+        _point_result(point, latest, old.initialization, :completed, Symbol(commit["quality"]),
+                      old.converged; data, observables=old.observables, warnings=old.warnings,
+                      postprocessing=old.postprocessing, scientific_status=commit["scientific_status"])
+    else
+        throw(ArgumentError("unsupported checkpoint process status $status"))
+    end
+    _scientific_validate_checkpoint_identity(commit, record, point, fingerprint)
+    return record
+end
+
+function _load_scientific_source(root, old, source, config, point; strict_build, for_analysis)
+    path, commit = source
+    recovery, saved_inputs, archive_sha256 = _scientific_checkpoint_payload(root, old, path, commit)
+    # Rebuild from the requested plan. A saved adaptive window may override
+    # only the energy axis, never the material, method or unbudgeted dimensions.
+    restored = config
+    if config.domain_adaptation.mode !== :none
+        raw = _point_resolved_raw(config, point)
+        saved = load_resolved_configuration_envelope(saved_inputs)["numerical"]
+        nodes = _positive_integer(saved["energy_nodes"], "restart energy nodes")
+        cap = config.domain_adaptation.maximum_expansions > 0 ?
+              max(config.numerical.N_E, config.domain_adaptation.maximum_energy_nodes) :
+              config.numerical.N_E
+        config.numerical.N_E <= nodes <= cap ||
+            throw(ArgumentError("restart energy grid exceeds the admitted adaptive domain"))
+        for key in ("energy_nodes", "energy_min", "energy_max")
+            raw["numerical"][key] = saved[key]
+        end
+        restored = _resolve_configuration(raw, config.provenance)
+    end
+    base = build_configured_problem(restored).problem
+    problem = _configured_operating_point(base, config, point)
+    _configured_point_passport(problem, config, point)
+    restart = load_production_restart(
+        recovery, problem; strict_build, archive_sha256, for_analysis,
+        algorithms=config.algorithms, solver_options=config.solver,
+    )
+    if restart.transition !== nothing
+        restart.transition["previous_checkpoint"] = old.data["full_state"]
+    end
+    return problem, restart
+end
+
+function _scientific_admission(execution, execution_dir)
+    config, resource_plan = resolve_execution_strategy(execution.configuration)
+    configure_execution!(config)
+    save_execution_plan(joinpath(execution_dir, "execution_plan.yaml"), resource_plan)
+    reservation = _scientific_memory_reservation(config, resource_plan)
+    reservation["observed"] = _admit_execution_resources(;
+        memory_bytes=reservation["estimated_peak_bytes"],
+        disk_bytes=_execution_disk_estimate(:stationary, config; points=length(execution.point_ids)),
+        directory=execution_dir, blas_threads=resource_plan.blas_threads,
+    )
+    _scientific_json(joinpath(execution_dir, "scientific_memory_reservation.json"), reservation)
+    config.execution.solver_backend !== :production && config.domain_adaptation.mode !== :none &&
+        throw(ArgumentError("domain adaptation requires the production backend"))
+    return config
+end
+
+function _complete_scientific_optics!(root, record, solution, config, source)
+    path, commit = source
+    physical = only(a for a in commit["artifacts"] if a["role"] == "physics.full")
+    # Keep the accepted stationary generation immutable. Derived data have
+    # their own atomic publication and source hash, including after a retry.
+    directory = _scientific_commit_directory(path)
+    optical_path = joinpath(directory, "optical.h5")
+    _scientific_optical!(solution, config, record.observables, record.postprocessing, record.warnings;
+        store = () -> begin
+            save_optical_physics(optical_path, solution.observables[:optical_response];
+                                 source_sha256=physical["sha256"])
+            record.data["optical"] = replace(relpath(optical_path, root), '\\' => '/')
+            record.data["optical_sha256"] = bytes2hex(open(sha256, optical_path))
+        end)
+end
+
+function _verify_scientific_optics(root, record, source)
+    get(get(record.postprocessing, "optical", Dict()), "status", nothing) == "completed" ||
+        return nothing
+    path = _result_path(root, record.data["optical"])
+    _result_path(realpath(root), realpath(path))
+    commit_path, commit = source
+    embedded_path = _scientific_checkpoint_file(commit_path, commit, "physics.analysis")
+    embedded = path == embedded_path
+    embedded || get(record.data, "optical_sha256", nothing) == bytes2hex(open(sha256, path)) ||
+        throw(ArgumentError("optical SHA-256 differs from committed receipt"))
+    h5open(path, "r") do file
+        haskey(file, "optical") || throw(ArgumentError("missing completed optical response"))
+        if !embedded
+            _require_native_metadata(file, "qcl-negf-optical-v4")
+            physical = only(a for a in commit["artifacts"] if a["role"] == "physics.full")
+            String(read_attribute(file["metadata"], "source_sha256")) == physical["sha256"] ||
+                throw(ArgumentError("optical source differs from stationary payload"))
+        end
+    end
+    return nothing
+end
+
 function _initialization(
     kind::String;
     source = nothing,
@@ -97,8 +293,10 @@ function _initialization(
 end
 _coordinates(point::ScientificPoint) = (
     temperature_K = point.temperature_K,
+    lo_temperature_K = point.lo_temperature_K,
     voltage_per_period_V = point.voltage_per_period_V,
     branch = point.branch,
+    branch_id = point.branch_id,
     order = point.order,
 )
 
@@ -141,11 +339,13 @@ function _scientific_resume_result(item)
     return ScientificPointResult(
         String(item["id"]),
         String(item["execution_id"]),
-        Int(item["attempt"]),
+        _positive_integer(item["attempt"], "series attempt"),
         (
             temperature_K = Float64(coordinates["temperature_K"]),
+            lo_temperature_K = Float64(coordinates["lo_temperature_K"]),
             voltage_per_period_V = Float64(coordinates["voltage_per_period_V"]),
             branch = String(coordinates["branch"]),
+            branch_id = String(coordinates["branch_id"]),
             order = Int(coordinates["order"]),
         ),
         _initialization(
@@ -214,7 +414,7 @@ function _scientific_memory_reservation(config, resource_plan)
             "scientific execution requires $(required) bytes including declared adaptive domains and retained states; available budget is $(budget) bytes",
         ),
     )
-    return Dict(
+    return Dict{String,Any}(
         "estimated_peak_bytes"=>required,
         "memory_budget_bytes"=>budget,
         "resource_authority"=>envelope === nothing ? "operating_system" : "explicit",
@@ -344,6 +544,10 @@ end
 
 function _scientific_optical!(solution, config, observables, derived, warnings; store = () -> nothing)
     try
+        _strict_voltage_state(solution) ||
+            throw(ArgumentError("optical response requires a strictly converged stationary solution"))
+        get(get(observables, "scientific_assessment", Dict()), "stationary_candidate_accepted", false) === true ||
+            throw(ArgumentError("optical response requires an accepted stationary source"))
         study = config.study
         photon_energies = [
             study.photon_energy_min + (i-1)/(study.photon_energy_points-1) *
@@ -351,11 +555,14 @@ function _scientific_optical!(solution, config, observables, derived, warnings; 
             for i in 1:study.photon_energy_points
         ]
         metrics = Dict{Symbol,Float64}()
-        solution.observables[:optical_response] = _configured_optical_response!(
+        response = _configured_optical_response!(
             metrics, solution, photon_energies, nothing;
             edge_tolerance = config.study.optical_edge_tolerance,
             threaded = config.production.parallel_backend===:threads,
         )
+        any(response.trusted) ||
+            throw(ArgumentError("optical response has no trusted frequencies"))
+        solution.observables[:optical_response] = response
         store()
         merge!(observables, Dict(String(k)=>v for (k,v) in metrics))
         derived["optical"]["status"] = "completed"
@@ -386,8 +593,19 @@ function execute_scientific_plan(
     execution_id::Union{Nothing,AbstractString} = nothing,
     strict_build::Bool = false,
 )
-    # Re-decode the frozen raw contract, rejecting mutation and stale typed aliases.
-    plan=load_scientific_plan(scientific_plan_dict(plan);strict_build)
+    # A strict plan keeps its build constraint even if the caller omits the flag.
+    strict_build = strict_build || haskey(plan.implementation, "toolchain")
+    plan=load_scientific_plan(scientific_plan_dict(plan); strict_build)
+    return _with_execution_threads() do
+        _execute_scientific_plan(plan, output_directory; resume, execution_id, strict_build)
+    end
+end
+
+function _execute_scientific_plan(plan, output_directory; resume, execution_id, strict_build)
+    executing_implementation = _scientific_implementation(;strict_build, executing=true)
+    if strict_build && executing_implementation != plan.implementation
+        throw(ArgumentError("active solver toolchain differs from the frozen build"))
+    end
     selected_executions=execution_id===nothing ? plan.executions :
                         [e for e in plan.executions if e.id==execution_id]
     isempty(selected_executions) && throw(ArgumentError("unknown selected execution"))
@@ -406,25 +624,31 @@ function execute_scientific_plan(
     results=ScientificPointResult[]
     history=ScientificPointResult[]
     existing=Dict{String,ScientificPointResult}()
+    recovery_records=Dict{String,Dict{Int,ScientificPointResult}}()
     result_path=joinpath(root, "series_result.json")
     if isfile(result_path)
         document, _=_read_series(root)
         document["plan_fingerprint"]==plan.fingerprint ||
             throw(ArgumentError("result/plan fingerprint mismatch"))
-        for item in document["points"]
-            record=_scientific_resume_result(item)
-            existing[record.id]=record
-        end
-        for item in get(document, "attempt_history", document["points"])
-            record=_scientific_resume_result(item)
-            push!(history, record)
-            latest=get(existing, record.id, nothing)
-            (latest===nothing || record.attempt>latest.attempt) &&
-                (existing[record.id]=record)
+        # Import the current projection too. Older writers published a running
+        # checkpoint or an optical-pending result before adding it to history.
+        for item in Iterators.flatten((get(document, "attempt_history", Any[]), document["points"]))
+            record = _scientific_resume_result(item)
+            _remember_attempt!(history, record)
+            latest = get(existing, record.id, nothing)
+            (latest === nothing || record.attempt >= latest.attempt) &&
+                (existing[record.id] = record)
+            if get(record.data, "full_state", nothing) !== nothing || record.status === :saving ||
+               (record.status === :failed && haskey(record.observables, "scientific_assessment"))
+                records = get!(recovery_records, record.id, Dict{Int,ScientificPointResult}())
+                source_attempt = get(record.data, "checkpoint_source_attempt", record.attempt)
+                prior = get(records, source_attempt, nothing)
+                (prior === nothing || record.attempt >= prior.attempt) &&
+                    (records[source_attempt] = record)
+            end
         end
     end
     points=Dict(p.id=>p for p in plan.points)
-    executing_implementation = _scientific_implementation()
     function result_document(status)
         document=_series_document(plan, results, status)
         document["executions"]=[
@@ -461,11 +685,12 @@ function execute_scientific_plan(
                 ],
             )
             push!(results, record)
-            push!(history, record)
+            _remember_attempt!(history, record)
         end
         publish(:cancelled)
     end
-    publish()
+    # Leave the previous durable series untouched until we have a new record.
+    isfile(result_path) || publish()
     stop_campaign=false
     for execution in selected_executions
         if stop_campaign
@@ -488,7 +713,7 @@ function execute_scientific_plan(
                     ],
                 )
                 push!(results, record)
-                push!(history, record)
+                _remember_attempt!(history, record)
             end
             publish()
             continue
@@ -499,19 +724,11 @@ function execute_scientific_plan(
                 old=get(existing, point_id, nothing)
                 attempt=old===nothing ? 1 : old.attempt+1
                 if resume && old!==nothing && old.status===:completed
-                    all(
-                        pair->first(pair)=="artifact_root" ?
-                              isdir(joinpath(root, last(pair))) :
-                              last(pair)===nothing || isfile(joinpath(root, last(pair))),
-                        pairs(old.data),
-                    ) || throw(ArgumentError("saved final artifacts missing for $point_id"))
-                    commit=get(old.data, "result_commit", nothing)
-                    commit===nothing && throw(
-                        ArgumentError(
-                            "saved final point $point_id lacks its native commit",
-                        ),
-                    )
-                    verify_point_artifacts(joinpath(root, commit))
+                    path, commit = _verified_scientific_commit(root, old, point, plan.fingerprint)
+                    _result_path(root, old.data["operator_checks"]) ==
+                        _scientific_checkpoint_file(path, commit, "science.comparison") ||
+                        throw(ArgumentError("operator ledger differs from commit"))
+                    _bind_scientific_commit!(old.data, root, path)
                     push!(results, old)
                     publish()
                     continue
@@ -521,11 +738,30 @@ function execute_scientific_plan(
                     attempt,
                 )
                 _scientific_progress(root, point, attempt, :running, directory)
-                checks=run_operator_diagnostics(
-                    execution.operation,
-                    execution.configuration;
-                    point,
-                )
+                checks = try
+                    _with_execution_threads() do
+                        observed = _admit_execution_resources(;
+                            memory_bytes=_operator_memory_estimate(execution.operation, execution.configuration),
+                            disk_bytes=_execution_disk_estimate(execution.operation, execution.configuration),
+                            directory, blas_threads=1,
+                        )
+                        _scientific_json(joinpath(directory, "observed_resources.json"), observed)
+                        run_operator_diagnostics(execution.operation, execution.configuration; point)
+                    end
+                catch error
+                    error isa InterruptException && rethrow()
+                    record = _point_result(point, attempt, _initialization("analytic_fixture"),
+                        :failed, :invalid, nothing; warnings=[Dict{String,Any}(
+                            "code"=>"OPERATOR_FAILED", "scope"=>"point",
+                            "message"=>sprint(showerror, error),
+                        )])
+                    push!(results, record)
+                    _remember_attempt!(history, record)
+                    publish()
+                    _scientific_progress(root, point, attempt, :failed, directory)
+                    execution.policies.on_child_failure === :stop && (stop_campaign = true)
+                    continue
+                end
                 operator_verdict=_operator_verdict(checks)
                 identity=Dict{String,Any}(
                     "point_id"=>point.id,
@@ -556,9 +792,9 @@ function execute_scientific_plan(
                         "result_commit"=>replace(relpath(commit, root), '\\'=>'/'),
                     ),
                 )
-                record.data["result_commit"]=replace(relpath(commit, root), '\\'=>'/')
+                _bind_scientific_commit!(record.data, root, commit)
                 push!(results, record)
-                push!(history, record)
+                _remember_attempt!(history, record)
                 publish()
                 _scientific_progress(root, point, attempt, :completed, directory)
             end
@@ -570,116 +806,94 @@ function execute_scientific_plan(
         configured=nothing
         base_cache=nothing
         preparation_error=nothing
-        try
-            config, resource_plan=resolve_execution_strategy(config)
-            configure_execution!(config)
-            BLAS.set_num_threads(1)
-            save_execution_plan(
-                joinpath(execution_dir, "execution_plan.yaml"),
-                resource_plan,
-            )
-            reservation=_scientific_memory_reservation(config, resource_plan)
-            _scientific_json(
-                joinpath(execution_dir, "scientific_memory_reservation.json"),
-                reservation,
-            )
-            config.execution.solver_backend!==:production &&
-                config.domain_adaptation.mode!==:none &&
-                throw(ArgumentError("domain adaptation requires the production backend"))
-            configured=build_configured_problem(config)
-            coverage=_scientific_representation_preflight(configured.problem)
-            _scientific_json(
-                joinpath(execution_dir, "representation_preflight.json"),
-                coverage,
-            )
-            base_cache=config.execution.solver_backend===:production ?
-                       build_production_cache(
-                configured.problem;
-                options = config.production,
-            ) : nothing
-        catch error
-            error isa InterruptException && rethrow()
-            preparation_error=sprint(showerror, error)
-        end
+        admitted=false
         previous=nothing
+        previous_source=nothing
         previous_id=nothing
         for point_id in execution.point_ids
             point=points[point_id]
-            old=get(existing, point_id, nothing)
-            attempt=old===nothing ? 1 : old.attempt+1
+            latest=get(existing, point_id, nothing)
+            old=resume ? _scientific_recovery_source(
+                root, point, get(recovery_records, point_id, Dict{Int,ScientificPointResult}()), plan.fingerprint,
+            ) : nothing
+            old === nothing || _remember_attempt!(history, old)
+            attempt=1+max(latest===nothing ? 0 : latest.attempt, old===nothing ? 0 : old.attempt)
             initialization=_initialization("cold")
-            if resume &&
-               old!==nothing &&
-               old.status===:completed &&
-               point.predecessor_id===nothing &&
-               execution.policies.voltage.mode===:independent
-                # Completed independent points can be resumed without a solver state.
-                all(
-                    pair->first(pair)=="artifact_root" ? isdir(joinpath(root, last(pair))) :
-                          last(pair)===nothing || isfile(joinpath(root, last(pair))),
-                    pairs(old.data),
-                ) || throw(ArgumentError("saved final artifacts missing for $point_id"))
-                commit=get(old.data, "result_commit", nothing)
-                commit===nothing && throw(
-                    ArgumentError("saved final point $point_id lacks its native commit"),
-                )
-                verify_point_artifacts(joinpath(root, commit))
+            completed=old!==nothing && old.status===:completed
+            pending=completed && execution.outputs.optical &&
+                    get(get(old.postprocessing, "optical", Dict()), "status", "pending") == "pending"
+            if !completed || pending
+                if !admitted && preparation_error===nothing && !stop_campaign
+                    try
+                        config=_scientific_admission(execution, execution_dir)
+                        admitted=true
+                    catch error
+                        error isa InterruptException && rethrow()
+                        preparation_error=sprint(showerror, error)
+                    end
+                end
+                if preparation_error!==nothing || stop_campaign
+                    record=_point_result(
+                        point, attempt, _initialization("not_started"),
+                        stop_campaign ? :skipped : :failed, :invalid, nothing;
+                        warnings=[Dict{String,Any}(
+                            "code"=>stop_campaign ? "CAMPAIGN_STOPPED" : "PREPARATION_FAILED",
+                            "scope"=>"execution",
+                            "message"=>stop_campaign ? "campaign stopped by explicit child failure policy" :
+                                        preparation_error,
+                        )],
+                    )
+                    push!(results, record)
+                    _remember_attempt!(history, record)
+                    publish()
+                    execution.policies.on_child_failure===:stop && (stop_campaign=true)
+                    continue
+                end
+            end
+            if completed
+                source = _verified_scientific_commit(root, old, point, plan.fingerprint)
+                _result_path(root, old.data["analysis_physics"]) ==
+                    _scientific_checkpoint_file(source..., "physics.analysis") ||
+                    throw(ArgumentError("analysis and stationary state refer to different commits"))
+                previous=nothing
+                previous_source=source
+                previous_id=point_id
+                if pending
+                    problem, saved = _load_scientific_source(
+                        root, old, source, config, point; strict_build, for_analysis=true,
+                    )
+                    candidate = _completed_restart_solution(problem, config.solver, saved)
+                    old.postprocessing["optical"] = Dict{String,Any}("status"=>"pending", "error"=>nothing)
+                    _complete_scientific_optics!(root, old, candidate, config, source)
+                    previous=_usable_voltage_state(candidate, execution.policies.voltage.mode) ?
+                             candidate : nothing
+                    previous_source=nothing
+                end
+                _verify_scientific_optics(root, old, source)
                 push!(results, old)
+                _remember_attempt!(history, old)
                 publish()
+                _scientific_progress(root, point, old.attempt, :completed, _scientific_commit_directory(first(source)))
+                execution.policies.on_child_failure===:stop && old.converged!==true && (stop_campaign=true)
                 continue
             end
-            if resume &&
-               old!==nothing &&
-               old.status===:completed &&
-               get(old.data, "full_state", nothing)!==nothing
-                source_path = joinpath(root, old.data["result_commit"])
-                source_commit = verify_point_artifacts(source_path)
-                _scientific_validate_checkpoint_identity(source_commit, old, point, plan.fingerprint)
-                recovery, saved_inputs, archive_sha256 = _scientific_checkpoint_payload(root, old, source_path, source_commit)
-                raw=load_resolved_configuration_envelope(saved_inputs)
-                restored_config=_resolve_configuration(
-                    raw,
-                    ConfigurationProvenance(
-                        String[],
-                        String[],
-                        Dict{String,Vector{String}}(),
-                    ),
+            restoring=old!==nothing
+            if !restoring && point.predecessor_id!==nothing &&
+               previous_id==point.predecessor_id && previous_source!==nothing
+                # Only this successor needs the last state in a completed prefix.
+                predecessor=last(results)
+                predecessor.id==previous_id || throw(ArgumentError("non-contiguous voltage predecessor"))
+                saved_problem, saved = _load_scientific_source(
+                    root, predecessor, previous_source, config, points[previous_id]; strict_build, for_analysis=true,
                 )
-                saved_problem=build_configured_problem(restored_config).problem
-                saved=load_production_restart(
-                    recovery,
-                    saved_problem;
-                    for_analysis = true,
-                    strict_build,
-                    archive_sha256,
-                    algorithms = config.algorithms,
-                    solver_options = config.solver,
-                )
-                saved.completed || throw(ArgumentError("completed point references an in-progress checkpoint"))
-                candidate=NEGFSolution(
-                    saved_problem,
-                    config.solver,
-                    saved.Uᴴ,
-                    _electron_density_bar(saved_problem, saved.scba.green.Gˡ),
-                    saved.scba,
-                    saved.outer_history,
-                    Dict{Symbol,Any}(),
-                    saved.report,
-                    saved.converged,
-                    saved.status,
-                )
+                candidate=_completed_restart_solution(saved_problem, config.solver, saved)
                 previous=_usable_voltage_state(candidate, execution.policies.voltage.mode) ?
                          candidate : nothing
-                previous_id=point_id
-                push!(results, old)
-                publish()
-                continue
             end
-            restoring=resume &&
-                      old!==nothing &&
-                      old.status in (:paused, :running, :failed) &&
-                      get(old.data, "full_state", nothing)!==nothing
+            previous_source=nothing
             if restoring
+                previous=nothing
+                previous_id=nothing
                 initialization=_initialization(
                     "checkpoint";
                     checkpoint = old.data["full_state"],
@@ -718,37 +932,10 @@ function execute_scientific_plan(
                         ],
                     )
                     push!(results, record)
-                    push!(history, record)
+                    _remember_attempt!(history, record)
                     publish()
                     continue
                 end
-            end
-            if stop_campaign || preparation_error!==nothing
-                reason=stop_campaign ? "campaign stopped by explicit child failure policy" :
-                       preparation_error
-                record=_point_result(
-                    point,
-                    attempt,
-                    initialization,
-                    stop_campaign ? :skipped : :failed,
-                    :invalid,
-                    nothing;
-                    warnings = [
-                        Dict{String,Any}(
-                            "code"=>stop_campaign ? "CAMPAIGN_STOPPED" :
-                                    "PREPARATION_FAILED",
-                            "scope"=>"execution",
-                            "message"=>reason,
-                        ),
-                    ],
-                )
-                push!(results, record)
-                push!(history, record)
-                publish()
-                preparation_error!==nothing &&
-                    execution.policies.on_child_failure===:stop &&
-                    (stop_campaign=true)
-                continue
             end
             attempt, directory=_scientific_attempt_directory(
                 joinpath(execution_dir, point_id),
@@ -796,61 +983,42 @@ function execute_scientific_plan(
                     event_sink,
                     phase_request = _native_phase_request(reporter.machine_directory),
                 )
-                problem=retarget_problem(
-                    configured.problem;
-                    V_period = point.voltage_per_period_V*u"V",
-                    Tᴸ = point.temperature_K*u"K",
-                    Tᴸᴼ = point.lo_temperature_K*u"K",
-                    energy_shift = config.algorithms.energy_shift,
-                )
-                cache=base_cache===nothing ? nothing :
-                      retarget_production_cache(base_cache, problem)
                 restart=nothing
                 history_prefix = (paths = String[], scba = 0, outer = 0)
                 if restoring
-                    source_path = joinpath(root, old.data["result_commit"])
-                    source_commit = verify_point_artifacts(source_path)
-                    _scientific_validate_checkpoint_identity(
-                        source_commit,
-                        old,
-                        point,
-                        plan.fingerprint,
-                    )
-                    history_prefix = scientific_history_prefix(source_path, source_commit)
-                    recovery, saved_inputs, archive_sha256 = _scientific_checkpoint_payload(root, old, source_path, source_commit)
-                    inputs=load_resolved_configuration_envelope(saved_inputs)
-                    restored_config=_resolve_configuration(
-                        inputs,
-                        ConfigurationProvenance(
-                            String[],
-                            String[],
-                            Dict{String,Vector{String}}(),
-                        ),
-                    )
-                    problem=build_configured_problem(restored_config).problem
-                    cache=build_production_cache(problem; options = runtime_options)
-                    restart=load_production_restart(
-                        recovery,
-                        problem;
-                        incompatible = :error,
-                        strict_build,
-                        archive_sha256,
-                        algorithms = config.algorithms,
-                        solver_options = config.solver,
+                    source = _verified_scientific_commit(root, old, point, plan.fingerprint)
+                    history_prefix = scientific_history_prefix(source...)
+                    problem, restart = _load_scientific_source(
+                        root, old, source, config, point; strict_build, for_analysis=false,
                     )
                     restart.completed &&
                         throw(ArgumentError("returned result requires reuse through its completed point record"))
+                    cache=build_production_cache(problem; options = runtime_options)
                     if restart.transition !== nothing
-                        restart.transition["previous_checkpoint"] = replace(relpath(recovery,root), '\\'=>'/')
+                        initialization = _initialization(
+                            "initial_guess_after_build_change"; checkpoint = old.data["full_state"],
+                        )
                         history_prefix = (paths=String[], scba=0, outer=0)
                     end
                     history_prefix.scba >= length(restart.scba.history) &&
                     history_prefix.outer >= length(restart.outer_history) ||
                         throw(ArgumentError("checkpoint history does not cover its accepted logical state"))
+                else
+                    if configured === nothing
+                        configured=build_configured_problem(config)
+                        base_cache=config.execution.solver_backend===:production ?
+                            build_production_cache(configured.problem; options=config.production) : nothing
+                        _scientific_json(joinpath(execution_dir, "representation_preflight.json"),
+                                         _scientific_representation_preflight(configured.problem))
+                    end
+                    problem=_configured_operating_point(configured.problem, config, point)
+                    cache=base_cache===nothing ? nothing : retarget_production_cache(base_cache, problem)
                 end
                 coverage=_scientific_representation_preflight(problem)
                 coverage["voltage_per_period_V"]=point.voltage_per_period_V
                 coverage["temperature_K"]=point.temperature_K
+                coverage["lo_temperature_K"]=point.lo_temperature_K
+                coverage["operating_point"]=_configured_point_passport(problem, config, point)
                 _scientific_json(
                     joinpath(directory, "representation_preflight.json"),
                     coverage,
@@ -902,9 +1070,11 @@ function execute_scientific_plan(
                 function durable_state(state; analysis = true)
                     state = _with_checkpoint_metadata(
                         state;
+                        operating_point = _configured_point_passport(state.problem, config, point),
                         representation_preflight = coverage,
                         model_capabilities = model_capabilities(state.problem, config.algorithms),
                     )
+                    _admit_output_storage(directory, config)
                     flush_scientific_history!(history_recorder)
                     commit=commit_point_artifacts(
                         directory,
@@ -930,6 +1100,7 @@ function execute_scientific_plan(
                             '\\'=>'/',
                         ),
                     )
+                    _bind_scientific_commit!(current_data, root, commit)
                     running_record=_point_result(
                         point,
                         attempt,
@@ -942,6 +1113,7 @@ function execute_scientific_plan(
                     index=findfirst(r->r.id==point.id, results)
                     index===nothing ? push!(results, running_record) :
                     (results[index]=running_record)
+                    _remember_attempt!(history, running_record)
                     publish()
                     isfile(pause_path) && throw(_ScientificPause(commit))
                     return nothing
@@ -1009,7 +1181,7 @@ function execute_scientific_plan(
                             "educational backend has no voltage warm-start port; select independent points",
                         ),
                     )
-                    solve(problem; options = config.solver, history_observer)
+                    _solve_configured_reference(problem, config; history_observer)
                 end
                 observables=Dict{String,Any}(
                     "current_density_A_per_m2"=>Float64(
@@ -1021,6 +1193,8 @@ function execute_scientific_plan(
                 )
                 merge!(observables, _scientific_charge_observables(solution))
                 observables["representation_preflight"]=coverage
+                observables["operating_point"]=_configured_point_passport(solution.problem, config, point)
+                solution.observables[:operating_point]=observables["operating_point"]
                 solution.observables[:representation_preflight]=coverage
                 assessment=solution_scientific_assessment(solution)
                 observables["scientific_assessment"]=assessment
@@ -1059,6 +1233,9 @@ function execute_scientific_plan(
                         "error"=>nothing,
                     ),
                 )
+                observables["sheet_density_per_m2"]=real(
+                    tr(_sheet_density_matrix_bar(solution.problem, solution.scba.green.Gˡ)),
+                )/solution.problem.scales.L₀_m^2
                 record=_point_result(
                     point,
                     attempt,
@@ -1081,6 +1258,7 @@ function execute_scientific_plan(
                     solution.problem,
                     config.algorithms,
                 )
+                _admit_output_storage(directory, config)
                 flush_scientific_history!(history_recorder)
                 commit=commit_point_artifacts(
                     directory,
@@ -1095,7 +1273,7 @@ function execute_scientific_plan(
                         Dict{String,Any}("boundary" => "terminal_state_only"),
                 )
                 checkpoint_completed!(checkpoint_clock)
-                data["result_commit"]=replace(relpath(commit, root), '\\'=>'/')
+                _bind_scientific_commit!(data, root, commit)
                 data["analysis_physics"]=replace(
                     relpath(joinpath(dirname(commit), "analysis.h5"), root),
                     '\\'=>'/',
@@ -1104,9 +1282,6 @@ function execute_scientific_plan(
                     relpath(joinpath(dirname(commit), "physics.h5"), root),
                     '\\'=>'/',
                 )
-                observables["sheet_density_per_m2"]=real(
-                    tr(_sheet_density_matrix_bar(solution.problem, solution.scba.green.Gˡ)),
-                )/solution.problem.scales.L₀_m^2
                 record=_point_result(
                     point,
                     attempt,
@@ -1121,26 +1296,14 @@ function execute_scientific_plan(
                     postprocessing = derived,
                 )
                 results[end]=record
-                publish()
+                _remember_attempt!(history, record)
                 if execution.outputs.optical && intermediate_checkpoints
-                    _scientific_optical!(solution, config, observables, derived, warnings; store = () -> begin
-                        optics_commit = commit_point_artifacts(
-                            directory, solution;
-                            identity,
-                            strict_build,
-                            algorithms = config.algorithms,
-                            configuration = _point_resolved_raw(config, point),
-                            history_paths = history_paths(),
-                            scientific_status = final_scientific_status,
-                        )
-                        data["result_commit"] = replace(relpath(optics_commit, root), '\\'=>'/')
-                        for (key, file) in (("analysis_physics", "analysis.h5"), ("full_state", "physics.h5"))
-                            data[key] = replace(relpath(joinpath(dirname(optics_commit), file), root), '\\'=>'/')
-                        end
-                    end)
+                    publish()
+                    source=(commit, _load_yaml_mapping(commit))
+                    _complete_scientific_optics!(root, record, solution, config, source)
+                elseif derived["optical"]["status"] == "completed"
+                    data["optical"] = data["analysis_physics"]
                 end
-                derived["optical"]["status"] == "completed" && (data["optical"] = data["analysis_physics"])
-                push!(history, record)
                 publish()
                 terminal_status=:completed
                 _scientific_progress(root, point, attempt, :completed, directory)
@@ -1186,7 +1349,7 @@ function execute_scientific_plan(
                     )
                     index=findfirst(r->r.id==point.id, results)
                     index===nothing ? push!(results, record) : (results[index]=record)
-                    push!(history, record)
+                    _remember_attempt!(history, record)
                     publish(error.reason)
                     _scientific_progress(root, point, attempt, error.reason, directory)
                     return result_document(error.reason)
@@ -1224,7 +1387,7 @@ function execute_scientific_plan(
                                      prior.postprocessing,
                 )
                 push!(results, record)
-                push!(history, record)
+                _remember_attempt!(history, record)
                 publish()
                 _scientific_progress(root, point, attempt, :failed, directory)
                 previous=nothing
@@ -1270,7 +1433,7 @@ function execute_scientific_plan(
                  (
         all(
             r->(r.converged === true || r.scientific_status["operator"] == "passed") &&
-               all(get(op, "status", "")!="failed" for op in values(r.postprocessing)),
+               all(get(op, "status", "") in ("completed", "not_requested") for op in values(r.postprocessing)),
             results,
         ) ? :completed : :completed_with_warnings
     ) : :failed

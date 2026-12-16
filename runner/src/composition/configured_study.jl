@@ -6,7 +6,12 @@ struct ProductionStudyResult
     convergence_csv::String
     convergence_markdown::String
     output_directory::String
+    failed_invocations::Vector{String}
 end
+
+# Existing reports created from stored summaries have no invocation ledger.
+ProductionStudyResult(configuration, catalog, report, csv, markdown, output) =
+    ProductionStudyResult(configuration, catalog, report, csv, markdown, output, String[])
 
 function _output_with_directory(
     output::OutputConfiguration,
@@ -278,19 +283,21 @@ _signature_value(value::ScatteringOptions) = _signature_record("ScatteringOption
 function _physics_signature(configuration::ResolvedRunConfiguration)
     algorithms = configuration.algorithms
     model_switches = (
-        algorithms.retarded_real_part,
-        algorithms.self_energy_structure,
-        algorithms.transverse_momentum,
+        embedding = algorithms.embedding,
+        embedding_periods = algorithms.embedding === :finite_chain ? algorithms.embedding_periods : nothing,
+        retarded_real_part = algorithms.retarded_real_part,
+        self_energy_structure = algorithms.self_energy_structure,
+        transverse_momentum = algorithms.transverse_momentum,
     )
-    switch_names = (:retarded_real_part, :self_energy_structure, :transverse_momentum)
     switch_payload = String[]
-    for (name, value) in zip(switch_names, model_switches)
+    for (name, value) in pairs(model_switches)
         push!(switch_payload, _signature_text(String(name)))
         push!(switch_payload, _signature_text(_signature_value(value)))
     end
-    return "reference design-physics-v2:" *
+    return "reference design-physics-v3:" *
            _signature_text(_signature_value(configuration.physical)) *
            _signature_text(_signature_value(configuration.scattering)) *
+           _signature_text(content_id("models", physical_model_identity(configuration.physical_models))) *
            _signature_text(
                string("switches:", length(model_switches), ':', join(switch_payload)),
            )
@@ -402,16 +409,26 @@ function _run_diagnostic_invocation(
     invocation_kind::Symbol,
     identity::AbstractString,
     runner::Function = run_from_configuration,
+    failed_invocations::Vector{String} = String[],
 )
+    name = "$(invocation_kind)/$(identity)"
     started = time_ns()
     try
         result = runner(configuration)
+        if any(record -> record.status in (:failed, :execution_failed), result.sweep.records)
+            push!(failed_invocations, name)
+        elseif configuration.study.calculate_optical_response &&
+               any(record -> !(get(record.metrics, :optical_trusted_fraction, 0) > 0),
+                   result.sweep.records)
+            push!(failed_invocations, name * "/optical_response_unavailable")
+        end
         return (sweep = result.sweep, failure_path = "")
     catch error
         elapsed = (time_ns() - started) * 1.0e-9
         if configuration.output.fail_fast || _fatal_diagnostic_error(error)
             rethrow()
         end
+        push!(failed_invocations, name)
         backtrace = catch_backtrace()
         @error "diagnostic invocation failed; continuing because fail_fast=false" invocation_kind identity exception=(
             error,
@@ -488,6 +505,9 @@ function _write_repetition_aggregation(path::AbstractString, rows)
                     "quality_agreement",
                     "converged_agreement",
                     "memory_estimate_agreement",
+                    "aggregate_status",
+                    "aggregate_quality",
+                    "aggregate_converged",
                 ),
                 ',',
             ),
@@ -513,6 +533,9 @@ function _write_repetition_aggregation(path::AbstractString, rows)
                         row.quality_agreement,
                         row.converged_agreement,
                         row.memory_estimate_agreement,
+                        row.aggregate_status,
+                        row.aggregate_quality,
+                        row.aggregate_converged,
                     )),
                     ',',
                 ),
@@ -568,7 +591,9 @@ function _aggregate_sweep_repetitions(
             !converged_agreement ||
             !memory_agreement ||
             numeric_disagreement
-        aggregate_status = disagreement ? :repetition_disagreement : source.status
+        failed = any(record -> record.status === :execution_failed, peers)
+        aggregate_status = failed ? :execution_failed :
+                           disagreement ? :repetition_disagreement : source.status
         aggregate_quality = disagreement ? :invalid : source.scba_quality
         aggregate_converged = !disagreement && all(getfield.(peers, :converged))
         statuses = join(String.(getfield.(peers, :status)), ';')
@@ -594,11 +619,14 @@ function _aggregate_sweep_repetitions(
                     quality_agreement,
                     converged_agreement,
                     memory_estimate_agreement = memory_agreement,
+                    aggregate_status,
+                    aggregate_quality,
+                    aggregate_converged,
                 ),
             )
         end
-        metrics =
-            Dict{Symbol,Float64}(name => aggregates[name].value for name in metric_names)
+        # Preserve the physical record and its checkpoint as one observation.
+        # Aggregate outcomes belong to the separate repetition table.
         push!(
             records,
             ProductionSweepRecord(
@@ -704,7 +732,10 @@ function run_comparison_study(configuration_directory::AbstractString)
     return run_comparison_study(study, _find_profile_root(configuration_directory))
 end
 
-function run_comparison_study(study::ResolvedRunConfiguration, profile_root::AbstractString)
+function run_comparison_study(
+    study::ResolvedRunConfiguration, profile_root::AbstractString;
+    failed_invocations::Vector{String} = String[],
+)
     study.study.mode === :comparison ||
         throw(ArgumentError("run_comparison_study requires study.mode: comparison"))
     output = configuration_output_directory(study)
@@ -730,6 +761,7 @@ function run_comparison_study(study::ResolvedRunConfiguration, profile_root::Abs
                 configured;
                 invocation_kind = :method_repetition,
                 identity = "$(method_metadata.profile)/repetition_$repetition",
+                failed_invocations,
             )
             push!(repetition_results, invocation.sweep)
         end
@@ -755,6 +787,7 @@ function run_comparison_study(study::ResolvedRunConfiguration, profile_root::Abs
         catalog = catalog,
         report = generated,
         output_directory = output,
+        failed_invocations = copy(failed_invocations),
     )
 end
 
@@ -1039,7 +1072,8 @@ end
 
 function run_convergence_study(
     study::ResolvedRunConfiguration,
-    profile_root::AbstractString,
+    profile_root::AbstractString;
+    failed_invocations::Vector{String} = String[],
 )
     study.study.mode === :comparison ||
         throw(ArgumentError("run_convergence_study requires study.mode: comparison"))
@@ -1071,6 +1105,7 @@ function run_convergence_study(
             configured;
             invocation_kind = :convergence_grid,
             identity = request.grid_id,
+            failed_invocations,
         )
         sweep = _materialize_diagnostic_summary(invocation.sweep, directory)
         descriptor = MethodDescriptor(
@@ -1146,10 +1181,16 @@ function run_convergence_study(
         markdown = markdown,
         plan = plan,
         output_directory = output,
+        failed_invocations = copy(failed_invocations),
     )
 end
 
 """Сначала сравнить методы, затем выполнить независимое исследование сеточной сходимости.
+
+Поле `failed_invocations` перечисляет сбои выполнения отдельных повторов,
+дополнительных сеток и этапов. Суффикс `/optical_response_unavailable` означает,
+что для запрошенной оптики отсутствуют достоверные точки. Исчерпание бюджета
+итераций при штатном завершении остаётся в статусе точки и в таблице повторов.
 
 См. [подробное сравнение методов](@ref expert-comparison-workflow).
 """
@@ -1190,12 +1231,15 @@ end
 
 function run_production_study(study::ResolvedRunConfiguration, profile_root::AbstractString)
     output = configuration_output_directory(study)
+    failed_invocations = String[]
     methods = _run_study_phase(study, output, :method_comparison) do
-        run_comparison_study(study, profile_root)
+        run_comparison_study(study, profile_root; failed_invocations)
     end
+    methods === nothing && push!(failed_invocations, "study_phase/method_comparison")
     convergence = _run_study_phase(study, output, :grid_convergence) do
-        run_convergence_study(study, profile_root)
+        run_convergence_study(study, profile_root; failed_invocations)
     end
+    convergence === nothing && push!(failed_invocations, "study_phase/grid_convergence")
     method_catalog = methods === nothing ? "" : methods.catalog
     method_report =
         methods === nothing ? (markdown = "", comparison_csv = "", points_csv = "") :
@@ -1209,5 +1253,6 @@ function run_production_study(study::ResolvedRunConfiguration, profile_root::Abs
         convergence_csv,
         convergence_markdown,
         output,
+        failed_invocations,
     )
 end

@@ -213,6 +213,25 @@ end
         @test Runner._restore_linked_restart(state,input;layer_passport_sha=entry_sha).step == 3
         @test_throws ArgumentError Runner._restore_linked_restart(state,input;layer_passport_sha=nothing)
         @test_throws ArgumentError Runner._restore_linked_restart(state,input;layer_passport_sha=repeat("0",64))
+        # A caller requesting an admitted restart must not silently fall back
+        # to an old inspection-only file without bound layer coordinates.
+        @test_throws ArgumentError Runner._restore_linked_restart(state,input;
+            layer_passport_sha=entry_sha,required_spatial_faces=[0.,1.,2.])
+        missing = joinpath(directory,"unbound.h5")
+        Runner._write_linked_restart(missing,input,input.problem,input.seed,3,
+            opts.recipe;required_spatial_faces=[0.,1.,2.])
+        @test_throws ArgumentError Runner._restore_linked_restart(missing,input;layer_passport_sha=entry_sha)
+        incompatible = joinpath(directory,"bad-lo.h5")
+        wrong = merge(opts.recipe,Dict("mixing"=>0.35,"direct_lo_displacement"=>0.35))
+        Runner._write_linked_restart(incompatible,input,input.problem,input.seed,3,wrong;
+            layer_passport_sha=entry_sha,required_spatial_faces=[0.,1.,2.])
+        next = joinpath(directory,"must-not-exist.h5")
+        failed = Runner.run_linked_map(fixture.path,["--historical-recipe",recipe_path,
+            "--layer-passport",layer_path,"--resume",incompatible,"--checkpoint",next])
+        @test failed["status"] == "failed"
+        @test occursin("LO operators",failed["error"])
+        @test failed["dyson_node_solves"] == 0
+        @test !ispath(next)
     end
 end
 

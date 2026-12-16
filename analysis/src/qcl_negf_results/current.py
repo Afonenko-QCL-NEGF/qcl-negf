@@ -54,17 +54,24 @@ def _read_current_profile(state, *, block_bytes: int) -> dict:
     per_energy = 16 * nk * rank**2 * len(groups)
     rows = max(1, block_bytes // per_energy)
     density = np.zeros((rank, rank), dtype=complex)
+    absolute_density = np.zeros((rank, rank))
     exterior = np.zeros(2)
+    exterior_scale = np.zeros(2)
     for first in range(0, ne, rows):
         section = slice(first, min(first + rows, ne))
         weight = energy_weights[section, None] * radial_weights
         gl, gg = (_complex(group, section) for group in (lesser, greater))
         density += np.einsum("ek,ekab->ab", weight, gl)
+        absolute_density += np.einsum("ek,ekab->ab", weight, np.abs(gl))
         for index, boundary in enumerate(boundaries):
             sl, sg = (_complex(boundary[name], section) for name in ("SL", "SG"))
-            outgoing = np.einsum("ek,ekab,ekba->", weight, sg, gl)
-            incoming = np.einsum("ek,ekab,ekba->", weight, sl, gg)
-            exterior[index] += (outgoing - incoming).real
+            outgoing = np.einsum("ekab,ekba->ek", sg, gl)
+            incoming = np.einsum("ekab,ekba->ek", sl, gg)
+            exterior[index] += np.sum(weight * (outgoing - incoming).real)
+            exterior_scale[index] += (
+                np.einsum("ek,ekab,ekba->", weight, np.abs(sg), np.abs(gl))
+                + np.einsum("ek,ekab,ekba->", weight, np.abs(sl), np.abs(gg))
+            )
 
     # CODATA constants and the independent nearest-neighbor BDD stencil.
     hbar = 1.054571817e-34
@@ -81,13 +88,34 @@ def _read_current_profile(state, *, block_bytes: int) -> dict:
     projected = np.einsum("ia,ab,ib->i", basis[1:], density, basis[:-1].conj())
     prefactor = current_scale * spin / (2 * np.pi)
     current = np.r_[-exterior[0], 2 * hopping * projected.real, exterior[1]] * prefactor
-    if not np.all(np.isfinite(current)):
+    # Absolute sum of products times the worst accumulation depth of both
+    # implementations. The bound concerns binary64 evaluation, not zero flux.
+    depth = ne*nk + 2*rank**2 + 16
+    gamma = depth*np.finfo(float).eps
+    sheet_gamma = (depth+len(widths))*np.finfo(float).eps
+    if sheet_gamma >= 1:
+        raise ValueError("accumulation depth exceeds the binary64 error model")
+    bound = 2*gamma/(1-gamma) * exterior_scale * prefactor
+    # Cell-normalized amplitudes give the sheet in each cell without a
+    # second multiplication by dx. Volume density needs division by dx.
+    cell = np.einsum("ia,ab,ib->i", basis, density, basis.conj()).imag
+    cell_scale = np.einsum("ia,ab,ib->i", np.abs(basis), absolute_density, np.abs(basis))
+    sheet_factor = spin / (2 * np.pi * length**2)
+    cell_bound = 2*sheet_gamma/(1-sheet_gamma) * cell_scale * sheet_factor
+    volume = cell * sheet_factor / (length * widths)
+    volume_bound = cell_bound / (length * widths)
+    if any(not np.isfinite(a).all() for a in (current, bound, volume, volume_bound)):
         raise ValueError("nonfinite current in native state")
     return {
         "orientation": "+z electron flow",
         "units": "A/m^2",
         "z_nm": (cuts * length * 1e9).tolist(),
         "current_density": current.tolist(),
+        "seam_roundoff_A_per_m2": bound.tolist(),
+        "sheet_density_per_m2": float(cell.sum() * sheet_factor),
+        "sheet_roundoff_per_m2": float(cell_bound.sum()),
+        "density_per_m3": volume.tolist(),
+        "density_roundoff_per_m3": volume_bound.tolist(),
     }
 
 

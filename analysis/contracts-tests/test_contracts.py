@@ -171,3 +171,18 @@ def test_result_coordinates_have_the_same_types_as_plan(collection):
     for key, invalid in [("temperature_K", "70"), ("voltage_per_period_V", "0.055"),
                          ("branch", 1), ("order", 0), ("order", True)]:
         assert not validator.is_valid({**value, key: invalid})
+
+
+def test_plan_execution_membership_keeps_order_and_multiplicity():
+    package = {"version": "0.2.0", "uuid": "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f", "source_status": "unknown"}
+    plan = {"schema": "qcl-negf-scientific-plan-v3", "model_revision": "transport-contract-v3",
+            "implementation": {"core": package, "runner": package}, "root_definition_id": "study",
+            "name": "study", "fingerprint": "a" * 64, "root_kind": "study",
+            "computation_count": 2, "inclusions": [{"id": "i1"}],
+            "executions": [{"id": "e1", "point_ids": ["p1", "p2"]}],
+            "points": [{"id": "p1", "execution_id": "e1"}, {"id": "p2", "execution_id": "e1"}]}
+    assert scientific_plan(plan) == plan
+    for ids in (["p2", "p1"], ["p1", "p2", "p2"]):
+        plan["executions"][0]["point_ids"] = ids
+        with pytest.raises(ContractError, match="order or multiplicity"):
+            scientific_plan(plan)

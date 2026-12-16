@@ -24,7 +24,7 @@ end
 function _linked_cold_settings(raw)
     raw isa AbstractDict || throw(ArgumentError("linked cold input must be a table"))
     allowed = ("study","causal_anchor","localization","local_rank","projection_tolerance",
-        "roughness","angular_tolerance","angular_depth","longitudinal_tolerance","numerical")
+        "roughness","angular_tolerance","angular_depth","longitudinal_tolerance","lo_longitudinal","numerical")
     all(in(allowed),keys(raw)) || throw(ArgumentError("unknown linked cold input field"))
     get(raw,"causal_anchor",nothing) == "zero" ||
         throw(ArgumentError("linked cold study must explicitly declare the zero causal anchor"))
@@ -33,23 +33,19 @@ function _linked_cold_settings(raw)
     tolerance = get(raw,"projection_tolerance",nothing)
     tolerance isa Real && !(tolerance isa Bool) && 0 <= tolerance < 1 ||
         throw(ArgumentError("linked cold study requires a valid basis projection tolerance"))
-    angular = get(raw,"angular_tolerance",nothing)
-    isnothing(angular) || (angular isa Real && !(angular isa Bool) && 0 < angular < 1) ||
-        throw(ArgumentError("invalid linked cold angular tolerance"))
-    longitudinal = get(raw,"longitudinal_tolerance",nothing)
-    isnothing(longitudinal) ||
-        (longitudinal isa Real && !(longitudinal isa Bool) && 0 < longitudinal < 1) ||
-        throw(ArgumentError("invalid linked cold longitudinal tolerance"))
-    depth = get(raw,"angular_depth",14)
-    depth isa Int && depth>=1 || throw(ArgumentError("invalid linked cold angular depth"))
+    quadrature = _linked_quadrature(raw)
+    localization = Symbol(get(raw,"localization","pzp_tails"))
+    roughness = Symbol(get(raw,"roughness","gaussian"))
+    localization in (:pzp_tails,:wannier_stark) ||
+        throw(ArgumentError("unsupported linked localization"))
+    roughness in (:gaussian,:exponential) ||
+        throw(ArgumentError("unsupported linked interface roughness"))
     numerical = get(raw,"numerical",Dict{String,Any}())
     numerical isa AbstractDict && all(in(("spatial_nodes","spatial_layer_cells",
         "momentum_nodes","radial_fractions","angular_nodes","longitudinal_momentum_nodes")),keys(numerical)) ||
         throw(ArgumentError("linked cold mesh overrides may only change declared discretization sizes"))
     return (;numerical=Dict{String,Any}(numerical),local_rank=rank,projection_tolerance=Float64(tolerance),
-        localization=Symbol(get(raw,"localization","pzp_tails")),
-        roughness=Symbol(get(raw,"roughness","gaussian")),
-        angular_tolerance=angular,angular_depth=depth,longitudinal_tolerance=longitudinal)
+        localization,roughness,quadrature...)
 end
 
 """
@@ -229,6 +225,17 @@ function _linked_named_assertion(assertion,event,observations)
         measurement=name,measurement.value,measurement.uncertainty,measurement.unit,maximum)
 end
 
+function _check_linked_observers(plan,observations)
+    for case in plan
+        assertion = get(case,:assertion,nothing)
+        isnothing(assertion) && continue
+        name = assertion["measurement"]
+        callback = get(observations,name,nothing)
+        applicable(callback,Dict{String,Any}()) ||
+            throw(ArgumentError("linked case $(case.id) requires an observation callback for $name"))
+    end
+end
+
 """
 Run resolved cases and preserve failures. A study may register a Julia
 observation callback by its declared name. It receives the result event
@@ -236,16 +243,19 @@ and returns `(; value, uncertainty, unit)` for a predeclared upper bound.
 """
 
 function run_linked_study(plan::AbstractVector; observations=Dict{String,Function}())
-    return _run_linked_study(plan,_execute_linked_run,observations)
+    return _with_execution_threads() do
+        _run_linked_study(plan,_execute_linked_run,observations)
+    end
 end
 
 function _run_linked_study(plan,execute,observations)
+    _check_linked_observers(plan,observations)
     paths = reduce(vcat, ([case.result,case.options.action,case.options.checkpoint] for case in plan))
     for path in filter(!isnothing, paths)
         (ispath(path) || islink(path)) && throw(ArgumentError("linked study output already exists: $path"))
     end
     source = first(plan)
-    prepared = isnothing(source.cold) ? nothing : _linked_cold_checkpoint(source.input,source.cold)
+    prepared = isnothing(source.cold) ? nothing : _linked_cold_checkpoint(source.input,source.cold;cases=plan)
     outcomes = Dict{String,Dict{String,Any}}()
     for case in plan
         condition = case.condition
@@ -280,41 +290,47 @@ function _run_linked_study(plan,execute,observations)
     return passed ? 0 : 1
 end
 
-"""Verify the input and report the resolved cases without advancing the solver."""
-function preflight_linked_study(plan::AbstractVector)
+"""Check headers, layer geometry, resource requirements and recipes without building a cold solver."""
+function preflight_linked_study(plan::AbstractVector;observations=Dict{String,Function}())
+    _check_linked_observers(plan,observations)
+    return _with_execution_threads() do
+        _preflight_linked_study(plan)
+    end
+end
+
+function _preflight_linked_study(plan)
     first_case = first(plan)
     input = first_case.input
     recipe = first_case.options.historical_recipe
     original = if !isnothing(first_case.cold)
-        _linked_cold_checkpoint(input,first_case.cold)
+        _linked_cold_checkpoint(input,first_case.cold;header_only=true,cases=plan)
     elseif isnothing(recipe)
-        _read_linked_checkpoint(input)
+        _read_linked_checkpoint(input;header_only=true)
     else
-        _read_linked_historical_checkpoint(input,recipe)
+        _read_linked_historical_checkpoint(input,recipe;header_only=true)
     end
-    original = _admit_linked_input(original,_read_linked_layer_passport(first_case.options.layer_passport))
+    if isnothing(first_case.cold)
+        original = _admit_linked_input(original,_read_linked_layer_passport(first_case.options.layer_passport))
+    end
     p = original.problem
-    for case in plan
+    cases = map(plan) do case
         policy = case.options.recipe
-        get(policy,"max_nodes",p.ne) >= p.ne ||
-            throw(ArgumentError("linked case $(case.id) energy node budget is below the input axis size"))
-        displacement = get(policy,"lo_displacement",get(policy,"direct_lo_displacement",nothing))
-        isnothing(displacement) && continue
-        transfers = linked_energy_transfers(p.en,displacement)
-        isapprox(transfers.plus,p.v.lo_plus;rtol=1e-12,atol=1e-14) &&
-            isapprox(transfers.minus,p.v.lo_minus;rtol=1e-12,atol=1e-14) ||
-            throw(ArgumentError("linked case $(case.id) does not match the archived LO shift"))
+        isnothing(first_case.cold) &&
+            _check_linked_recipe(p,policy;quantum=get(original.identity,"lo_displacement",nothing))
+        admission = _linked_map_admission(p,policy,case.options;before_loading=true)
+        return (;id=case.id,parent=case.parent,recipe=policy,admission,
+            result=case.result,checkpoint=case.options.checkpoint)
     end
     return sprint() do io
         _light_json(io, (;
             input=original.identity,
+            check_scope="headers, recipes, physical faces and resource estimates",
             spatial_mesh=(;faces_nm=original.current_midpoints,required_faces_nm=original.required_spatial_faces,
                 layer_passport_sha256=original.layer_passport_sha,device_binding=original.layer_device_binding),
             core=_package_revision(QCLNEGF),
             runner=_package_revision(@__MODULE__),
             dimensions=(energy=p.ne,radial=p.nk,rank=p.r,cuts=p.nz+1),
-            cases=[(;id=case.id,parent=case.parent,recipe=case.options.recipe,
-                result=case.result,checkpoint=case.options.checkpoint) for case in plan],
+            cases,
         ))
         println(io)
     end
@@ -325,5 +341,8 @@ function freeze_linked_input(card::AbstractString, output_directory::AbstractStr
     plan = resolve_linked_study(card;output_directory)
     source = first(plan)
     isnothing(source.cold) && throw(ArgumentError("linked-freeze requires a declared cold source"))
-    return _write_linked_cold_archive(output_directory,_linked_cold_checkpoint(source.input,source.cold))
+    return _with_execution_threads() do
+        input = _linked_cold_checkpoint(source.input,source.cold;cases=plan,destination=output_directory)
+        _write_linked_cold_archive(output_directory,input)
+    end
 end

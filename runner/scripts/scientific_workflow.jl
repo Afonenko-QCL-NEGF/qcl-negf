@@ -1,3 +1,2 @@
 #!/usr/bin/env julia
-using QCLNEGFRunner
-exit(QCLNEGFRunner.main(ARGS))
+include(joinpath(@__DIR__, "..", "bin", "qcl-negf"))

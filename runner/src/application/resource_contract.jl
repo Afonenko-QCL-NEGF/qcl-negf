@@ -1,6 +1,15 @@
 """Интерфейс предоставления ресурсов. При самостоятельном запуске можно передать границы ресурсов явно."""
 default_execution_envelope() = nothing
 
+# A batch slot limits the whole process. It is not an ExecutionEnvelope:
+# Julia, allocator and concurrent pressure have not been prepaid by HTCondor.
+struct ExecutionSlot
+    cpus::Int
+    memory_bytes::Int
+    disk_bytes::Int
+    source::String
+end
+
 function _grant_integer(value, name; minimum = 1)
     value isa Integer && !(value isa Bool) && minimum <= value <= typemax(Int) || throw(
         ArgumentError(
@@ -50,6 +59,11 @@ function execution_budget(hardware, envelope::ExecutionEnvelope)
         throw(ArgumentError("observed memory.max is below the explicit resource grant"))
     hardware.julia_threads >= envelope.thread_pool_size ||
         throw(ArgumentError("Julia thread pool is smaller than the explicit resource grant"))
+    if hardware.slot !== nothing
+        hardware.slot.memory_bytes >= envelope.hard_memory_bytes &&
+            hardware.logical_cpus >= envelope.thread_pool_size ||
+            throw(ArgumentError("explicit grant exceeds batch slot"))
+    end
     # Current runtime pages and allocator headroom were charged by the authority.
     # They must never be subtracted a second time from the numerical allowance.
     return envelope.numerical_memory_bytes, 0

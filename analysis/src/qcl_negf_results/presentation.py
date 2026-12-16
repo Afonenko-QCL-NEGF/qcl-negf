@@ -35,10 +35,7 @@ def read_json(path: Path, maximum: int | None = None) -> dict[str, Any]:
         payload = stream.read() if maximum is None else stream.read(maximum + 1)
     if maximum is not None and len(payload) > maximum:
         raise ValueError("published index exceeds its byte budget")
-    value = json.loads(payload)
-    if not isinstance(value, dict):
-        raise ValueError("published index must be an object")
-    return value
+    return decode_json(payload, "published index")
 
 
 def read_contract_json(path: Path, schema: str, maximum: int | None = None) -> dict[str, Any]:
@@ -73,6 +70,8 @@ def committed_generation(artifact_root: Path) -> tuple[Path, dict[str, Any], str
         raise ValueError("artifact commit hash differs from current pointer")
     commit = decode_json(payload, "point commit")
     validate_commit(commit)
+    if pointer.get("generation") != commit["generation"]:
+        raise ValueError("artifact generation differs from current pointer")
     return path.parent, commit, digest
 
 

@@ -142,6 +142,9 @@ function probe_hardware(;
     host_logical_cpus::Integer = Sys.CPU_THREADS,
     julia_threads::Integer = Base.Threads.nthreads(:default),
     blas_vendor_override::Union{Nothing,AbstractString} = nothing,
+    slot = _execution_slot(),
+    available_commit_bytes::Union{Nothing,Int} = _available_commit_bytes(),
+    resident_bytes_override::Union{Nothing,Int} = nothing,
 )
     physical_memory = if physical_memory_override === nothing
         try
@@ -166,6 +169,7 @@ function probe_hardware(;
         _resource_integer(_resource_read(joinpath(current_cgroup, "memory.current")))
     current_memory == typemax(Int) && (current_memory = 0)
     effective_memory = min(physical_memory, memory_max, memory_high)
+    slot === nothing || (effective_memory = min(effective_memory, slot.memory_bytes))
 
     system_available =
         available_memory_override === nothing ? _memory_available_from_proc(proc_root) :
@@ -180,7 +184,14 @@ function probe_hardware(;
         end
     end
     cgroup_headroom = _cgroup_available_headroom(ancestors)
-    effective_available = min(system_available, effective_memory, cgroup_headroom)
+    effective_available = min(
+        system_available, effective_memory, cgroup_headroom,
+        _slot_headroom(slot, resident_bytes_override),
+    )
+    if available_commit_bytes !== nothing
+        available_commit_bytes >= 0 || throw(ArgumentError("negative Windows commit headroom"))
+        effective_available = min(effective_available, available_commit_bytes)
+    end
 
     affinity_count = _process_affinity_count(proc_root)
     cpuset_count =
@@ -193,6 +204,7 @@ function probe_hardware(;
     quota_workers = isfinite(quota_cores) ? max(1, floor(Int, quota_cores)) : typemax(Int)
     effective_cpus =
         min(Int(host_logical_cpus), affinity_count, cpuset_count, quota_workers)
+    slot === nothing || (effective_cpus = min(effective_cpus, slot.cpus))
     effective_cpus > 0 ||
         throw(ArgumentError("detected process CPU envelope contains no usable CPUs"))
 
@@ -206,11 +218,14 @@ function probe_hardware(;
         String(blas_vendor_override)
     end
     cpu_constraints = String[]
+    slot === nothing || push!(cpu_constraints, slot.source)
     affinity_count < host_logical_cpus && push!(cpu_constraints, "affinity")
     cpuset_count < host_logical_cpus && push!(cpu_constraints, "cpuset")
     isfinite(quota_cores) && push!(cpu_constraints, "cpu.max")
     cpu_source = isempty(cpu_constraints) ? "process CPU set" : join(cpu_constraints, "+")
     memory_constraints = String[]
+    slot === nothing || push!(memory_constraints, slot.source)
+    available_commit_bytes === nothing || push!(memory_constraints, "Windows commit")
     memory_high < physical_memory && push!(memory_constraints, "memory.high")
     memory_max < physical_memory && push!(memory_constraints, "memory.max")
     effective_available < effective_memory &&
@@ -233,8 +248,90 @@ function probe_hardware(;
         relative_cgroup,
         cpu_source,
         memory_source,
+        slot,
+        available_commit_bytes,
     )
 end
 
 # Explicit adapter for the application resource port.
 default_hardware_profile() = probe_hardware()
+
+# Read only numeric literals. A submitter's ClassAd can contain unevaluated
+# expressions. Never evaluate them in the job or copy the ad to a report.
+function _ad_resource(ad, key, scale)
+    for line in eachline(IOBuffer(ad))
+        pair = split(line, '='; limit = 2)
+        length(pair) == 2 && lowercase(strip(first(pair))) == lowercase(key) || continue
+        literal = strip(last(pair))
+        occursin(r"^\d+(?:\.0+)?$", literal) || return nothing
+        value = parse(BigInt, first(split(literal, '.'))) * scale
+        0 < value <= typemax(Int) || throw(ArgumentError("invalid batch $key"))
+        return Int(value)
+    end
+    return nothing
+end
+
+function _execution_slot(env = ENV)
+    names = ("QCL_SLOT_CPUS", "QCL_SLOT_MEMORY_BYTES", "QCL_SLOT_DISK_BYTES")
+    sources = Tuple{String,Tuple}[]
+    if any(key -> haskey(env, key), names)
+        values = map(names) do key
+            value = tryparse(Int, get(env, key, ""))
+            value !== nothing && value > 0 || throw(ArgumentError("missing or invalid $key"))
+            value
+        end
+        push!(sources, ("explicit_slot", values))
+    end
+    for (name, prefix) in (("_CONDOR_MACHINE_AD", ""), ("_CONDOR_JOB_AD", "Request"))
+        haskey(env, name) || continue
+        ad = _resource_read(env[name])
+        isempty(ad) && throw(ArgumentError("unreadable batch resource ad $name"))
+        values = (
+            _ad_resource(ad, prefix * "Cpus", 1),
+            _ad_resource(ad, prefix * "Memory", 1024^2),
+            _ad_resource(ad, prefix * "Disk", 1024),
+        )
+        isempty(prefix) && any(isnothing, values) &&
+            throw(ArgumentError("HTCondor machine ad lacks a numeric slot grant"))
+        push!(sources, (name, values))
+    end
+    if isempty(sources)
+        haskey(env, "_CONDOR_SCRATCH_DIR") &&
+            throw(ArgumentError("HTCondor job lacks a resource grant"))
+        return nothing
+    end
+    all(source -> first(source) == "_CONDOR_JOB_AD", sources) &&
+        throw(ArgumentError("HTCondor request alone does not establish a slot grant"))
+    caps = ntuple(3) do i
+        values = [v[i] for (_, v) in sources if !isnothing(v[i])]
+        isempty(values) && throw(ArgumentError("missing numeric slot bound for $(names[i])"))
+        minimum(values)
+    end
+    return QCLExecutionPolicy.ExecutionSlot(caps..., join(first.(sources), "+"))
+end
+
+function _process_resident_bytes()
+    value = Ref{Csize_t}()
+    ccall(:uv_resident_set_memory, Cint, (Ref{Csize_t},), value) == 0 ||
+        throw(ArgumentError("unable to measure process resident memory"))
+    return Int(value[])
+end
+
+function _available_commit_bytes()
+    Sys.iswindows() || return nothing
+    # MEMORYSTATUSEX contains two DWORDs followed by seven DWORDLONGs.
+    # ullAvailPageFile is the process commit headroom, not the pagefile size.
+    # https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex
+    status = zeros(UInt64, 8)
+    status[1] = sizeof(status)
+    ccall((:GlobalMemoryStatusEx, "kernel32"), stdcall, Cint, (Ptr{UInt64},), status) != 0 ||
+        throw(ArgumentError("cannot determine available Windows commit"))
+    return Int(status[5])
+end
+
+function _slot_headroom(slot, resident = nothing)
+    isnothing(slot) && return typemax(Int)
+    usage = isnothing(resident) ? _process_resident_bytes() : resident
+    usage >= 0 || throw(ArgumentError("invalid process memory measurement"))
+    return max(0, slot.memory_bytes - usage)
+end

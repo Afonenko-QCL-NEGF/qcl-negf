@@ -10,12 +10,12 @@ function _atomic_checkpoint(path::AbstractString, solution::NEGFSolution; strict
     return save_checkpoint(path,solution;include_kernels=false,strict_build)
 end
 
-function _read_restart_family(parent, name::AbstractString)
+function _read_restart_family(parent, name::AbstractString, expected_shape)
     group = parent[name]
     family = SelfEnergyFamily(
-        _read_complex(group, "SR"),
-        _read_complex(group, "SL"),
-        _read_complex(group, "SG"),
+        _read_complex(group, "SR"; expected_shape),
+        _read_complex(group, "SL"; expected_shape),
+        _read_complex(group, "SG"; expected_shape),
     )
     all(component -> all(isfinite, component), (family.Σᴿ, family.Σˡ, family.Σᵍ)) ||
         throw(ArgumentError("restart self-energy family $name contains non-finite values"))
@@ -257,6 +257,16 @@ function _validate_restart_metadata(file, problem::NEGFProblem)
     )
 
     grids = file["grids_dimensionless"]
+    for axis in ("x", "wx")
+        size(grids[axis]) == size(problem.grids.x) || _restart_mismatch("invalid spatial axis $axis")
+    end
+    stored = (x=read(grids["x"]), wˣ=read(grids["wx"]))
+    required = _required_spatial_interfaces(problem.physical)
+    actual = _spatial_grid_faces_nm(stored, problem.scales)
+    _check_spatial_interfaces(actual, required)
+    reference = _spatial_grid_faces_nm(problem.grids, problem.scales)
+    all(abs.(actual.-reference) .<= _spatial_face_tolerance(last(required))) ||
+        _restart_mismatch("spatial faces differ from the selected discretization")
     for (label, dataset, expected) in (
         ("x grid", "x", problem.grids.x),
         ("x weights", "wx", problem.grids.wˣ),
@@ -267,6 +277,7 @@ function _validate_restart_metadata(file, problem::NEGFProblem)
         ("qz grid", "qz", problem.grids.qᶻ),
         ("qz weights", "wqz", problem.grids.wᑫᶻ),
     )
+        size(grids[dataset]) == size(expected) || _restart_mismatch("invalid $label shape")
         _require_restart_array_close(label, read(grids[dataset]), expected)
     end
     _require_restart_array_equal(
@@ -305,7 +316,9 @@ function _validate_restart_metadata(file, problem::NEGFProblem)
         ("basis Tplus", "Tplus", problem.basis.T₊),
         ("basis Tminus", "Tminus", problem.basis.T₋),
     )
-        _require_restart_array_close(label, _read_complex(basis, dataset), expected)
+        _require_restart_array_close(
+            label, _read_complex(basis, dataset; expected_shape=size(expected)), expected,
+        )
     end
     selfenergy = file["selfenergy_dimensionless"]
     stored_mechanisms = Set(
@@ -393,10 +406,28 @@ function _load_production_restart(
             problem.numerical.N_b,
             problem.numerical.N_b,
         )
-        Gᴿ = _read_complex(state, "GR")
-        Gˡ = _read_complex(state, "GL")
-        Gᵍ = _read_complex(state, "GG")
-        A = _read_complex(state, "A")
+        # Reject an oversized or inconsistent mixer before allocating Green fields.
+        haskey(file, "algorithm_state") ||
+            throw(ArgumentError("checkpoint lacks algorithm state"))
+        algorithm = file["algorithm_state"]
+        method = Symbol(String(read_attribute(algorithm, "method")))
+        raw_count = read_attribute(algorithm, "history_count")
+        raw_count isa Integer && !(raw_count isa Bool) && 0 <= raw_count <= typemax(Int) ||
+            throw(ArgumentError("invalid checkpoint mixer count"))
+        count = Int(raw_count)
+        depth = contract["algorithms"]["anderson_history_depth"]
+        String(read_attribute(algorithm, "boundary")) == "before_next_mixing" &&
+            method === Symbol(contract["algorithms"]["mixing"]) &&
+            all(length(keys(algorithm[kind])) == count for kind in ("states", "residuals")) &&
+            0 <= count <= (method === :anderson ? depth : 0) ||
+            throw(ArgumentError("checkpoint mixer differs from its declared method or depth"))
+        size(state["UH"]) == (problem.numerical.N_z,) &&
+        size(state["condition_number"]) == size(state["dyson_scale"]) == (shape[2],shape[1]) ||
+            throw(DimensionMismatch("checkpoint diagnostics differ from the admitted dimensions"))
+        Gᴿ = _read_complex(state, "GR"; expected_shape = shape)
+        Gˡ = _read_complex(state, "GL"; expected_shape = shape)
+        Gᵍ = _read_complex(state, "GG"; expected_shape = shape)
+        A = _read_complex(state, "A"; expected_shape = shape)
         all(size(X) == shape for X in (Gᴿ, Gˡ, Gᵍ, A)) ||
             throw(DimensionMismatch("restart Green arrays differ from problem"))
         all(X -> all(isfinite, X), (Gᴿ, Gˡ, Gᵍ, A)) ||
@@ -415,11 +446,11 @@ function _load_production_restart(
         for name in problem.kernels.enabled
             haskey(parent, String(name)) ||
                 throw(ArgumentError("restart is missing mechanism $name"))
-            scattering[name] = _read_restart_family(parent, String(name))
+            scattering[name] = _read_restart_family(parent, String(name), shape)
         end
-        plus = _read_restart_family(parent, "embedding_plus")
-        minus = _read_restart_family(parent, "embedding_minus")
-        embedding = _read_restart_family(parent, "embedding_total")
+        plus = _read_restart_family(parent, "embedding_plus", shape)
+        minus = _read_restart_family(parent, "embedding_minus", shape)
+        embedding = _read_restart_family(parent, "embedding_total", shape)
         all(
             size(getfield(family, component)) == shape for
             family in (values(scattering)..., embedding, plus, minus) for
@@ -484,11 +515,6 @@ function _load_production_restart(
         completed = boundary == "returned_solution"
         resume_outer && isempty(outer_history) &&
             throw(ArgumentError("outer checkpoint lacks completed outer history"))
-        haskey(file, "algorithm_state") ||
-            throw(ArgumentError("checkpoint lacks algorithm state"))
-        algorithm = file["algorithm_state"]
-        method = Symbol(String(read_attribute(algorithm, "method")))
-        count = Int(read_attribute(algorithm, "history_count"))
         families_count = length(problem.kernels.enabled)+2
         expected_order = join(
             [String.(problem.kernels.enabled); "embedding_plus"; "embedding_minus"],
@@ -498,7 +524,7 @@ function _load_production_restart(
             throw(ArgumentError("checkpoint mixer family order differs"))
         read_history(kind) = [
             SelfEnergyFamily[
-                _read_restart_family(algorithm[kind][string(i)], string(j)) for
+                _read_restart_family(algorithm[kind][string(i)], string(j), shape) for
                 j = 1:families_count
             ] for i = 1:count
         ]
@@ -561,6 +587,9 @@ function _load_production_restart(
             "producer"=>producer, "consumer"=>consumer, "checkpoint_sha256"=>seal,
             "previous_scba_iterations"=>length(history), "previous_outer_iterations"=>length(outer_history),
             "previous_status"=>String(stored_status),
+            "restart_kind"=>"initial_guess_after_build_change",
+            "retained"=>["U_H", "Green", "self_energies", "adaptation"],
+            "invalidated"=>["SCBA_history", "Poisson_history", "mixer", "convergence", "report"],
         ) : nothing
         if changed_build
             push!(warnings,Dict{String,Any}(

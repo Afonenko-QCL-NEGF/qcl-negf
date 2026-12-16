@@ -25,9 +25,21 @@ def main() -> None:
     render.add_argument("destination", type=Path)
     profile = commands.add_parser("current-profile", help="reconstruct the signed current from a committed full state")
     profile.add_argument("artifacts", type=Path)
+    verify = commands.add_parser("verify-series", help="check terminal Runner results against their plan and native states")
+    verify.add_argument("results", type=Path, nargs="+")
+    verify.add_argument("--figures", type=Path, help="render the verified current series with explicit gaps")
+    equilibrium = commands.add_parser("verify-equilibrium", help="verify a Runner equilibrium report and saved matrix step")
+    equilibrium.add_argument("card", type=Path)
+    equilibrium.add_argument("results", type=Path)
     args = parser.parse_args()
     try:
-        if args.command == "render":
+        if args.command == "verify-equilibrium":
+            from .equilibrium import verify_equilibrium
+            value = verify_equilibrium(args.card, args.results)
+        elif args.command == "verify-series":
+            from .verify import verify_series
+            value = verify_series(args.results, figures=args.figures)
+        elif args.command == "render":
             from .presentation import committed_generation
             from .render import materialize
             generation, commit, digest = committed_generation(args.artifacts)

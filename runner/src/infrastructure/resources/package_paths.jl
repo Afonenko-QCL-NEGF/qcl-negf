@@ -51,8 +51,8 @@ function _runtime_toolchain_provenance()
     )
 end
 
-"""Content identity of the loadable package source, independent of paths and file modes."""
-function _package_source_identity(package::Module)
+"""Content identity of the package on disk, independent of paths and file modes."""
+function _source_tree_identity(package::Module)
     root = pkgdir(package)
     paths = ["Project.toml"]
     for directory in ("src", "ext", "schema")
@@ -72,6 +72,24 @@ function _package_source_identity(package::Module)
         "uuid" => string(Base.PkgId(package).uuid),
         "source_tree_sha256" => bytes2hex(SHA.digest!(context)),
     )
+end
+
+# Resolve package roots in the launched process, never while building a
+# relocatable cache. Editing the checkout later does not replace Julia's
+# loaded methods and must not silently relabel a running calculation.
+const _LOADED_SOURCE_IDENTITIES = IdDict{Module,Dict{String,String}}()
+
+function __init__()
+    for package in (QCLNEGF, @__MODULE__)
+        _LOADED_SOURCE_IDENTITIES[package] = _source_tree_identity(package)
+    end
+    return nothing
+end
+
+function _package_source_identity(package::Module)
+    loaded = get(_LOADED_SOURCE_IDENTITIES, package, nothing)
+    # During precompilation __init__ has not run. Do not retain this fallback.
+    return loaded === nothing ? _source_tree_identity(package) : copy(loaded)
 end
 
 function _package_revision(package)

@@ -8,6 +8,64 @@ import tomllib
 import h5py
 import numpy as np
 
+from .transport import compare_values, thermal_occupation
+
+
+def _check_archive_model(binding):
+    """Linked v1 stores only the elastic acoustic vertex, including nested recipes."""
+    pending = [binding]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(item for item in node if isinstance(item, (list, dict)))
+            continue
+        for key, value in node.items():
+            if (key in {"la", "inelastic_la"} or key.startswith("la_")
+                    or (key == "acoustic_model" and value != "elastic")
+                    or (key == "acoustic" and isinstance(value, dict)
+                        and (value.get("model", "elastic") != "elastic"
+                             or value.get("elastic", True) is not True))):
+                raise ValueError("linked v1 cannot represent inelastic LA")
+            if isinstance(value, (list, dict)):
+                pending.append(value)
+
+
+def _check_axis_units(binding):
+    units = binding.get("axis_units")
+    if units is None:
+        return  # Early packed v1 did not declare its physical scale.
+    if not isinstance(units, dict):
+        raise ValueError("invalid linked axis units")
+    scale = units.get("energy_scale_eV")
+    if type(scale) not in (int, float) or not np.isfinite(scale) or scale <= 0:
+        raise ValueError("invalid linked energy scale")
+    shifts = [binding["recipe"][key] for key in ("direct_lo_displacement", "lo_displacement")
+              if key in binding["recipe"]]
+    # Packed synthetic or historical inputs may declare geometry but carry
+    # only E0. A cold point must publish its full thermostat as a group.
+    lo_fields = {"lo_phonon_energy_eV", "lo_temperature_K", "lo_displacement", "lo_bose", "lo_enabled"}
+    if (lo_fields.intersection(units) or "length_scale_nm" in units) and not lo_fields.issubset(units):
+        raise ValueError("missing linked LO axis units")
+    if "length_scale_nm" in units:
+        length = units["length_scale_nm"]
+        if (type(length) not in (int, float) or not np.isfinite(length) or length <= 0
+                or not np.isfinite(units.get("energy_reference_eV", np.nan))
+                or units.get("energy_axis") != "(E - energy_reference_eV) / energy_scale_eV"
+                or units.get("radial_measure") != "dimensionless kappa*d(kappa)/(2*pi), kappa=k*L0"):
+            raise ValueError("invalid linked axis definitions")
+    if "lo_phonon_energy_eV" in units:
+        quantum = units["lo_phonon_energy_eV"]
+        enabled = units.get("lo_enabled")
+        if type(enabled) is not bool:
+            raise ValueError("missing linked LO channel status")
+        occupation = thermal_occupation(quantum, units["lo_temperature_K"])
+        shifts.extend([units["lo_displacement"], quantum/scale])
+        compare_values("linked thermal LO occupation", units["lo_bose"], occupation if enabled else 0.)
+    for shift in shifts:
+        if type(shift) not in (int, float) or not np.isfinite(shift) or shift <= 0:
+            raise ValueError("invalid linked LO displacement")
+        compare_values("linked LO displacement", shift, shifts[0])
+
 
 def _update_state_digest(digest, dataset, *, block_bytes: int) -> None:
     if dataset.dtype.kind != "f" or dataset.dtype.itemsize != 8:
@@ -40,6 +98,8 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
         binding = tomllib.loads(payload)
         if binding["schema"] != "qcl-negf-linked-restart/v1":
             raise ValueError("unsupported linked restart schema")
+        _check_archive_model(binding)
+        _check_axis_units(binding)
         if binding["julia_next_order"] != [
             "packed_hermitian", "kinetic_component", "energy", "ring", "channel"
         ] or binding["channels"] != ["LO", "acoustic", "impurity", "IFR", "alloy"]:
@@ -104,6 +164,11 @@ def read_linked_restart(path: Path, *, block_bytes: int = 4 * 1024**2) -> dict:
                     or np.any(np.diff(interfaces) <= 0)):
                 raise ValueError("invalid linked spatial mesh metadata")
             atol = 16 * np.finfo(float).eps * max(np.max(np.abs(faces)), faces[-1] - faces[0])
+            # Earlier cold bindings stored the full list of layer edges here,
+            # including both sides of the periodic seam.
+            if ("axis_units" in binding and interfaces.size > 1 and abs(interfaces[0] - faces[0]) <= atol
+                    and abs(interfaces[-1] - faces[-1]) <= atol):
+                raise ValueError("duplicate periodic linked heterointerface")
             if any(np.count_nonzero(np.abs(faces - coordinate) <= atol) != 1 for coordinate in interfaces):
                 raise ValueError("linked heterointerface does not match a unique cell face")
         if binding.get("kinetic_components", ["lesser", "greater"]) != ["lesser", "greater"]:

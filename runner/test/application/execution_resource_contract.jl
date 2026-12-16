@@ -89,7 +89,16 @@ end
     @test manual_plan.blas_threads == 1
     @test managed_manual.execution.blas_threads == 1
     @test manual.execution.blas_threads == 12
-    @test first(resolve_execution_strategy(manual; hardware, envelope = nothing)) === manual
+    # Without a prepaid numerical grant, current pressure also limits manual
+    # plans. There are only 256 MiB available on this synthetic machine.
+    @test_throws ArgumentError resolve_execution_strategy(manual; hardware, envelope = nothing)
+    roomy = HardwareProfile(
+        12, 12, 24GiB, 24GiB, "test-blas", 24GiB, typemax(Int), typemax(Int),
+        0, 12, Inf, "standalone", "test", "test",
+    )
+    standalone, standalone_plan = resolve_execution_strategy(manual; hardware = roomy)
+    @test standalone === manual
+    @test standalone_plan.memory_budget_bytes == 21GiB
     tiny_grant = QCLNEGFRunner.ExecutionEnvelope("tiny", 1, GiB, GiB, 3GiB, 12, [0])
     @test_throws ArgumentError select_execution_plan(
         manual;

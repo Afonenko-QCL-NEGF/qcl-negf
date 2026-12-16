@@ -1,6 +1,18 @@
 #!/usr/bin/env julia
-# Set QCL_NEGF_PROJECT for a prepared integration environment; no packages install here.
+# Pkg.test может передать дочернему процессу путь только к временной среде.
+# Загружаем Pkg из Julia, затем используем выбранный проект и стандартные библиотеки.
+empty!(LOAD_PATH)
+push!(LOAD_PATH, "@stdlib")
 using Pkg
-Pkg.activate(get(ENV, "QCL_NEGF_PROJECT", joinpath(@__DIR__, "..")); io=devnull)
+let project = abspath(get(ENV, "QCL_NEGF_PROJECT", joinpath(@__DIR__, "..")))
+    isfile(joinpath(project, "Project.toml")) || error("missing Project.toml in $project")
+    Pkg.activate(project; io=devnull)
+    metadata = Pkg.project()
+    runner = metadata.name == "QCLNEGFRunner" ? metadata.uuid :
+        get(metadata.dependencies, "QCLNEGFRunner", nothing)
+    runner == Base.UUID("5a147728-d76f-4a23-a474-c91379216907") ||
+        error("QCLNEGFRunner is absent or has an unexpected UUID in $project")
+end
+pushfirst!(LOAD_PATH, "@")
 using QCLNEGFRunner
 exit(QCLNEGFRunner.main(ARGS))

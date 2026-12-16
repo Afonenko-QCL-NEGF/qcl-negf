@@ -107,6 +107,8 @@ function _runtime_complete_configuration_identity(configuration::ResolvedRunConf
             "classification" => String(configuration.classification),
         ),
         "physical" => _runtime_typed_identity(configuration.physical),
+        "physical_models" => _runtime_typed_identity(configuration.physical_models),
+        "domain_adaptation" => _runtime_typed_identity(configuration.domain_adaptation),
         "numerical" => _runtime_typed_identity(configuration.numerical),
         "scales" => _runtime_typed_identity(configuration.scales),
         "scattering" => _runtime_typed_identity(configuration.scattering),
@@ -175,6 +177,8 @@ function _runtime_scientific_identity(configuration::ResolvedRunConfiguration)
         throw(ArgumentError("algorithm and execution solver backends disagree"))
     identity = Dict{String,Any}(
         "physical" => _runtime_typed_identity(configuration.physical),
+        "physical_models" => physical_model_identity(configuration.physical_models),
+        "domain_adaptation" => _runtime_typed_identity(configuration.domain_adaptation),
         "numerical" => _runtime_typed_identity(configuration.numerical),
         "scales" => _runtime_typed_identity(configuration.scales),
         "scattering" => _runtime_typed_identity(configuration.scattering),
@@ -188,6 +192,88 @@ function _runtime_scientific_identity(configuration::ResolvedRunConfiguration)
     )
     identity["study_controls"] = _runtime_study_controls(configuration.study)
     return identity
+end
+
+"""
+    _configured_point_passport(problem, configuration, point; options=configuration.solver)
+
+Сверить собранную задачу с выбранной точкой и вернуть паспорт, пригодный для JSON.
+У `point` обязательны `temperature_K`, `lo_temperature_K`, `voltage_per_period_V`.
+Учитывается действующая сетка, включая адаптацию области и квадратуры. В калибровке
+`options` задаёт фактические критерии остановки. Размер пула и номер попытки в
+идентификаторы физики, дискретизации и численного метода не входят.
+"""
+function _configured_point_passport(
+    problem::NEGFProblem, configuration::ResolvedRunConfiguration, point;
+    options::SolverOptions = configuration.solver,
+)
+    p = problem.physical
+    voltage = _volts_per_metre(p.F_bias) * _metres(period_length(p))
+    _kelvin(p.Tᴸ) == point.temperature_K && _kelvin(p.Tᴸᴼ) == point.lo_temperature_K &&
+        isapprox(voltage, point.voltage_per_period_V; rtol = 8eps(Float64), atol = 0.0) ||
+        throw(ArgumentError("assembled operating point differs from the requested axes"))
+    expected_physical = resolve_physical_models(configuration.physical, configuration.physical_models)
+    all(
+        name -> name in (:Tᴸ, :Tᴸᴼ, :F_bias) || getfield(p, name) == getfield(expected_physical, name),
+        fieldnames(PhysicalParameters),
+    ) || throw(ArgumentError("assembled physical inputs differ from configuration"))
+    problem.models == configuration.physical_models && problem.scattering == configuration.scattering ||
+        throw(ArgumentError("assembled scattering model differs from configuration"))
+    algorithms = configuration.algorithms
+    algorithms == configuration.production.algorithms &&
+        algorithms.solver_backend === configuration.execution.solver_backend &&
+        algorithms.localization === problem.basis.localization ||
+        throw(ArgumentError("assembled basis or executable algorithms differ from configuration"))
+    _validate_solver_capabilities(algorithms, configuration.domain_adaptation, (voltage,))
+    expected = algorithms.energy_shift === :conservative_pair ?
+        :finite_volume_piecewise_constant : :nodal_linear
+    problem.energy_shift_discretization === expected &&
+        (problem.W₊ᴸᴼ isa EnergyShiftPlan) == (algorithms.energy_shift === :sparse_plan) ||
+        throw(ArgumentError("assembled energy transfer differs from the selected method"))
+    model = Dict{String,Any}(
+        "physical" => _runtime_typed_identity(p),
+        "physical_models" => physical_model_identity(problem.models),
+        "scattering" => _runtime_typed_identity(problem.scattering),
+        "channels" => sort!(String.(collect(problem.kernels.enabled))),
+        "embedding" => String(algorithms.embedding),
+        "embedding_periods" => algorithms.embedding === :finite_chain ? algorithms.embedding_periods : nothing,
+        "retarded_real_part" => String(algorithms.retarded_real_part),
+        "self_energy_structure" => String(algorithms.self_energy_structure),
+        "transverse_momentum" => String(algorithms.transverse_momentum),
+    )
+    grid = Dict{String,Any}(
+        "numerical" => _runtime_typed_identity(problem.numerical),
+        "scales" => _runtime_typed_identity(problem.scales),
+        "grids" => Dict{String,Any}(String(name) => getfield(problem.grids, name)
+                        for name in fieldnames(typeof(problem.grids))),
+        "localization" => String(algorithms.localization),
+        "energy_shift_discretization" => String(problem.energy_shift_discretization),
+    )
+    method = Dict{String,Any}(
+        "solver" => _runtime_typed_identity(options),
+        "kernel_construction" => _runtime_typed_identity(configuration.kernels),
+        "algorithms" => algorithm_manifest(algorithms),
+        "domain_adaptation" => _runtime_typed_identity(configuration.domain_adaptation),
+    )
+    return Dict{String,Any}(
+        "schema" => "qcl-negf-operating-point-v1",
+        "model_id" => content_id("model", model),
+        "discretization_id" => content_id("grid", grid),
+        "method_id" => content_id("method", method),
+        "temperature_K" => _kelvin(p.Tᴸ),
+        "lo_temperature_K" => _kelvin(p.Tᴸᴼ),
+        "lo_quantum_eV" => _electronvolts(p.ħωᴸᴼ),
+        "lo_bath_occupation" => QCLNumerics._thermal_lo_occupation(p),
+        "voltage_per_period_V" => voltage,
+        "field_V_per_m" => _volts_per_metre(p.F_bias),
+        "period_length_m" => _metres(period_length(p)),
+        "energy_nodes" => length(problem.grids.ε),
+        "longitudinal_nodes" => length(problem.grids.qᶻ),
+        "energy_shift_discretization" => grid["energy_shift_discretization"],
+        "physical_models" => model["physical_models"],
+        "channels" => model["channels"],
+        "algorithms" => method["algorithms"],
+    )
 end
 
 function _runtime_source_files(root::AbstractString = _package_path())
@@ -221,13 +307,18 @@ function _runtime_software_identity()
         end
     end
     sort!(sources; by = record -> record["path"])
+    toolchain = _runtime_toolchain_provenance()
+    # Actual thread counts are recorded separately in the session provenance.
+    for field in ("julia_threads", "gc_threads", "blas_threads", "fftw_threads")
+        delete!(toolchain, field)
+    end
     return Dict{String,Any}(
         "package" => "QCLNEGFRunner",
         "package_version" => _software_version(),
         "julia_version" => string(VERSION),
         "blas_vendor" => _runtime_blas_vendor(),
         "source_files" => sources,
-        "toolchain" => _runtime_toolchain_provenance(),
+        "toolchain" => toolchain,
     )
 end
 
@@ -596,7 +687,6 @@ function _runtime_point_metadata(record::ProductionSweepRecord)
 end
 
 const _RUNTIME_PHYSICAL_PROGRESS_STAGES = (:poisson, :scba)
-const _RUNTIME_POINT_TEXT_ARTIFACT_ESTIMATE_BYTES = 1_000_000
 const _RUNTIME_OPTICAL_ROW_ESTIMATE_BYTES = 256
 const _RUNTIME_PRODUCTION_CHECKPOINT_KIND = "production_state"
 const _RUNTIME_PRODUCTION_CHECKPOINT_FORMAT = "QCLNEGF/HDF5"
@@ -766,8 +856,12 @@ function _runtime_prepare_checkpoint!(
         return (path = nothing, resume = false, signature = nothing)
     end
     if loaded === nothing
+        # A committed generation can outlive a process interrupted before the
+        # coordinator observed its next progress event. start() verifies its
+        # model, receipt and history after admission and before loading state.
+        current = _current_point_commit(joinpath(output_directory, "points", "T1-V1"))
         _runtime_discard_staging_checkpoint!(checkpoint_path)
-        return (path = checkpoint_path, resume = false, signature = nothing)
+        return (path = checkpoint_path, resume = current !== nothing, signature = nothing)
     end
     loaded.reference.kind == _RUNTIME_PRODUCTION_CHECKPOINT_KIND || throw(
         CheckpointIntegrityError(
@@ -1057,9 +1151,20 @@ function execute_point!(runner::QCLProductionPointRunner, context::PointExecutio
         ),
     )
     record = only(result.sweep.records)
+    record.status === :execution_failed &&
+        throw(ErrorException("configured point failed: " * only(record.warnings)["message"]))
+    metadata = _runtime_point_metadata(record)
+    current = _current_point_commit(joinpath(output_directory, "points", "T1-V1"))
+    if current !== nothing
+        passport = current.commit["identity"]["operating_point"]
+        metadata["operating_point"]["lo_temperature"] =
+            Dict("value"=>passport["lo_temperature_K"], "unit"=>"K")
+        metadata["point_passport"] = passport
+        metadata["scientific_status"] = current.commit["scientific_status"]
+    end
     return PointExecutionResult(
         (record.converged || record.status === :approximate) ? :completed : :incomplete;
-        metadata = _runtime_point_metadata(record),
+        metadata,
         artifacts = _runtime_point_artifacts(result, record, run_root),
     )
 end
@@ -1076,6 +1181,7 @@ function _runtime_default_disk_model(configuration::ResolvedRunConfiguration)
         name -> getfield(configuration.scattering, name),
         fieldnames(ScatteringOptions),
     )
+    mechanisms += configuration.physical_models.electron_electron.mode === :none ? 0 : 1
     memory = estimate_production_memory(
         configuration.numerical,
         mechanisms;
@@ -1089,8 +1195,9 @@ function _runtime_default_disk_model(configuration::ResolvedRunConfiguration)
             configuration.study.photon_energy_points,
             _RUNTIME_OPTICAL_ROW_ESTIMATE_BYTES,
         ) : 0
+    # Generation storage remains active even without a legacy state_T*_V*.h5.
     artifacts = Base.checked_add(
-        _RUNTIME_POINT_TEXT_ARTIFACT_ESTIMATE_BYTES,
+        _execution_disk_estimate(:stationary, configuration),
         Base.checked_add(hdf5_state_bytes, optical_bytes),
     )
     return DiskBudgetModel(

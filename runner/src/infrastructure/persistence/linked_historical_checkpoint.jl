@@ -12,10 +12,11 @@ _is_historical_label(value) = value isa String && !isempty(strip(value))
 _is_historical_number(value) = value isa Real && !(value isa Bool) && isfinite(value)
 _is_historical_axis(value) = value isa Vector && all(_is_historical_number,value)
 
-function _historical_array(file, name, ::Type{T}, dims) where T
+function _historical_array(file, name, ::Type{T}, dims; header_only=false) where T
     dataset = file[name]
     size(dataset) == dims && eltype(dataset) == T ||
         throw(ArgumentError("Historical linked dataset /$name has an incompatible type or shape"))
+    header_only && return nothing
     values = read(dataset)
     all(isfinite,values) || throw(ArgumentError("Historical linked dataset /$name has nonfinite values"))
     return values
@@ -82,10 +83,17 @@ coordinates missing from the historical file. Its expected file digest seals
 the archived arrays. The stored `/next_sha256` is compared with the expected
 historical receipt. The input and fresh tensors are not loaded.
 """
-function _read_linked_historical_checkpoint(path, recipe_path)
+function _read_linked_historical_checkpoint(path, recipe_path;header_only=false)
+    return _with_execution_threads() do
+        _read_linked_historical_data(path,recipe_path,header_only)
+    end
+end
+
+function _read_linked_historical_data(path,recipe_path,header_only)
     Base.ENDIAN_BOM == 0x04030201 || error("The packed archive requires a little-endian host")
     recipe_bytes = read(recipe_path)
     recipe = TOML.parse(String(copy(recipe_bytes)))
+    _check_linked_archive_model(recipe)
     get(recipe,"schema",nothing) == _LINKED_HISTORICAL_RECIPE ||
         throw(ArgumentError("Unsupported historical linked recipe schema"))
     digest = lowercase(_historical_required(recipe,"checkpoint_sha256",_is_historical_digest))
@@ -117,26 +125,34 @@ function _read_linked_historical_checkpoint(path, recipe_path)
         voltage = Float64(_historical_required(recipe,"voltage",_is_historical_number))
         m, r2 = Base.checked_mul(nb,np),Base.checked_mul(r,r)
         coords = _historical_coordinates(recipe,nz,nk)
+        storage = _linked_storage(ne,nk,nz,r,nb,np;nfaces,voltage)
+        _admit_execution_resources(;memory_bytes=storage.input,blas_threads=1)
         field(name,T,dims...) = _historical_array(file,name,T,dims)
+        asset(name,T,dims...) = _historical_array(file,name,T,dims;header_only)
         wk = field("Measure_radial_weights",Float64,nk)
         scales = _historical_scales(recipe,coords.radial,wk)
         bose = read(file,"LO_Bose")
         _is_historical_number(bose) && bose>=0 ||
             throw(ArgumentError("Historical linked /LO_Bose must be finite and nonnegative"))
-        kernels = LocalCollisionKernels(field("Q",ComplexF64,nz,r),wk,
-            field("Acoustic",Float64,nz),field("Alloy",Float64,nz),
-            field("IFR_probes",ComplexF64,nfaces,r),field("IFR_pair",Float64,nk,nk),
-            field("LO_covariance",ComplexF64,nz,nz,nk,nk),
-            field("Impurity_covariance",Float64,nz,nz,nk,nk),
-            field("LO_plus",Float64,ne,ne),field("LO_minus",Float64,ne,ne),
-            bose;projected_interface_probes=true)
-        problem = LinkedProblem(field("Measure_energy_axis",Float64,ne),
-            field("Measure_energy_weights",Float64,ne),wk,
-            field("W",ComplexF64,Base.checked_mul(nz,np),m),nb,periods,voltage,reach,
-            field("H",ComplexF64,m,m,nk),field("Hops",Float64,nz+1,nk),
-            field("Const_by_channel",ComplexF64,r,r,nk,length(COLLISION_CHANNELS)),kernels;
-            scales.spin_degeneracy,scales.current_scale,scales.density_scale,scales.target_dimless)
-        seed = field("next",Float64,r2,2,ne,nk,length(COLLISION_CHANNELS))
+        en = field("Measure_energy_axis",Float64,ne)
+        we = field("Measure_energy_weights",Float64,ne)
+        lo_plus,lo_minus = field("LO_plus",Float64,ne,ne),field("LO_minus",Float64,ne,ne)
+        kernel_fields = (asset("Q",ComplexF64,nz,r),wk,
+            asset("Acoustic",Float64,nz),asset("Alloy",Float64,nz),
+            asset("IFR_probes",ComplexF64,nfaces,r),asset("IFR_pair",Float64,nk,nk),
+            asset("LO_covariance",ComplexF64,nz,nz,nk,nk),
+            asset("Impurity_covariance",Float64,nz,nz,nk,nk),lo_plus,lo_minus,bose)
+        fields = (asset("W",ComplexF64,Base.checked_mul(nz,np),m),nb,periods,voltage,reach,
+            asset("H",ComplexF64,m,m,nk),asset("Hops",Float64,nz+1,nk),
+            asset("Const_by_channel",ComplexF64,r,r,nk,length(COLLISION_CHANNELS)))
+        problem = if header_only
+            (;ne,nk,nz,r,nb,nfaces,en,we,v=(;lo_plus,lo_minus),geo=(;offsets=periods,voltage))
+        else
+            kernels = LocalCollisionKernels(kernel_fields...;projected_interface_probes=true)
+            LinkedProblem(en,we,wk,fields...,kernels;scales.spin_degeneracy,
+                scales.current_scale,scales.density_scale,scales.target_dimless,scales.energy_scale_eV)
+        end
+        seed = asset("next",Float64,r2,2,ne,nk,length(COLLISION_CHANNELS))
         rule = read(file,"rule")
         alpha = read(file,"alpha")
         map_number = read(file,"new_map_number")
@@ -156,6 +172,8 @@ function _read_linked_historical_checkpoint(path, recipe_path)
             "historical_physical_model_id"=>coords.model,
             "historical_heterointerfaces_nm"=>coords.interfaces,
             "historical_spatial_interface_fitted"=>!isnothing(coords.spatial),
+            "energy_scale_eV"=>scales.energy_scale_eV,"length_scale_nm"=>scales.length_scale_nm,
+            "lo_bose"=>bose,"radial_measure"=>"dimensionless kappa*d(kappa)/(2*pi), kappa=k*L0",
             "historical_energy_scale_eV"=>scales.energy_scale_eV,
             "historical_length_scale_nm"=>scales.length_scale_nm)
         haskey(recipe,"device_sha256") && (identity["device_sha256"] =

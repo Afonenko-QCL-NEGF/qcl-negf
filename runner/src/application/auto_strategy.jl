@@ -17,7 +17,11 @@ struct HardwareProfile
     cgroup_path::String
     cpu_source::String
     memory_source::String
+    slot::Union{Nothing,ExecutionSlot}
+    available_commit_bytes::Union{Nothing,Int}
 end
+
+HardwareProfile(args::Vararg{Any,14}) = HardwareProfile(args..., nothing, nothing)
 
 """Решение об организации расчёта уровня E1, которое сохраняется вместе с каждым запуском по конфигурации."""
 struct ExecutionPlan
@@ -148,7 +152,9 @@ end
 
 function _configured_production_estimate(
     configuration::ResolvedRunConfiguration,
-    options::ProductionOptions,
+    options::ProductionOptions;
+    numerical = configuration.numerical,
+    worker_capacity = Base.Threads.nthreads(:default),
 )
     scattering = configuration.scattering
     mechanism_count = count(
@@ -163,14 +169,46 @@ function _configured_production_estimate(
     )
     dense_mechanism_count =
         count(identity, (scattering.LO, scattering.impurity, scattering.IFR))
+    if configuration.physical_models.electron_electron.mode !== :none
+        mechanism_count += 1
+        dense_mechanism_count += 1
+    end
     lo_kernel = scattering.LO ? :dense : :absent
-    return estimate_production_memory(
-        configuration.numerical,
+    # Match build_grids without allocating grids or profiles. An expanded
+    # domain has unknown endpoints until the adaptive solver constructs it.
+    energy_nodes = if options.algorithms.hilbert === :product_integration &&
+                      numerical === configuration.numerical
+        scaled(E) = Float64((E - configuration.physical.E_ref) / configuration.scales.E₀)
+        range(scaled(numerical.E_min), scaled(numerical.E_max); length = numerical.N_E)
+    end
+    workers = options.worker_count == 0 ? worker_capacity :
+        min(worker_capacity, options.worker_count)
+    estimate = estimate_production_memory(
+        numerical,
         mechanism_count;
         dense_mechanism_count,
         lo_kernel,
         options,
+        energy_nodes,
+        worker_capacity = workers,
     )
+    # The window eigensolve precedes the stationary cache. Reserve an
+    # independent peak for dense window copies, vectors and LAPACK workspace.
+    window = _basis_window_bytes(numerical)
+    estimate.breakdown[:basis_window_preparation] = window
+    return typeof(estimate)(
+        estimate.resident_bytes,
+        max(estimate.peak_bytes, window),
+        estimate.memory_budget_bytes,
+        estimate.kernel_flops_per_candidate,
+        estimate.breakdown,
+    )
+end
+
+function _basis_window_bytes(n)
+    window = big(n.N_z) * (2big(n.P_basis) + 1)
+    grids = big(n.N_z) + n.N_E + n.N_k + n.N_qz + n.N_φ
+    return Int(8 * sizeof(ComplexF64) * (window^2 + grids + big(n.N_b)^2 * n.N_k))
 end
 
 function _candidate_execution_plan(
@@ -228,7 +266,8 @@ function _candidate_execution_plan(
 
     estimate = _configured_production_estimate(
         configuration,
-        candidate_options(energy_chunk, hilbert_columns),
+        candidate_options(energy_chunk, hilbert_columns);
+        worker_capacity = worker_cap,
     )
     # The full estimator, rather than the lightweight chunk heuristic, is the
     # final admission gate. Reduce temporary buffers before rejecting a model
@@ -241,7 +280,8 @@ function _candidate_execution_plan(
         end
         estimate = _configured_production_estimate(
             configuration,
-            candidate_options(energy_chunk, hilbert_columns),
+            candidate_options(energy_chunk, hilbert_columns);
+            worker_capacity = worker_cap,
         )
     end
     estimate.peak_bytes <= memory_budget || throw(
@@ -317,13 +357,18 @@ function execution_plan_candidates(
     requested in (:manual, :auto_exact) ||
         throw(ArgumentError("unknown execution strategy: $requested"))
     production = configuration.production
+    if hardware.slot !== nothing && hardware.julia_threads > hardware.logical_cpus
+        throw(ArgumentError("Julia default pool exceeds the effective batch CPU grant"))
+    end
     if requested === :manual || configuration.execution.solver_backend === :educational
         reason =
             requested === :manual ? "manual configuration policy" :
             "educational oracle keeps its literal single-thread schedule"
-        estimated_peak =
-            configuration.execution.solver_backend === :production ?
-            _configured_production_estimate(configuration, production).peak_bytes : 0
+        # Educational solves use the same pre-construction allocation guard.
+        # The estimate covers the model even without a production schedule.
+        estimated_peak = _configured_production_estimate(
+            configuration, production; worker_capacity = hardware.julia_threads,
+        ).peak_bytes
         workers =
             production.parallel_backend === :threads ?
             max(
@@ -335,22 +380,26 @@ function execution_plan_candidates(
                 ),
             ) : 1
         jobs = cld(configuration.numerical.N_E, production.energy_chunk)
-        budget =
-            envelope === nothing ? production.memory_budget_bytes :
-            min(production.memory_budget_bytes, first(execution_budget(hardware, envelope)))
-        envelope === nothing ||
-            estimated_peak <= budget ||
-            throw(
-                ArgumentError(
-                    "manual execution estimate exceeds the numerical memory grant",
-                ),
+        budget = min(
+            production.memory_budget_bytes,
+            first(_effective_memory_budget(hardware, configuration.execution.automatic, envelope)),
+        )
+        estimated_peak <= budget || throw(
+            ArgumentError(
+                "manual execution estimate ($estimated_peak bytes) exceeds the numerical memory grant ($budget bytes)",
             )
+        )
+        blas_threads = envelope === nothing ? configuration.execution.blas_threads : 1
+        blas_threads <= hardware.logical_cpus ||
+            throw(ArgumentError("manual BLAS setting exceeds effective CPUs"))
+        hardware.slot !== nothing && workers > 1 && blas_threads > 1 &&
+            throw(ArgumentError("parallel Julia workers require single-threaded BLAS in a batch slot"))
         return [
             ExecutionPlan(
                 requested,
                 production.parallel_backend,
                 production.worker_count,
-                envelope === nothing ? configuration.execution.blas_threads : 1,
+                blas_threads,
                 production.energy_chunk,
                 production.hilbert_columns,
                 production.residual_chunk,
@@ -399,7 +448,7 @@ function execution_plan_candidates(
         half = max(1, cld(threads, 2))
         add_candidate(:threads, half, 1)
     end
-    if envelope === nothing
+    if envelope === nothing && hardware.slot === nothing
         add_candidate(:blas, threads, threads)
     elseif threads > 1
         # Queued workers use one BLAS thread. Keep a low-memory fallback in
@@ -407,7 +456,7 @@ function execution_plan_candidates(
         # would subsequently force into an accidental serial execution.
         add_candidate(:threads, 1, 1)
     end
-    if envelope !== nothing
+    if envelope !== nothing || hardware.slot !== nothing
         for candidate in candidates
             push!(
                 candidate.reasons,

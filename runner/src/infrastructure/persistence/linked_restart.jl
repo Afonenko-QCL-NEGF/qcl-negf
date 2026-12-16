@@ -3,6 +3,18 @@ using QCLNEGF.LinkedTransport: regrid_linked_energy, restrict_linked_radial
 const _LINKED_RESTART_SCHEMA = "qcl-negf-linked-restart/v1"
 const _LINKED_RESTART_ARRAYS = ("energy", "energy_weights", "radial_weights", "next")
 
+_linked_package_identity() = Dict("core"=>_package_source_identity(QCLNEGF),
+    "runner"=>_package_source_identity(@__MODULE__))
+
+function _linked_axis_units(p,identity)
+    units = Dict{String,Any}("energy_scale_eV"=>p.energy_scale_eV)
+    for key in ("length_scale_nm","energy_reference_eV","energy_axis","radial_measure",
+            "lo_temperature_K","lo_phonon_energy_eV","lo_displacement","lo_bose","lo_enabled")
+        haskey(identity,key) && (units[key]=identity[key])
+    end
+    return units
+end
+
 function _linked_state_digest(payload, arrays)
     context = SHA.SHA2_256_CTX()
     SHA.update!(context,codeunits(payload))
@@ -15,8 +27,12 @@ end
 
 function _write_linked_restart(path, original, p, next, step, recipe;
         producer_core=_package_revision(QCLNEGF),producer_runner=_package_revision(@__MODULE__),
+        source_identity=_linked_package_identity(),
         radial_history=[],radial_nodes=original.radial_nodes,spatial_history=[],strict_build=nothing,
         layer_passport_sha=nothing,required_spatial_faces=nothing)
+    _require_linked_archive_model(original.problem)
+    _require_linked_archive_model(p)
+    _check_linked_archive_model(recipe)
     arrays = (p.en,p.we,p.wk,next)
     binding = Dict(
         "schema"=>_LINKED_RESTART_SCHEMA, "input_id"=>original.identity["id"],
@@ -26,7 +42,9 @@ function _write_linked_restart(path, original, p, next, step, recipe;
         "channels"=>string.(collect(COLLISION_CHANNELS)),
         "kinetic_components"=>["lesser","greater"],
         "current_cuts_nm"=>original.current_midpoints,
+        "axis_units"=>_linked_axis_units(p,original.identity),
         "producer"=>Dict("core"=>producer_core, "runner"=>producer_runner),
+        "source_identity"=>source_identity,
     )
     if !isnothing(radial_nodes)
         binding["radial_nodes_per_nm"] = radial_nodes
@@ -66,18 +84,33 @@ end
 
 function _restore_linked_restart(path, original; strict_build=nothing, layer_passport_sha=missing,
         required_spatial_faces=nothing)
+    _require_linked_archive_model(original.problem)
     return HDF5.h5open(path,"r") do file
         payload = read(file,"binding_toml")
         binding = TOML.parse(payload)
+        _check_linked_archive_model(binding)
         binding["schema"] == _LINKED_RESTART_SCHEMA || error("Unsupported linked restart schema")
         binding["input_id"] == original.identity["id"] || error("Linked restart input geometry differs")
-        if !ismissing(layer_passport_sha) && haskey(binding,"layer_passport_sha256")
-            binding["layer_passport_sha256"] == layer_passport_sha ||
+        if !ismissing(layer_passport_sha)
+            get(binding,"layer_passport_sha256",nothing) == layer_passport_sha ||
                 throw(ArgumentError("Linked restart layer passport differs from the admitted input"))
         end
-        if !isnothing(required_spatial_faces) && haskey(binding,"required_spatial_faces_nm")
-            binding["required_spatial_faces_nm"] == required_spatial_faces ||
+        if !isnothing(required_spatial_faces)
+            get(binding,"required_spatial_faces_nm",nothing) == required_spatial_faces ||
                 throw(ArgumentError("Linked restart physical faces differ from the admitted layer geometry"))
+            cuts = get(binding,"current_cuts_nm",nothing)
+            isnothing(cuts) && throw(ArgumentError("Linked restart lacks the actual spatial faces"))
+            origin = first(required_spatial_faces)
+            _check_spatial_interfaces(cuts .- origin,required_spatial_faces .- origin)
+        end
+        if haskey(binding,"axis_units")
+            binding["axis_units"] == _linked_axis_units(original.problem,original.identity) ||
+                throw(ArgumentError("Linked restart units differ from the source"))
+        end
+        if !isnothing(strict_build)
+            stored = get(binding,"strict_build_json",nothing)
+            !isnothing(stored) && YAML.load(stored;dicttype=Dict{String,Any}) == strict_build ||
+                throw(ArgumentError("strict linked restart requires the same Core, Runner and toolchain"))
         end
         binding["julia_next_order"] == ["packed_hermitian","kinetic_component","energy","ring","channel"] &&
             binding["channels"] == string.(collect(COLLISION_CHANNELS)) ||
@@ -87,13 +120,22 @@ function _restore_linked_restart(path, original; strict_build=nothing, layer_pas
         get(binding,"current_cuts_nm",original.current_midpoints) == original.current_midpoints ||
             error("Linked restart spatial grid differs")
         spatial = _linked_spatial_metadata(binding)
-        isnothing(spatial) || spatial == original.spatial || error("Linked restart spatial description differs")
+        if !isnothing(spatial) && haskey(original.identity,"cold_origin")
+            spatial = _linked_cold_spatial(spatial,original.identity;legacy=!haskey(binding,"axis_units"))
+        end
+        (isnothing(required_spatial_faces) && isnothing(spatial)) || spatial == original.spatial ||
+            error("Linked restart spatial description differs")
         binding["representation"] == "affine-causal-source/finite-volume-LO" ||
             error("Unsupported linked restart representation")
         recipe = binding["recipe"]
         step = binding["step"]
         step isa Int && 0 < step < typemax(Int) || error("Invalid linked restart step")
         base, displacement = original.problem, get(recipe,"lo_displacement",nothing)
+        _check_linked_recipe(base,recipe;quantum=get(original.identity,"lo_displacement",nothing))
+        storage = _linked_storage(base.ne,base.nk,base.nz,base.r,base.nb,length(base.geo.offsets);recipe)
+        _with_execution_threads() do
+            _admit_execution_resources(;memory_bytes=storage.checkpoint,blas_threads=1)
+        end
         radial_nodes = get(binding,"radial_nodes_per_nm",original.radial_nodes)
         if radial_nodes != original.radial_nodes
             isnothing(original.radial_nodes) && error("Linked archive has no base radial nodes")
@@ -121,11 +163,6 @@ function _restore_linked_restart(path, original; strict_build=nothing, layer_pas
         state_sha256 = read(file,"state_sha256")
         _linked_state_digest(payload,data) == state_sha256 ||
             error("Linked restart state failed SHA-256 validation")
-        if !isnothing(strict_build)
-            stored = get(binding,"strict_build_json",nothing)
-            !isnothing(stored) && YAML.load(stored;dicttype=Dict{String,Any}) == strict_build ||
-                throw(ArgumentError("strict linked restart requires the same Core, Runner and toolchain"))
-        end
         data[2] == p.we && data[3] == p.wk || error("Linked restart measures differ")
         all(isfinite,data[4]) || error("Nonfinite linked restart source")
         radial_history = Dict{String,Any}[get(binding,"radial_history",[])...]
@@ -135,11 +172,13 @@ function _restore_linked_restart(path, original; strict_build=nothing, layer_pas
     end
 end
 
-function _write_linked_action(path,p,source,input_id)
+function _write_linked_action(path,p,source,input_id;identity=Dict())
+    _require_linked_archive_model(p)
     # Include the common axis and both physical measures in the action receipt.
     binding = sprint(io -> TOML.print(io, Dict(
         "schema"=>"qcl-negf-linked-lo-action/v1",
         "input_id"=>input_id,
+        "axis_units"=>_linked_axis_units(p,identity),
         "channel"=>"LO",
         "julia_order"=>["packed_hermitian","kinetic_component","energy","ring"],
         "kinetic_components"=>["lesser","greater"],
