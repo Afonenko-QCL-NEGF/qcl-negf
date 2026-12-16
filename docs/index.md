@@ -9,6 +9,7 @@
 | Прочитать и сравнить результаты | [Python и форматы данных](../analysis/README.md), [сопоставимость](../runner/docs/src/user/comparison.md), [графики](../runner/docs/src/user/plotting.md) |
 | Запустить задание на вычислительной станции | [Лаборатория HTCondor](../lab/README.md) |
 | Изменить приложение | [Архитектура](architecture.md), [API Runner](../runner/docs/src/api/public.md), [проверки](../CONTRIBUTING.md) |
+| Изучить ревизию от 12 декабря 2026 года | [Физика](../research/transport-review-2026-12-12.md), [Runner и скрипты](runner-review-2026-12-12.md), [производительность](performance-review-2026-12-12.md) |
 
 ## Физическая модель
 
