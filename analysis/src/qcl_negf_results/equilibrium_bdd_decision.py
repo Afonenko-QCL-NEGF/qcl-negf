@@ -189,12 +189,12 @@ def spectral_metrics(chain):
                 psd_limit=1e-10, unit="relative")
 
 
-def free_metrics(chain):
-    """Проверяем каждый шаг. Условная сумма на узлах вынесена отдельно от полного спектра."""
+def _free_reading(chain):
+    """Первое доказанное превышение и худшие значения хранятся отдельно."""
     rows, target = chain["rows"], chain["target"]
     _require(type(target) is int and target >= 8 and 0 < len(rows) <= target, "BDD free length")
     start = rows[0]["step"]
-    evidence, missing = {}, set()
+    evidence, missing, first = {}, set(), None
     psd = spectral_metrics(chain)["minimum_psd"]
     for step, r in enumerate(rows, start):
         _require(type(r["step"]) is int and r["step"] == step and step > 1, "BDD free order")
@@ -202,7 +202,32 @@ def free_metrics(chain):
         _check(evidence, "psd", max(0., -psd[step-start]), 1e-10, _MATRIX, "relative", step)
         for key in ("r_green", "r_l", "r_u"):
             _check(evidence, key, r[key], 1e-8, _MATRIX, "relative", step)
+        if first is None:
+            failed, _ = classify_metrics(evidence)
+            if failed:
+                first = dict(source="free_chain", criterion=failed[0], **evidence[failed[0]])
     _require(not missing, "BDD incomplete free measurements")
+    return evidence, first
+
+
+def first_free_failure(chain):
+    return _free_reading(chain)[1]
+
+
+def free_metrics(chain):
+    """Проверяем каждый шаг. Условная сумма на узлах вынесена отдельно от полного спектра."""
+    evidence, first = _free_reading(chain)
+    if "schema" in chain:
+        _require(chain["schema"] == "qcl-bdd-free/v2"
+                 and chain["checked_links"] == len(chain["rows"])-1 and chain["matrix_limit"] == _MATRIX
+                 and identical(first, chain["first_failure"]), "BDD free replay evidence")
+        for row in chain["rows"]:
+            _require(set(row["green_errors"]) == set("GYLP"), "BDD free Green functions")
+            for entry in row["green_errors"].values():
+                _require(0 <= entry["error"] <= _MATRIX and type(entry["energy"]) is int
+                         and 0 <= entry["energy"] < row["checked_blocks"]//chain["rings"]
+                         and type(entry["ring"]) is int and 0 <= entry["ring"] < chain["rings"],
+                         "BDD free Green error")
     return evidence
 
 

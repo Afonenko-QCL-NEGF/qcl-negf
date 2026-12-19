@@ -12,6 +12,7 @@ from .equilibrium_bdd_history import bridge_passed
 from .equilibrium_bdd_kms import zero_audit
 from .equilibrium_bdd_optical import compare_optical, optical_anchor
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _matrices
+from .equilibrium_matsubara_sources import operator_source
 from .equilibrium_contour import _dyson, _fresh, _grid, _vertices
 from .equilibrium_matsubara import _minimum, _poisson, _relative
 
@@ -30,7 +31,7 @@ def _lower_only(t, cfg, measure, files):
     rule = dict(field["rule"], y=0.)
     pad = rule["pad"]
     z, g, _, _ = _dyson(b, files, u, rule, used)
-    vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=t.get("source_identity"))
+    vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=operator_source(t))
     fresh = _fresh(files, vertices, pad, mu, kt, np.asarray(b["omega"]), z, g)
     return _lower(used, fresh, g[:, pad:-pad].transpose(2, 3, 1, 0))
 
@@ -91,7 +92,7 @@ def _bridge(t, cfg, measure, files, *, anchor=None, zero_probe=None):
     vertices = None
     if audit:
         _, stride, _, kt = _grid(zero, measure)
-        vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=t.get("source_identity"))
+        vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=operator_source(t))
     actual = field_fresh(zero, cfg, measure, files, vertices=vertices, **green)
     if audit:
         # Отдельно обе вероятности, включая полосы LO на двух концах.

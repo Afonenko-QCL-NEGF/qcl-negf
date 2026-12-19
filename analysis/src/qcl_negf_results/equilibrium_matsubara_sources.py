@@ -36,9 +36,19 @@ _ARCHIVE_II = {
 }
 
 
+def operator_source(t):
+    """Сохранённые порядки действуют на всех осях от мнимых частот до измерения поля."""
+    source = t.get("source_identity")
+    if "bdd_quadrature" in t.get("configuration", {}):
+        return dict(source, quadrature=t["bdd_applied"]["quadrature"]["applied"])
+    return source
+
+
 def _impurity_order(p, source):
     if source is None:
         return None
+    if "quadrature" in source:
+        return source["quadrature"]["impurity"] if p.get("impurity_radial", "node") == "node" else None
     known = _ARCHIVE_II.get(source["core"]["source_tree_sha256"])
     if known is None:
         return None
@@ -98,6 +108,7 @@ def _interfaces(p, raw, x, widths, frame):
 
 
 def _elastic(p, raw, x, widths, frame, k, angles, *, source=None):
+    angles = (source or {}).get("quadrature", {}).get("ifr", angles)
     probes, strength, length = _interfaces(p, raw, x, widths, frame)
     rough = p["roughness"]
     _require(rough in ("gaussian", "exponential"), "Matsubara IFR model")
@@ -148,7 +159,8 @@ def _gram(x, z, weights, widths=None):
     return (cos*weights[:, None]) @ cos.T + (sin*weights[:, None]) @ sin.T
 
 
-def _optical(p, cfg, raw, x, k):
+def _optical(p, cfg, raw, x, k, *, source=None):
+    orders = (source or {}).get("quadrature", {})
     axis = p["longitudinal_quadrature"]
     _require(p["qz_unit"] == "1/L0", "Matsubara LO qz unit")
     continuum = p["lo_longitudinal"] == "continuum"
@@ -157,7 +169,7 @@ def _optical(p, cfg, raw, x, k):
                  "Matsubara continuum LO")
         distance = abs(x[:, None]-x)
     else:
-        n = cfg["qz_nodes"]
+        n = orders.get("lo_qz", cfg["qz_nodes"])
         end = cfg["qmax_nm_inv"]*1e9*p["L0_m"]
         _require(p["lo_longitudinal"] == "axis" and type(n) is int and n >= 3 and end > 0,
                  "Matsubara LO axis")
@@ -172,7 +184,7 @@ def _optical(p, cfg, raw, x, k):
     scale = (_E*p["lo_meV"]*1e-3*polar*(1+2*p["bose"]) /
              (4*np.pi*_EPS0*p["E0_eV"]**2*p["L0_m"]))
     result = np.empty((len(k), len(k), len(x), len(x)))
-    for i, j, q in _pairs(k, cfg["angles"]):
+    for i, j, q in _pairs(k, orders.get("lo_angle", cfg["angles"])):
         decay = np.hypot(q, screening)
         if continuum:
             a = decay[:, None, None]
@@ -274,7 +286,7 @@ def _replay(p, cfg, measure, frame, g, dest, indices, target, kT, *, source=None
     def moved(i):
         return ((real[i] @ parts[0])+1j*(imag[i] @ parts[1])).reshape(dest.shape)
 
-    yield "LO", _spatial(moved(-1), frame, _optical(p, cfg, raw, x, k), wk)
+    yield "LO", _spatial(moved(-1), frame, _optical(p, cfg, raw, x, k, source=source), wk)
     result = np.zeros_like(dest)
     active = []
     for m, kernel in enumerate(_acoustic(p, raw, x, widths, k, step, kT)):

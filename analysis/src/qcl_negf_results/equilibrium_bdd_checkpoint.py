@@ -39,7 +39,7 @@ def _digest(s):
     _require(isinstance(s, str) and re.fullmatch("[0-9a-f]{64}", s), "BDD SHA-256")
 
 
-def provenance(t):
+def source_identity(t):
     source = t["source_identity"]
     _require(source.keys() == _PACKAGES.keys(), "BDD package set")
     for package, uuid in _PACKAGES.items():
@@ -48,6 +48,10 @@ def provenance(t):
                  and isinstance(v["version"], str) and v["version"], "BDD package identity")
         _digest(v["source_tree_sha256"])
     _digest(t["input_sha256"])
+
+
+def provenance(t):
+    source_identity(t)
     resume = t["matsubara"]["continuation"]["resume"]
     _require(("restart_sha256" in t) == resume, "BDD restart digest")
     if resume:
@@ -122,10 +126,11 @@ def check_mass_files(root, t, cfg):
         _read_modes(root, t, k, shape, real=k == "bdd_used_U")
 
 
-def _seal(root, t, names):
+def _seal(root, t, names, *, diagnostic=False):
     m = t["matsubara"]
     b = m["continuation"]
-    saved = _document(root, "bdd_checkpoint.toml", b["checkpoint_sha256"])
+    kind = "diagnostic" if diagnostic else "checkpoint"
+    saved = _document(root, f"bdd_{kind}.toml", b[kind+"_sha256"])
     expected = {k: b[k] for k in ("mu", "potential", "rule", "shift", "stride", "closure", "lower")}
     if "mass_rule" in b:
         expected["mass_rule"] = b["mass_rule"]
@@ -140,7 +145,10 @@ def _seal(root, t, names):
     expected["files"] = {name: t["mode_files"][name] for name in names}
     expected["thermal"] = {k: v for k, v in m.items() if k != "continuation"}
     expected.update(input=t["input_sha256"], source=t["source_identity"])
-    _require(identical(saved, expected), "BDD checkpoint contents")
+    if diagnostic:
+        expected["scope"] = "measurement_only"
+    expected.update({k: t[k] for k in ("bdd_layout", "bdd_applied", "identities") if k in t})
+    _require(identical(saved, expected), f"BDD {kind} contents")
 
 
 def _compare(a, b):
@@ -214,8 +222,16 @@ def checkpoint(root, t, cfg, files, restart):
     """Восстанавливаем состав по уже проверенным формам, имена из оригинала не открываем."""
     b = t["matsubara"]["continuation"]
     _require(restart is None or b["resume"], "BDD unexpected restart directory")
+    diagnostic = "diagnostic_sha256" in b
+    _require(safe_path(root, "bdd_diagnostic.toml").is_file() == diagnostic, "BDD diagnostic file")
+    if diagnostic:
+        _require("bdd_layout" in t and b["status"] == "budget" and not b["resume"]
+                 and not b["checkpoint"], "BDD diagnostic scope")
     if not b["checkpoint"]:
         _require(not safe_path(root, "bdd_checkpoint.toml").exists(), "BDD unexpected checkpoint")
+        if diagnostic:
+            _seal(root, t, [k for k in files if not k.startswith("bdd_fresh_")], diagnostic=True)
+            return dict(diagnostic_sha256=b["diagnostic_sha256"], scope="measurement_only")
         return {}
     names = checkpoint_files(files)
     _seal(root, t, names)
@@ -227,6 +243,8 @@ def checkpoint(root, t, cfg, files, restart):
         return out
     _require(not restart.is_symlink() and restart.resolve() != root.resolve(), "BDD restart origin")
     source = _document(restart, "summary.toml", t["restart_sha256"])
+    for key in ("bdd_layout", "bdd_applied", "identities"):
+        _require(identical(source.get(key), t.get(key)), "BDD restart "+key)
     for key in ("input_sha256", "configuration", "channels", "source_identity", "execution_options",
                 "mode_endian", "construction_converged", "physical_validation", "hartree_meV",
                 "mu_meV", "mu_absolute_meV"):

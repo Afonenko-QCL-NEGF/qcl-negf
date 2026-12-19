@@ -89,8 +89,12 @@ def _replayed(row, decision):
     if row["role"] == "original":
         _require(all(identical(decision["metrics"][k], m) for k, m in metrics.items()),
                  "BDD free metrics disagree")
-    return dict(index_sha256=_digest(chain["index_sha256"]), steps=[r["step"] for r in chain["rows"]],
-                target=chain["target"], spectral=spectral_metrics(chain))
+    out = dict(index_sha256=_digest(chain["index_sha256"]), steps=[r["step"] for r in chain["rows"]],
+               target=chain["target"], spectral=spectral_metrics(chain))
+    if "schema" in chain:
+        out.update(schema=chain["schema"], first_failure=chain["first_failure"],
+                   checked_links=chain["checked_links"])
+    return out
 
 
 def _bounds(data, count):
@@ -284,6 +288,10 @@ def audit_attempts(attempts, assessments, summaries, evidence):
             _repeated(a, b["matsubara"]["continuation"], a["configuration"], a["passport"]["E0_eV"])
         if "primary" in replayed:
             main = replayed["primary"]
+            first = main.get("first_failure")
+            if (first and first["criterion"] in item["confirmed"] and not item["restart_conflicts"]
+                    and not item["first_peak"]["criterion"].startswith(("anchor_", "zero_"))):
+                item["first_violation"] = first
             status = "replayed" if len(main["steps"]) == main["target"] else "incomplete"
             checks["field_intermediate_matrices"] = dict(status=status, steps=main["steps"])
             checks["spectral_matrix_per_ring"] = dict(status="node_only", **main["spectral"])

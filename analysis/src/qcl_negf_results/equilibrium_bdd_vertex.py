@@ -11,6 +11,7 @@ from .equilibrium_bdd_direct import _adjoint, _split, _thermal, _weights
 from .equilibrium_bdd_replay import _CURRENT, _gap
 from .equilibrium_bdd_vertex_rows import _projection, _rows, _thermal_rows
 from .equilibrium_bdd_vertex_scattering import _routed
+from .equilibrium_matsubara_sources import operator_source
 from .equilibrium_contour import _grid, _vertices
 
 _CELLS = ("first_end", "second_end", "cells")
@@ -162,7 +163,7 @@ def _measure_vertex(t, cfg, measure, files, used, fresh, green, currents):
     geometry = _geometry(b, cfg, measure, files, used)
     q = geometry[0]
     weights = _split(rule, mu, kt)
-    vertices = _vertices(p, cfg, measure, q, kt, stride, source=t.get("source_identity"))
+    vertices = _vertices(p, cfg, measure, q, kt, stride, source=operator_source(t))
     routed = _routed(q, vertices, rule, weights, green)
     power = None
     if "vertex_power" in b["continuation"]:

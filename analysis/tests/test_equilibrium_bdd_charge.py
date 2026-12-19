@@ -91,6 +91,9 @@ def test_feedback_and_restart(pair, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", argv)
     cli.main()
     d = json.loads(capsys.readouterr().out)
+    assert audit_bdd_charge(pair/"primary", pair/"primary_charge")["primary"] == d["primary"]
+    with pytest.raises(ValueError, match="standalone source has no restart"):
+        audit_bdd_charge(pair/"primary", pair/"primary_charge", restart=pair/"replay_charge")
     assert d["diagnostic_only"] and d["physical_validation"] == "pending"
     assert len(d["restart_differences"]) == 6 and all(not max(r["max_profile_L1"], r["max_potential_E0"])
                                                     for r in d["restart_differences"])
@@ -242,6 +245,8 @@ def test_unversioned_archive_needs_the_original_receipt(pair, copy_report):
                    blob=_write(path/f"{i}.bin", [q[1], q[1]]), used=_write(path/f"used{i}.bin", q[2:]))
     (path/"report.toml").write_bytes(_toml(record))
     report = audit_bdd_charge(root, path)["primary"]
+    with pytest.raises(ValueError, match="standalone source requires"):
+        audit_bdd_charge(root/"primary", path)
     assert report["complete"] and not report["feedback_steps"]
     assert report["missing_steps"] == dict(spectrum=list(range(6)), feedback=list(range(6)))
     (root/"receipt.toml").write_bytes(receipt+b"\n")

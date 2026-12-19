@@ -34,6 +34,9 @@ def main() -> None:
     equilibrium.add_argument("--restart", type=Path, metavar="ORIGINAL",
                              help="compare a BDD field restart with its original checkpoint directory")
     equilibrium.add_argument("--free", type=Path, help="каталог промежуточных матриц свободных шагов БДД")
+    plan = commands.add_parser("verify-bdd-plan", help="сверить сетки и правила БДД до запуска")
+    plan.add_argument("card", type=Path)
+    plan.add_argument("check", type=Path)
     comparison = commands.add_parser("compare-field-trajectories",
                                      help="compare two verified field trajectories against a direct reference")
     for arg in ("direct_card", "direct_result", "trial_card", "trial_result"):
@@ -56,7 +59,7 @@ def main() -> None:
     review.add_argument("reports", type=Path, nargs="+", metavar="REPORT",
                         help="отчёт JSON, пакет матриц, дополнительные измерения или связанная summary.toml")
     charge = commands.add_parser("audit-bdd-charge", help="сверить заряд и передачу профиля в Пуассон в нуле БДД")
-    charge.add_argument("results", type=Path, metavar="PAIR", help="каталог пары primary и replay")
+    charge.add_argument("results", type=Path, metavar="RESULT", help="каталог пары или одиночный результат bdd-charge-v1")
     charge.add_argument("report", type=Path, metavar="REPORT", help="каталог с report.toml и массивами шагов")
     charge.add_argument("--restart", type=Path, help="каталог измерения для replay")
     charge.add_argument("--anchor", type=Path, help="архив freecell19b, расширенные диагонали опоры")
@@ -71,6 +74,9 @@ def main() -> None:
         if args.command == "verify-equilibrium":
             from .equilibrium import verify_equilibrium
             value = verify_equilibrium(args.card, args.results, restart=args.restart, free=args.free)
+        elif args.command == "verify-bdd-plan":
+            from .equilibrium_bdd_layout import verify_bdd_plan
+            value = verify_bdd_plan(args.card, args.check)
         elif args.command == "compare-field-trajectories":
             from .field_comparison import compare_field_trajectories
             value = compare_field_trajectories(args.direct_card, args.direct_result, args.trial_card, args.trial_result)

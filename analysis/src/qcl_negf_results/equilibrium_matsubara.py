@@ -119,6 +119,8 @@ def _moment_check(indices, kt, moment, grid, check):
 
 
 def _widths(p):
+    if "refinement" in p:
+        return np.diff(p["faces_nm"])/(1e9*p["L0_m"])
     layers = p["resolved_physics"]["physical"]["layers"]
     return np.repeat([_unit(row["thickness"], "m")/n/p["L0_m"]
                       for row, n in zip(layers, p["cells"], strict=True)], p["cells"])
@@ -652,8 +654,8 @@ def _read(root, t, cfg, p, measure, count):
     return files
 
 
-def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=None):
-    from .equilibrium_matsubara_sources import verify_matsubara_scattering
+def _verify(root, t, cfg, measure, *, requested=None, restart=None, summary_sha256=None, free=None):
+    from .equilibrium_matsubara_sources import operator_source, verify_matsubara_scattering
 
     p, b = t["passport"], t["matsubara"]
     _options(t, cfg, p)
@@ -685,6 +687,8 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=No
         _same(row["profile"], profile, "final Poisson profile")
         _same(row["raw_profile"], raw, "final raw Poisson profile")
     files = _read(root, t, cfg, p, measure, len(indices))
+    from .equilibrium_bdd_layout import verify_layout
+    layout = verify_layout(t, requested if requested is not None else cfg, measure, files)
     field = None
     if "field_steps" in cfg:
         from .equilibrium_bdd_field import field_report
@@ -738,7 +742,7 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=No
     if "control" in b:
         extra, kwargs = _control(b["control"], chain, u, mu, grid, indices, kt, g, used)
     operator = verify_matsubara_scattering(p, cfg, measure, q, g, fresh, indices=indices,
-                                           omega=omega, kT=kt, applied=used, source=t.get("source_identity"), **kwargs)
+                                           omega=omega, kT=kt, applied=used, source=operator_source(t), **kwargs)
     # Условие последнего шага проверяем отдельно от прохождения всей истории.
     # Вклад Σ здесь получен полным независимым действием оператора на сохранённую G.
     checked = operator["fixed_point_residuals"]
@@ -750,6 +754,8 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=No
                          and abs(v["mean"]) <= 1e-10 and v["neutrality"] <= 1e-10
                          for v in (gauss, raw_gauss)))
     open_checks = ["real_axis", "field", "grid_refinement"]
+    if layout is not None and "quadrature" in layout:
+        open_checks.append("independent_quadrature_error_bounds")
     if len(rows) > 1:
         open_checks.append("intermediate_matrices")
     if operator["unchecked_channels"]:
@@ -770,6 +776,8 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=No
                   min_G=low, gauss=gauss, raw_gauss=raw_gauss, frame=frame, moment_error=line_error,
                   projection_error=gap, operator=operator, control=extra, open_checks=open_checks,
                   physical_validation="pending", discrete_stationary=False, construction_converged=converged)
+    if layout is not None:
+        result["bdd_layout"] = layout
     if field is not None:
         from .equilibrium_bdd_field import field_replay
 
@@ -841,9 +849,10 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=No
     return result
 
 
-def verify_matsubara(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=None):
+def verify_matsubara(root, t, cfg, measure, *, requested=None, restart=None, summary_sha256=None, free=None):
     """Проверить выгрузку после проверки общей карточки, паспорта, граней сетки и меры."""
     try:
-        return _verify(root, t, cfg, measure, restart=restart, summary_sha256=summary_sha256, free=free)
+        return _verify(root, t, cfg, measure, requested=requested, restart=restart,
+                       summary_sha256=summary_sha256, free=free)
     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as error:
         raise ValueError(f"malformed Matsubara record: {error}") from error

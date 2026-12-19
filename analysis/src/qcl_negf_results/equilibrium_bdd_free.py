@@ -4,31 +4,81 @@ from __future__ import annotations
 import hashlib
 import tomllib
 
+import numpy as np
+
 from .commits import safe_path
 from .equilibrium import _read_modes, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_history import last_free_step
-from .equilibrium_bdd_replay import _replay
+from .equilibrium_bdd_replay import _MATRIX, _replay
+from .equilibrium_matsubara import _relative
+
+_V1, _V2 = "qcl-bdd-free/v1", "qcl-bdd-free/v2"
+_STATE = "rnphU"
+_GREEN = "GYLP"
 
 
 def _index(root, t, summary_sha256, steps):
     raw = safe_path(root, "index.toml").read_bytes()
     index = tomllib.loads(raw.decode())
+    _require(index["schema"] in (_V1, _V2), "BDD free schema")
     _require(set(index) == {"schema", "summary_sha256", "input_sha256", "steps", "files"}
-             and index["schema"] == "qcl-bdd-free/v1"
              and index["summary_sha256"] == summary_sha256
              and index["input_sha256"] == t["input_sha256"], "BDD free source")
-    _require(steps and identical(index["steps"], steps), "BDD free steps")
-    names = {f"bdd_free_{i}_{key}" for i in steps[:-1] for key in "rnphU"}
-    _require(index["files"].keys() == names
-             and {p.stem for p in root.glob("*.bin")} == names, "BDD free files")
+    _require(steps and identical(index["steps"], steps), f"BDD free steps, expected {steps}")
+    names = []
+    for i in steps:
+        if i != steps[-1]:
+            names.extend(f"bdd_free_{i}_{key}" for key in _STATE)
+            if index["schema"] == _V2:
+                names.extend(f"bdd_free_{i}_fresh_{key}" for key in _STATE)
+        if index["schema"] == _V2:
+            names.extend(f"bdd_free_{i}_{key}" for key in _GREEN)
+    present = {p.stem for p in root.glob("*.bin")}
     for name in names:
+        _require(name in index["files"] and name in present, "BDD free files missing "+name)
         meta = index["files"][name]
-        template = t["mode_files"]["bdd_used_"+name[-1]]
+        template = t["mode_files"]["bdd_used_"+("n" if name[-1] in _GREEN else name[-1])]
         _require(set(meta) == {"element", "shape", "sha256"}
                  and all(identical(meta[k], template[k]) for k in ("shape", "element")),
                  "BDD free metadata "+name)
-    return dict(mode_endian=t["mode_endian"], mode_files=index["files"]), hashlib.sha256(raw).hexdigest()
+    _require(index["files"].keys() == present == set(names), "BDD free files unexpected")
+    return dict(schema=index["schema"], mode_endian=t["mode_endian"], mode_files=index["files"]), hashlib.sha256(raw).hexdigest()
+
+
+def _block_error(left, right, label):
+    """Фробениус/(максимум норм и 1) для каждого блока. Координаты в файле с нуля."""
+    peak = dict(error=0., ring=0, energy=0)
+    for k in range(left.shape[3]):
+        values = _relative(left[..., k], right[..., k])
+        bad = np.flatnonzero(~np.isfinite(values) | (values > _MATRIX))
+        if len(bad):
+            j = bad[0]
+            raise ValueError(f"{label} ring={k} energy={j} error={values[j]:.6g} limit={_MATRIX}")
+        j = int(np.argmax(values))
+        if values[j] > peak["error"]:
+            peak = dict(error=float(values[j]), ring=k, energy=j)
+    return peak
+
+
+def _green(root, index, step, previous):
+    errors = {}
+    for key in _GREEN:
+        name = f"bdd_free_{step}_{key}"
+        actual = previous[key].transpose(2, 3, 1, 0)
+        data = _read_modes(root, index, name, actual.shape)
+        errors[key] = _block_error(data, actual, "BDD free "+name)
+    return errors
+
+
+def _link(step, last, t, index):
+    # Обе стороны имеют один тип и форму. _read_modes проверяет байты,
+    # в том числе у последнего used из основного каталога.
+    for key in _STATE:
+        a = index["mode_files"][f"bdd_free_{step}_fresh_{key}"]
+        b = (t["mode_files"]["bdd_used_"+key] if step+1 == last else
+             index["mode_files"][f"bdd_free_{step+1}_{key}"])
+        _require(a["sha256"] == b["sha256"], f"BDD free link {step} -> {step+1} {key}")
 
 
 def replay_free(root, t, cfg, measure, files, summary_sha256):
@@ -37,28 +87,104 @@ def replay_free(root, t, cfg, measure, files, summary_sha256):
     rows = [r for r in f["history"] if r["mode"] == "free"]
     steps = [r["step"] for r in rows]
     index, digest = _index(root, t, summary_sha256, steps)
+    full = index["schema"] == _V2
     _require(f["checkpoint"] and steps[0] > 1 and steps == list(range(steps[0], len(f["history"])+1)),
              "BDD free sequence")
 
-    def state(step):
+    def state(step, kind):
         if step == steps[-1]:
-            return {k: files["bdd_used_"+k] for k in "rnphU"}
-        return {k: _read_modes(root, index, f"bdd_free_{step}_{k}",
-                               files["bdd_used_"+k].shape, real=k == "U") for k in "rnphU"}
+            return {k: files[f"bdd_{kind}_{k}"] for k in _STATE}
+        prefix = f"bdd_free_{step}_" + ("fresh_" if kind == "fresh" else "")
+        return {k: _read_modes(root, index, prefix+k, files["bdd_used_"+k].shape, real=k == "U") for k in _STATE}
 
-    # fresh текущего шага становится used следующего. Сверяем первое звено
-    # от prepared, чтобы не допустить подстановки целой посторонней траектории.
+    # Первое звено начинается в prepared, что исключает подстановку чужой траектории.
     previous, measured = {}, []
-    used = {k: files["bdd_prepared_"+k] for k in "rnphU"}
-    for row, step in zip([f["history"][steps[0]-2], *rows[:-1]], steps, strict=True):
-        fresh = state(step)
+    used = {k: files["bdd_prepared_"+k] for k in _STATE}
+    for row in [f["history"][steps[0]-2], *rows]:
+        i = row["step"]
+        final = i == steps[-1]
+        free = row["mode"] == "free"
+        if free and full:
+            used = state(i, "used")
+            if not final:
+                _link(i, steps[-1], t, index)
+        fresh = state(i, "fresh") if final or (free and full) else state(i+1, "used")
         frame = files | {"bdd_used_"+k: v for k, v in used.items()} | {"bdd_fresh_"+k: v for k, v in fresh.items()}
-        replay = _replay(t, cfg, measure, frame, row=row, previous=previous)
-        if row["mode"] == "free":
-            _require(last_free_step(row, replay)["agrees"], "BDD free decision")
-            measured.append(dict(step=row["step"], **replay))
+        try:
+            replay = _replay(t, cfg, measure, frame, row=None if final else row, previous=previous)
+        except (ValueError, ArithmeticError, np.linalg.LinAlgError) as error:
+            raise ValueError(f"BDD free step {i}: {error}") from error
+        if free:
+            _require(last_free_step(row, replay)["agrees"], f"BDD free decision step {i}")
+            item = dict(step=i, **{k: v for k, v in replay.items() if k != "vertex"})
+            if full:
+                item["green_errors"] = _green(root, index, i, previous)
+            measured.append(item)
         used = fresh
-    last = _replay(t, cfg, measure, files, previous=previous)
-    measured.append(dict(step=steps[-1], **{k: v for k, v in last.items() if k != "vertex"}))
-    return last, dict(index_sha256=digest, summary_sha256=summary_sha256, input_sha256=t["input_sha256"],
-                      rings=cfg["rings"], rank=cfg["rank"], target=cfg["free_steps"], rows=measured)
+    chain = dict(index_sha256=digest, summary_sha256=summary_sha256, input_sha256=t["input_sha256"],
+                 rings=cfg["rings"], rank=cfg["rank"], target=cfg["free_steps"], rows=measured)
+    if full:
+        from .equilibrium_bdd_decision import first_free_failure
+
+        chain.update(schema=_V2, checked_links=len(steps)-1, matrix_limit=_MATRIX,
+                     first_failure=first_free_failure(chain))
+    return replay, chain
+
+
+def _pair_files(root, folder, chain):
+    raw = safe_path(root, "summary.toml").read_bytes()
+    _require(hashlib.sha256(raw).hexdigest() == chain["summary_sha256"], "BDD free changed summary")
+    t = tomllib.loads(raw.decode())
+    steps = [r["step"] for r in chain["rows"]]
+    index, digest = _index(folder, t, chain["summary_sha256"], steps)
+    _require(digest == chain["index_sha256"], "BDD free changed index")
+    for step in steps:
+        prefix = f"bdd_free_{step}_"
+        files = {k: (folder, index, prefix+k) for k in _GREEN}
+        for kind in ("used", "fresh"):
+            for key in _STATE:
+                label = kind+"_"+key
+                files[label] = ((root, t, "bdd_"+label) if step == steps[-1] else
+                                (folder, index, prefix+(key if kind == "used" else label)))
+        yield step, files
+
+
+def _compare_files(left, right, label):
+    def meta(item):
+        _, t, name = item
+        return t["mode_files"][name]
+
+    a, b = meta(left), meta(right)
+    _require(identical(a["shape"], b["shape"]) and a["element"] == b["element"], label+" shape")
+    if a["sha256"] == b["sha256"] and left[1]["mode_endian"] == right[1]["mode_endian"]:
+        return None
+    x, y = (_read_modes(*item, a["shape"], real=a["element"] == "Float64") for item in (left, right))
+    if x.ndim == 1:
+        delta = float(np.max(abs(x-y)))
+        _require(delta <= _MATRIX, label+" potential")
+        return delta
+    return _block_error(x, y, label)["error"]
+
+
+def free_pair(original, restart, free, restart_free, readings):
+    """Сравнимы номера с начала free. Номера шагов истории после загрузки другие."""
+    names = ("original", "restart")
+    chains = {r["role"]: r["free_chain"] for r in readings if r["role"] in names and "free_chain" in r}
+    if not any(c.get("schema") == _V2 for c in chains.values()):
+        return None
+    missing = [k for k in names if k not in chains]
+    if missing:
+        return dict(status="incomplete", missing=missing)
+    _require(all(c.get("schema") == _V2 for c in chains.values()), "BDD free pair schema")
+    a, b = chains["original"], chains["restart"]
+    _require(len(a["rows"]) <= len(b["rows"]), "BDD free pair shortened restart")
+    rows = []
+    for (i, left), (j, right) in zip(_pair_files(original, free, a), _pair_files(restart, restart_free, b)):
+        errors = {}
+        for key in left:
+            delta = _compare_files(left[key], right[key], f"BDD free pair primary={i} replay={j} {key}")
+            if delta is not None:
+                errors[key] = delta
+        rows.append(dict(original=i, restart=j, different_bytes=errors))
+    return dict(status="compared", rows=rows, extra_restart_steps=len(b["rows"])-len(rows),
+                matrix_limit=_MATRIX, files_per_step=2*len(_STATE)+len(_GREEN))

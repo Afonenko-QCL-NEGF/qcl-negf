@@ -20,7 +20,7 @@ from .equilibrium_bdd_mass_contour import (
     integrate_mass,
 )
 from .equilibrium_contour import _vertices
-from .equilibrium_matsubara_sources import _sites
+from .equilibrium_matsubara_sources import _sites, operator_source
 
 _THRESHOLD = 1e-3
 _INPUT_ERROR = 1e-9
@@ -255,7 +255,7 @@ def _replay_mass(t, cfg, measure, files):
     used = {key: files["bdd_used_"+key] for key in "rnphU"}
     q, ends, radius, _, _, _, live = _geometry(b, cfg, measure, files, used)
     rule = f["rule"]
-    width = _bound(t["passport"], cfg, measure, q, b["kT"], rule, source=t.get("source_identity"))
+    width = _bound(t["passport"], cfg, measure, q, b["kT"], rule, source=operator_source(t))
     shape = (cfg["rank"], cfg["rank"], rule["length"], cfg["rings"])
     rings = []
     for k in range(cfg["rings"]):

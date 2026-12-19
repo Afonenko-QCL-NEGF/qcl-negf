@@ -13,7 +13,7 @@ import numpy as np
 
 from .equilibrium import _CHANNELS, _E, _HBAR, _require, _same, _values
 from .equilibrium_contour import _grid, _regular, _vertices
-from .equilibrium_matsubara_sources import _sites
+from .equilibrium_matsubara_sources import _sites, operator_source
 
 
 def _adjoint(a):
@@ -302,7 +302,7 @@ def field_fresh(t, cfg, measure, files, *, G, L, P, Y, G0, Y0, vertices=None):
                  "BDD complex Green functions")
     frame = files["bdd_frame"]
     if vertices is None:
-        vertices = _vertices(p, cfg, measure, frame, kt, stride, source=t.get("source_identity"))
+        vertices = _vertices(p, cfg, measure, frame, kt, stride, source=operator_source(t))
     real, high, jump = _thermal(rule, mu, kt, np.asarray(b["omega"]), files, G, L, P, Y, G0, Y0)
     inputs = dict(r=(G, real, 0), n=(L, None, 1), p=(P, None, -1), h=(Y, high, 0))
     paired = b["continuation"].get("shift") != 0

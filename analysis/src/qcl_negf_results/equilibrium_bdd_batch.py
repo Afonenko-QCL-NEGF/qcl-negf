@@ -40,6 +40,8 @@ def _zero_pair(source, target, primary_sha256):
     cfg = source["configuration"]
     _require(cfg == target["configuration"] and source["passport"] == target["passport"]
              and source["input_sha256"] == target["input_sha256"], "BDD zero pair input")
+    for key in ("bdd_layout", "bdd_applied", "identities"):
+        _require(identical(source.get(key), target.get(key)), "BDD zero pair "+key)
     fields = [t["matsubara"]["continuation"] for t in (source, target)]
     available = ["free_zero" in f.get("bridge", {}) for f in fields]
     if not any(available):

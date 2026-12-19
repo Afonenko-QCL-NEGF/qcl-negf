@@ -122,6 +122,15 @@ def _observables(field, row, report, channels):
     return short, dict(charge=err_n, current_A_cm2=err_j, power_W_cm2=err_w)
 
 
+def _checked_peak(values, limit, label, name, ring):
+    bad = np.flatnonzero(~np.isfinite(values) | (values > limit))
+    if len(bad):
+        i = bad[0]
+        raise ValueError(f"invalid equilibrium BDD replay {label} {name} ring={ring} "
+                         f"energy={i} error={values[i]:.6g} limit={limit}")
+    return float(np.max(values))
+
+
 def _matrices(used, fresh, direct, wk, field, kt):
     """Взвешенные нормы и максимум по блокам. В памяти только одно кольцо."""
     rule = field["rule"]
@@ -140,12 +149,14 @@ def _matrices(used, fresh, direct, wk, field, kt):
         # считаем по пересчитанному выходу и в отсутствие файла fresh.
         for name, value in (() if fresh is None else b.items()):
             stored = fresh[name][..., k]
-            error[name] = max(error[name], float(np.max(_relative(stored, value))))
+            peak = _checked_peak(_relative(stored, value), _MATRIX, "fresh matrices", name, k)
+            error[name] = max(error[name], peak)
             if name in rates:
                 # На хвостах норма всего блока может быть намного меньше единицы.
                 delta, old, new = (np.linalg.norm(v, axis=(0, 1)) for v in (stored-value, stored, value))
                 scale = np.maximum(np.maximum(old, new), np.finfo(float).tiny)
-                rates[name] = max(rates[name], float(np.max(delta/scale)))
+                peak = _checked_peak(delta/scale, 1e-8, "kinetic tails", name, k)
+                rates[name] = max(rates[name], peak)
         minima = np.minimum(minima, [_minimum(direct[name][k]) for name in rates])
 
         def parts(s):
@@ -159,8 +170,6 @@ def _matrices(used, fresh, direct, wk, field, kt):
                 peaks[keys[i]] = max(peaks[keys[i]], float(np.max(_relative(left, right))))
         excess = [fb*s["n"]-f*s["p"] for s in (a, b)]
         peaks["r_excess"] = max(peaks["r_excess"], float(np.max(_relative(*excess))))
-    _require(max(error.values()) <= _MATRIX, "BDD replay fresh matrices")
-    _require(max(rates.values()) <= 1e-8, "BDD replay kinetic tails")
     for key, (d, a2, b2) in zip(keys, sums, strict=True):
         weighted = math.sqrt(d/max(a2, b2, np.finfo(float).tiny))
         peaks[key] = max(weighted, peaks.get(key, 0.))

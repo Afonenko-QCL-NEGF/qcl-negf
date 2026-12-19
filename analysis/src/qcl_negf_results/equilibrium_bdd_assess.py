@@ -5,6 +5,7 @@ from pathlib import Path
 
 from . import equilibrium
 from .commits import safe_path
+from .equilibrium_bdd_free import free_pair
 from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_sensitivity import compare_verified_bdd
 
@@ -41,7 +42,10 @@ def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, contr
         key = root.resolve()
         if key not in cache:
             extra = dict(free=sources[role]) if sources.get(role) is not None else {}
-            report = equilibrium.verify_equilibrium(path, root, restart=origin, **extra)
+            try:
+                report = equilibrium.verify_equilibrium(path, root, restart=origin, **extra)
+            except ValueError as error:
+                raise ValueError(f"assess-bdd {role}: {error}") from error
             if (report.get("kind") != "matsubara" or "continuation" not in report
                     or "physical_decision" not in report):
                 raise ValueError(f"assess-bdd requires a BDD field result: {root}")
@@ -77,6 +81,10 @@ def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, contr
             tests.append(report)
         readings.append(row)
     comparison = compare_verified_bdd([base, *tests]) if tests else None
-    return dict(kind="bdd_assessment", diagnostic_only=True, physical_validation=base["physical_validation"],
-                readings=readings, comparison=comparison,
-                physical_decision=(comparison or base)["physical_decision"])
+    result = dict(kind="bdd_assessment", diagnostic_only=True, physical_validation=base["physical_validation"],
+                  readings=readings, comparison=comparison,
+                  physical_decision=(comparison or base)["physical_decision"])
+    pair = free_pair(original, restart, free, restart_free, readings)
+    if pair is not None:
+        result["free_pair"] = pair
+    return result

@@ -227,9 +227,12 @@ def _journal(report, legacy, guard):
     return rows, complete
 
 
-def _audit(root, path, role, anchor):
-    t, digest = _document(root, role+"/summary.toml")
+def _audit(root, path, role, anchor, *, single=False):
     report, stamp = _document(path, "report.toml")
+    if single:
+        _require(role == "primary" and report.get("schema") == "bdd-charge-v1",
+                 "BDD charge standalone source requires bdd-charge-v1")
+    t, digest = _document(root, "summary.toml" if single else role+"/summary.toml")
     provenance(t)
     p, cfg, b = t["passport"], t["configuration"], t["matsubara"]
     f = b["continuation"]
@@ -298,7 +301,9 @@ def audit_bdd_charge(result: Path, report: Path, *, restart: Path | None = None,
     """Сверить два измерения заряда и исходную прямую сумму. Физическая приёмка отдельно."""
     try:
         _require(restart is not None or restart_anchor is None, "BDD charge missing restart")
-        primary, source, before, a = _audit(result, report, "primary", anchor)
+        single = not safe_path(result, "primary").exists() and safe_path(result, "summary.toml").is_file()
+        _require(not single or restart is None, "BDD charge standalone source has no restart")
+        primary, source, before, a = _audit(result, report, "primary", anchor, single=single)
         out = dict(primary=primary, physical_validation="pending", diagnostic_only=True)
         if restart is None:
             return out

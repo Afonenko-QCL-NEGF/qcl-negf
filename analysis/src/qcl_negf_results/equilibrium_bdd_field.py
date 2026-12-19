@@ -43,7 +43,8 @@ _REQUIRED = {*_INTS, *_REALS, "schema", "study", "roughness", "cells", "fft", "d
              "dump_sources", "acoustic_model", "matsubara_grid", "matsubara_contour", "field_kinetics"}
 _OPTIONAL = {"gauss_edges", "gauss_orders", "impurity_radial", "angular_depth", "lo_longitudinal",
              "spectral_scatter", "packed_vertices", "packed_kinetics", "poisson_interval", "la_vertex",
-             "la_nangle", "la_order", "la_phase_limit", "la_algorithm", "matsubara_compress"}
+             "la_nangle", "la_order", "la_phase_limit", "la_algorithm", "matsubara_compress",
+             "bdd_refinement", "bdd_quadrature"}
 
 
 def _card_options(cfg):
@@ -192,6 +193,8 @@ def field_shapes(t, cfg, measure):
                  "BDD premature continuation")
     if f["checkpoint"]:
         keys.add("checkpoint_sha256")
+    elif status == "budget" and "diagnostic_sha256" in f:
+        keys.add("diagnostic_sha256")
     _require(set(f) == keys, "BDD continuation metadata")
     prefixes = ["used", "fresh"] if status in _ACTIVE else []
     if f["checkpoint"]:

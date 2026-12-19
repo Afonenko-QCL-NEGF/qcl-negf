@@ -7,7 +7,15 @@ import numpy as np
 
 from .equilibrium import _E, _KB, _gauss_flux, _require, _same, _values
 from .equilibrium_matsubara import _central, _minimum, _poisson, _relative
-from .equilibrium_matsubara_sources import _acoustic, _alloy, _elastic, _optical, _sites
+from .equilibrium_matsubara_sources import _acoustic, _alloy, _elastic, _optical, _sites, operator_source
+
+
+def contour_dimensions(quantum, stride, kt):
+    s = max(1, math.ceil(4*quantum/(stride*kt)))
+    pad = stride*s
+    h = quantum/pad
+    m = max(7, math.ceil((40*kt+144*h)/quantum))
+    return dict(stride=s, pad=pad, step=h, span=m, length=(2*m+1)*pad)
 
 
 def contour_mesh(t, measure):
@@ -21,12 +29,9 @@ def contour_mesh(t, measure):
     quantum, stride = p["lo_meV"]/(1e3*p["E0_eV"]), p["lo_steps"]
     _require(type(stride) is int and stride > 0 and quantum > 0, "contour LO")
     _same(measure[2], quantum/stride, "contour base step")
-    s = max(1, math.ceil(4*quantum/(stride*kt)))
-    pad = stride*s
-    h = quantum/pad
-    m = max(7, math.ceil((40*kt+144*h)/quantum))
-    first, n = (math.floor(mu/quantum)-m)*pad, (2*m+1)*pad
-    return n, pad, s, first, h, mu, kt
+    grid = contour_dimensions(quantum, stride, kt)
+    first = (math.floor(mu/quantum)-grid["span"])*grid["pad"]
+    return grid["length"], grid["pad"], grid["stride"], first, grid["step"], mu, kt
 
 
 def _grid(t, measure):
@@ -84,7 +89,7 @@ def _vertices(p, cfg, measure, frame, kt, stride, *, source=None):
         shifts.append((m*stride, math.tanh(h), kernel*wk[None, :, None, None]))
 
     store(0, ii)
-    store(p["lo_steps"], _optical(p, cfg, raw, x, k))
+    store(p["lo_steps"], _optical(p, cfg, raw, x, k, source=source))
     for m, kernel in enumerate(_acoustic(p, raw, x, widths, k, step, kt)):
         if np.any(kernel):
             active.append(m)
@@ -324,7 +329,7 @@ def verify_contour(root, t, cfg, measure, files):
         shape = (cfg["rank"], cfg["rank"], n, cfg["rings"])
         u = _values(t["hartree_meV"], (len(measure[1]),))/(p["E0_eV"]*1e3)
         contour = b["contour"]
-        vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=t.get("source_identity"))
+        vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=operator_source(t))
         records = [_rule(i, p, b, measure, files, u, mu, kt, rule, shape, vertices)
                    for i, rule in enumerate(contour["rules"], 1)]
         rows, rings = zip(*records, strict=True)

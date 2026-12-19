@@ -107,7 +107,7 @@ def _screening(p, raw, models, period_nm):
         _same(pair, [q2*1e-9, q3*1e-9], "thermal screening")
 
 
-def _acoustic(cfg, p):
+def _acoustic(cfg, p, *, planned=False):
     model = cfg.get("acoustic_model", "elastic")
     acoustic = p.get("acoustic")
     if model == "elastic":
@@ -122,6 +122,9 @@ def _acoustic(cfg, p):
              "LA integration rule")
     for key, default in (("algorithm", "direct"), ("vertex", "cell"), ("nangle", 32),
                          ("order", 16), ("phase_limit", 8.)):
+        if "bdd_quadrature" in cfg and not planned and key in ("nangle", "order", "phase_limit"):
+            # Фактический порядок связан с последней строкой адаптации в verify_layout.
+            continue
         _require(acoustic[key] == cfg.get("la_"+key, default), "LA "+key)
     step, cutoff, kt = (acoustic[k] for k in ("step", "cutoff", "kT"))
     _same([step, cutoff, kt], [p["width_meV"]*1e-3/p["E0_eV"], cfg["la_cutoff_meV"]*1e-3/p["E0_eV"],
@@ -129,8 +132,12 @@ def _acoustic(cfg, p):
     _same([acoustic["cutoff_meV"], acoustic["temperature_K"]], [cfg["la_cutoff_meV"], p["lattice_K"]],
           "LA cutoff or temperature")
     shifts = acoustic["shifts"]
-    _require(type(shifts) is int and 0 < cutoff/step <= len(p["energy_meV"])-1 and shifts == math.ceil(cutoff/step)
-             and len(acoustic["emission"]) == shifts+1, "LA shift count")
+    _require(type(shifts) is int and 0 < cutoff/step <= len(p["energy_meV"])-1 and shifts == math.ceil(cutoff/step),
+             "LA shift count")
+    if planned:
+        _require(not {"emission", "absorption", "active"} & acoustic.keys(), "LA plan before construction")
+        return
+    _require(len(acoustic["emission"]) == shifts+1, "LA shift count")
     # The zero-transfer term is shared by the two signs.
     x = np.arange(1, shifts+1)*(step/kt)
     emission = np.r_[.5, -.5*x/np.expm1(-x)]
@@ -142,7 +149,7 @@ def _acoustic(cfg, p):
              "LA active shifts")
 
 
-def _measure(cfg, p):
+def _measure(cfg, p, *, planned=False, unresolved=False):
     _impurity_mode(cfg, p)
     physics = p["resolved_physics"]
     raw, scales = physics["physical"], physics["scales"]
@@ -155,9 +162,14 @@ def _measure(cfg, p):
     edges = np.r_[0., np.cumsum(widths)]
     tol = 16*_EPS*edges[-1]
     _require(sum(cells)+1 == len(p["faces_nm"]) and all(type(n) is int for n in cells), "cell count")
-    faces = np.r_[np.concatenate([np.linspace(a, b, n, endpoint=False)
-                                  for a, b, n in zip(edges[:-1], edges[1:], cells, strict=True)]), edges[-1]]
     jumps = edges[:-1][energies != np.roll(energies, 1)]
+    if "bdd_refinement" in cfg:
+        from .equilibrium_bdd_mesh import refined_faces
+
+        faces = refined_faces(cfg, p, edges, jumps, tol)
+    else:
+        faces = np.r_[np.concatenate([np.linspace(a, b, n, endpoint=False)
+                                      for a, b, n in zip(edges[:-1], edges[1:], cells, strict=True)]), edges[-1]]
     _require(np.min(np.diff(faces)) > 2*tol and 0 <= p["error_nm"] <= tol*(1+16*_EPS), "mesh spacing")
     for name, reference in (("faces_nm", faces), ("required_faces_nm", edges), ("interfaces_nm", jumps)):
         _same(p[name], reference, name, atol=tol, rtol=0.)
@@ -168,7 +180,8 @@ def _measure(cfg, p):
     _require(all(scattering[key] is True for key in ("acoustic_phonon", "alloy_disorder", "interface_roughness",
                                                       "ionized_impurity", "lo_phonon")), "scattering channels")
     _require(models["screening_temperature_K"] == temperature and models["screening"] == p["screening_model"]
-             and models["lo_population"] == "thermal" and 0 <= p["projection_loss"] <= cfg["projection_limit"],
+             and models["lo_population"] == "thermal"
+             and ("projection_loss" not in p if planned else 0 <= p["projection_loss"] <= cfg["projection_limit"]),
              "screening, thermal bath or projection loss")
     _require(p["lattice_K"] == p["lo_K"] == temperature == _unit(raw["lo_temperature"], "K")
              and p["voltage_per_period_V"] == _unit(raw["voltage_per_period"], "V") == 0
@@ -203,7 +216,7 @@ def _measure(cfg, p):
     _same(p["energy_meV"], energy, "LO nodes", atol=32*_EPS*max(abs(energy)))
     _same(p["width_meV"], quantum*1e3/stride, "energy width")
     _screening(p, raw, models, edges[-1])
-    _acoustic(cfg, p)
+    _acoustic(cfg, p, planned=planned or unresolved)
     k, wk = _radial(cfg)
     scale = 1e9*p["L0_m"]
     wk *= scale**2
@@ -419,7 +432,8 @@ def _gauss_flux(p, potential_meV, profile, reported=None):
     # Faces were checked in _measure. Recover the exact layer subdivision
     # without subtracting two almost equal coordinates near the right seam.
     widths = [_unit(layer["thickness"], "m") for layer in material]
-    w = np.repeat(np.asarray(widths)/length/p["cells"], p["cells"])
+    w = (np.diff(p["faces_nm"])/(1e9*length) if "refinement" in p else
+         np.repeat(np.asarray(widths)/length/p["cells"], p["cells"]))
     _require(np.all(w > 0) and np.all(epsilon > 0), "Poisson dielectric or grid")
     donors = _values(p["donor_cells_cm2"], w.shape)*(length**2*1e4)
     electrons = _values(profile, w.shape)
@@ -602,13 +616,21 @@ def _la_guard(cfg, t):
     return True
 
 
-def _verify_equilibrium(card, root, *, restart=None, free=None):
-    from .equilibrium_field import field_defaults, verify_equilibrium_field
+def _card(card):
+    from .equilibrium_field import field_defaults
 
     data = card.read_bytes()
     given = tomllib.loads(data.decode())
     cfg = {"fft": False, "dump_modes": False, "poisson_mix": .5, "poisson_tolerance": 1e-7,
            **field_defaults(given), **given}
+    return data, given, cfg
+
+
+def _verify_equilibrium(card, root, *, restart=None, free=None):
+    from .equilibrium_bdd_mesh import resolve_cells
+    from .equilibrium_field import verify_equilibrium_field
+
+    data, given, cfg = _card(card)
     _require(restart is None or {"matsubara_grid", "field_steps"} <= cfg.keys(),
              "restart needs a BDD field card")
     _require(free is None or {"matsubara_grid", "field_steps"} <= cfg.keys(),
@@ -626,6 +648,7 @@ def _verify_equilibrium(card, root, *, restart=None, free=None):
              and (not saved or cfg["dump_modes"]), "source or mode option")
     _require(t["process"] == "completed" and t["physical_validation"] == "pending", "process or verdict")
     p = t["passport"]
+    cfg = resolve_cells(cfg, t)
     _require(cfg["schema"] == "qcl-negf-equilibrium/v1" and t["configuration"] == cfg
              and t["input_sha256"] == hashlib.sha256(data).hexdigest(), "input card or SHA-256")
     _require(p["device_sha256"] == p["author_inputs"][-1]["sha256"], "declared device SHA-256")
@@ -647,7 +670,12 @@ def _verify_equilibrium(card, root, *, restart=None, free=None):
                  and all(type(t["execution_options"][k]) is type(v) for k, v in expected.items())
                  and cfg["mix"] == .5 and type(cfg["poisson_mix"]) in (int, float)
                  and cfg["poisson_mix"] == 1, "Matsubara execution options")
-        return verify_matsubara(root, t, cfg, _measure(cfg, p), restart=restart, free=free,
+        if t["matsubara"]["status"] == "quadrature_unresolved":
+            from .equilibrium_bdd_layout import quadrature_stop
+
+            _require(restart is None and free is None, "BDD unresolved quadrature has no states")
+            return quadrature_stop(root, t, given, _measure(cfg, p, unresolved=True), summary_sha256)
+        return verify_matsubara(root, t, cfg, _measure(cfg, p), requested=given, restart=restart, free=free,
                                 summary_sha256=summary_sha256)
     methods = _execution(cfg, t)
     _require(t["channels"] == _CHANNELS and t["axis_convention"] == "r_sigma_R_L_U and kms_current_A_cm2 are channel-major"
