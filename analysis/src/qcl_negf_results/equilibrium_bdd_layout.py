@@ -283,7 +283,12 @@ def verify_bdd_plan(card, check):
         with (card.parent/cfg["study"]).open("rb") as stream:
             _require(hashlib.file_digest(stream, "sha256").hexdigest() == p["study_sha256"], "study SHA-256")
         layout = verify_layout(t, given, _measure(cfg, p, planned=True))
-        return dict(kind="bdd_plan", physical_validation="pending", bdd_layout=layout)
+        out = dict(kind="bdd_plan", physical_validation="pending", bdd_layout=layout)
+        if layout["schema"] == _CURRENT_SCHEMA:
+            from .equilibrium_bdd_storage import verify_plan_storage
+
+            out["storage"] = verify_plan_storage(t, layout)
+        return out
     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as error:
         raise ValueError(f"malformed BDD plan: {error}") from error
 

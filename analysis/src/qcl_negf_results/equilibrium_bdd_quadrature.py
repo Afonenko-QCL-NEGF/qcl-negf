@@ -131,6 +131,9 @@ def _axes(q, t, orders, expect):
     p, layout = t["passport"], t["bdd_layout"]["axes"]
     axes = q["axes"]
     expected = dict(radial=layout["k"]["nodes"], weights=layout["k"]["weights"], measure="k_dk_over_2pi")
+    if t["bdd_layout"].get("schema") == "qcl-negf-bdd-layout/v2" or "alloy" in axes:
+        expected["alloy"] = dict(method="local_width", weights=np.diff(p["faces_nm"])/(1e9*p["L0_m"]),
+                                 control="full_matrix")
     for key in ("lo_angle", "ifr"):
         n = orders[key]
         expected[key] = dict(nodes=2*math.pi*np.arange(n)/n, weights=np.full(n, 1./n))
@@ -181,7 +184,8 @@ def verify_quadrature(t, *, planned, expect):
     orders, depths, errors = _history(q, plan, rules, "static", _STATIC)
     acoustic, levels, checks = _history(q, plan, rules, "acoustic", _ACOUSTIC)
     orders.update(acoustic, phase_limit=math.ldexp(plan["options"]["phase_limit"], -levels["la_qz"]))
-    errors.update(checks)
+    # Последние checks входят в исходную сводку и в печать рестарта.
+    errors = errors | checks
     _require(identical(errors, q["errors"]), "BDD quadrature errors")
     failed = [k for k in (*_STATIC, *_ACOUSTIC) if not errors[k]["passed"]]
     action = q["matsubara"]

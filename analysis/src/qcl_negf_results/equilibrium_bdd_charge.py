@@ -230,7 +230,7 @@ def _journal(report, legacy, guard):
 def _audit(root, path, role, anchor, *, single=False):
     report, stamp = _document(path, "report.toml")
     if single:
-        _require(role == "primary" and report.get("schema") == "bdd-charge-v1",
+        _require(role in ("primary", "replay") and report.get("schema") == "bdd-charge-v1",
                  "BDD charge standalone source requires bdd-charge-v1")
     t, digest = _document(root, "summary.toml" if single else role+"/summary.toml")
     provenance(t)

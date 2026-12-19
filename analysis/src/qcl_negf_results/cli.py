@@ -37,6 +37,9 @@ def main() -> None:
     plan = commands.add_parser("verify-bdd-plan", help="сверить сетки и правила БДД до запуска")
     plan.add_argument("card", type=Path)
     plan.add_argument("check", type=Path)
+    measurement = commands.add_parser("verify-bdd-measurement", help="проверить повторное измерение БДД")
+    for arg in ("card", "source", "measurement"):
+        measurement.add_argument(arg, type=Path, metavar=arg.upper())
     comparison = commands.add_parser("compare-field-trajectories",
                                      help="compare two verified field trajectories against a direct reference")
     for arg in ("direct_card", "direct_result", "trial_card", "trial_result"):
@@ -77,6 +80,9 @@ def main() -> None:
         elif args.command == "verify-bdd-plan":
             from .equilibrium_bdd_layout import verify_bdd_plan
             value = verify_bdd_plan(args.card, args.check)
+        elif args.command == "verify-bdd-measurement":
+            from .equilibrium_bdd_measurement import verify_measurement
+            value = verify_measurement(args.card, args.source, args.measurement)
         elif args.command == "compare-field-trajectories":
             from .field_comparison import compare_field_trajectories
             value = compare_field_trajectories(args.direct_card, args.direct_result, args.trial_card, args.trial_result)
