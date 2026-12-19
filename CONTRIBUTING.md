@@ -21,6 +21,7 @@
 | Runner | `julia --startup-file=no --project=runner -e 'using Pkg; Pkg.test(; julia_args=["--threads=2", "--check-bounds=yes"])'` |
 | Читатель и контракты | `(cd analysis && uv run --locked --extra test pytest tests contracts-tests)` |
 | Сквозное чтение результата Julia | `(cd analysis && uv run --locked --extra test pytest integration)` |
+| Две длинные регрессии БДД с рестартом и чтением 8 + 8 шагов, около 1,2 ГиБ | `(cd analysis && OPENBLAS_NUM_THREADS=1 uv run --locked --extra test pytest regression/test_bdd_pair.py)` |
 | Руководство Runner с Documenter | `(cd runner && deno task docs)` |
 
 Для изменения формата проверьте реальный файл производителя, независимое
