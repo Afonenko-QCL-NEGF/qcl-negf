@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from qcl_negf_results.equilibrium_bdd_assess import assess_bdd
 from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan
+from qcl_negf_results.equilibrium_bdd_measurement import verify_measurement
 
 
 @pytest.mark.parametrize("rule", ["fixed", "adaptive"])
@@ -35,3 +36,15 @@ def test_real_bdd_restart(tmp_path, rule):
     assert report["physical_validation"] == "pending"
     assert report["physical_decision"]["verdict"] == "rejected"
     assert "direct_number" in report["physical_decision"]["confirmed"]
+    check = verify_measurement(card, root / "primary", tmp_path / "measurement")
+    assert check["physical_validation"] == "pending"
+    if rule == "fixed":
+        assert check["result"]["k_prime_grid"]["inner_nodes"] == 7
+        assert check["result"]["status"] == "conditional"
+    else:
+        comparison = check["result"]["resonances"]["comparison"]
+        assert comparison["injections"]["cells"] == 10
+        assert len(comparison["changes"]) == 2
+        for change in comparison["changes"]:
+            assert change["source_error"] <= 1e-10
+            assert "measurement_change" in change and "solution_change" in change

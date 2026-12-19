@@ -17,4 +17,36 @@ else
     settings["qz_nodes"] = 129
 end
 card = small_card(root; temperature=300, settings)
-exit(Runner.main(["equilibrium-pair",card,joinpath(root,"result"),"--evidence","true"]))
+out = joinpath(root,"result")
+rc = Runner.main(["equilibrium-pair",card,out,"--evidence","true"])
+iszero(rc) || exit(rc)
+replay = ["equilibrium-replay",card,joinpath(out,"primary"),joinpath(root,"measurement")]
+controls = joinpath(root,"control.toml")
+if rule == "fixed"
+    write(controls,"""
+        max_bytes = 1073741824
+        max_nodes = 1024
+        k_prime_subdivisions = 2
+        k_prime = [[6.0, 2]]
+        """)
+    append!(replay,["--mode","tails","--control",controls])
+else
+    src = TOML.parsefile(joinpath(out,"primary","summary.toml"))["matsubara"]["continuation"]
+    grid = src["rule"]
+    j = argmin(1:grid["length"]) do i
+        abs((grid["first"]+i-1+grid["phase"])*grid["step"]-src["mu"])
+    end
+    write(controls,"""
+        compare_update = true
+        [[probe]]
+        axis = "k2"
+        ring = [1, 2]
+        j = $j
+        order = 8
+        scan = 4
+        method = "direct"
+        max_evaluations = 512
+        """)
+    append!(replay,["--state","used","--probes",controls])
+end
+exit(Runner.main(replay))
