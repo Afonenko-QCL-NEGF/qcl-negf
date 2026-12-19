@@ -57,10 +57,10 @@ function _bdd_replay_output!(report,root,state,result)
 end
 
 function _bdd_replay_request!(report,mode,state,step,profile,operator,probes)
-    mode in (:step,:poisson,:dyson,:integrate,:feedback) ||
+    mode in (:step,:poisson,:dyson,:integrate,:feedback,:basis,:tails,:joint) ||
         throw(ArgumentError("unknown BDD replay operation"))
     state in (:prepared,:used,:free) && (state===:free)==!isnothing(step) &&
-        (isnothing(step) || (step isa Int && step>0)) && (mode!==:feedback || state===:prepared) ||
+        (isnothing(step) || (step isa Int && step>0)) && (!(mode in (:feedback,:basis,:tails)) || state===:prepared) ||
         throw(ArgumentError("invalid BDD state selector"))
     dim,env = report["dimensions"],report["environment"]
     nz,nk = dim["cells"],dim["rings"]
@@ -93,26 +93,46 @@ end
 
 """
     replay_equilibrium_state(card, source, directory; mode=:step, state=:prepared,
-        step=nothing, profile=nothing, operator=nothing, check=false, probes=())
+        step=nothing, profile=nothing, operator=nothing, check=false, probes=(), control=(;))
 
 Проверить и воспроизвести сохранённый вход БДД. `source` — каталог primary
 или replay. Для `state=:free` обязателен номер `step` из индекса v2.
 `:used` выбирает последний вход. В режиме `:poisson` передайте профиль
 в долях листа на ячейку. `:feedback` проверяет нуль отдельно от поля.
 `operator` заменяет один оператор на том же входе при `mode=:step`.
+Для `:basis`, `:tails` и `:joint` задайте в `control` лимит `max_bytes`
+и параметры проверки. Первые две операции измеряют нулевую опору.
+`:joint` сравнивает два шага энергии и два радиальных правила.
 Режимы `:dyson` и `:integrate` не обновляют источники. Все результаты
 диагностические. При `check=true` результат не записывается.
 """
 function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         directory::AbstractString;mode=:step,state=:prepared,step=nothing,profile=nothing,
-        operator=nothing,check::Bool=false,observe=identity,probes=())
+        operator=nothing,check::Bool=false,observe=identity,probes=(),control=(;),cache=nothing)
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true)
-    measurement = state===:used || mode===:feedback
+    isnothing(cache) || (mode===:step && cache isa LinkedCore.LinkedBDDReplayCache) ||
+        throw(ArgumentError("expected LinkedBDDReplayCache for a full step"))
+    thermal_only = mode in (:basis,:tails,:feedback)
+    measurement = state===:used || thermal_only
     restart = _bdd_checkpoint(source,report;measurement)
     report["diagnostic_source"] = restart.diagnostic
     report["versions"] = _bdd_versions()
     controls = _bdd_replay_request!(report,mode,state,step,profile,operator,probes)
+    audit = _bdd_audit_options(mode,control,report)
+    if !isnothing(audit)
+        report["replay"]["control"] = _equilibrium_plain(audit)
+        report["replay"]["required_disk_bytes"] += audit.max_bytes
+    end
+    env = report["environment"]
+    memory = big(get(report,"probe_memory_bytes",env["required_memory_bytes"]))
+    isnothing(cache) || (memory += cache.max_bytes)
+    isnothing(audit) || (memory += audit.max_bytes)
+    memory<=env["additional_safe_bytes"] || throw(ArgumentError("insufficient memory for BDD replay"))
+    report["replay"]["required_memory_bytes"] = Int(memory)
+    if !isnothing(cache)
+        report["replay"]["cache_bytes"] = cache.max_bytes
+    end
     report["schema"] = "qcl-bdd-measurement/v1"
     start = time()
     return _with_execution_threads() do
@@ -120,11 +140,17 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         input = _equilibrium_card(abspath(card))
         input.digest==report["input_sha256"] || throw(ArgumentError("changed card"))
         point = _equilibrium_point(input)
-        (;chain,thermal,problem) = _equilibrium_operators!(report,point)
+        for key in ("study_sha256","device_sha256","resolved_physics","faces_nm",
+                "interfaces_nm","required_faces_nm","donor_cells_cm2","sheet_cm2",
+                "spin","k_nm_inv","radial_weights","lo_meV","E0_eV","L0_m","lattice_K","lo_K","cells")
+            point.witness[key]==report["passport"][key] ||
+                throw(ArgumentError("changed replay input $key"))
+        end
+        (;chain,thermal,problem,geo) = _equilibrium_operators!(report,point)
         isnothing(thermal) && throw(ArgumentError("quadrature unresolved during replay"))
         _bdd_applied!(report,chain,thermal)
         out,initial = _bdd_restore!(report,point,chain,thermal,nothing,restart)
-        X = mode===:feedback ? nothing : _bdd_replay_input(initial,restart,state,step)
+        X = thermal_only ? nothing : _bdd_replay_input(initial,restart,state,step)
         cfg = report["configuration"]
         role = restart.t["matsubara"]["continuation"]["resume"] ? "replay" : "primary"
         summary = joinpath(restart.root,"summary.toml")
@@ -134,6 +160,24 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         report["mu"] = out.mu
         report["rule"] = _equilibrium_plain(initial.rule)
         report["shift"] = initial.shift
+        panels = nothing
+        if mode in (:basis,:tails)
+            frequencies = mode===:basis ? (audit.frequency,) : audit.frequencies
+            all(i->checkbounds(Bool,out.omega,i),frequencies) ||
+                throw(ArgumentError("unknown imaginary frequency"))
+        end
+        if mode===:tails
+            panels = _bdd_tail_panels(point,report,audit)
+            report["replay"]["nodes"] = Dict(string(k)=>length(getproperty(panels,k).nodes)
+                for k in (:energy,:k,:k_prime))
+        end
+        if mode===:joint
+            plan = LinkedCore.linked_bdd_joint_plan(problem,chain,out;
+                thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
+                electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
+                grid=Symbol(cfg["matsubara_grid"]),audit...)
+            report["replay"]["joint_plan"] = _equilibrium_plain(plan)
+        end
         check && return report
         mkpath(dirname(root))
         mkdir(root)
@@ -148,17 +192,29 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
                 report["replacement"] = _equilibrium_binary(root,"replacement_"*k,only(values(operator)))
             end
             measure = isempty(probes) ? nothing : _bdd_resonance_sink(report,point,root,controls)
+            if !isnothing(cache)
+                tolerances = (;sigma=cfg["tolerance"],poisson=cfg["poisson_tolerance"])
+                observe_cache(q) = (report["cache"] = _equilibrium_plain(q))
+                callbacks = (;callbacks...,cache,tolerances,observe_cache)
+            end
             cpu = _bdd_cpu_seconds()
-            timed = @timed LinkedCore.linked_bdd_replay(problem,chain,out,initial.lower;
+            timed = if !isnothing(audit)
+                @timed _bdd_auxiliary(mode,audit,report,point,geo,chain,thermal,out,initial,X,observe,panels)
+            else
+                @timed LinkedCore.linked_bdd_replay(problem,chain,out,initial.lower;
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
                 grid=Symbol(cfg["matsubara_grid"]),state=X,mode,profile,operator,
                 observe,measure,callbacks...)
+            end
             q = timed.value
             report["timing"] = Dict("cpu_seconds"=>_bdd_cpu_seconds()-cpu,
                 "wall_seconds"=>timed.time,"gc_seconds"=>timed.gctime,"allocated_bytes"=>timed.bytes,
                 "process_peak_rss_bytes"=>Sys.maxrss())
-            if isnothing(writer)
+            if !isnothing(audit)
+                files = report["mode_files"] = Dict{String,Any}()
+                report["audit"] = _bdd_auxiliary_output!(files,root,string(mode),q)
+            elseif isnothing(writer)
                 _bdd_replay_output!(report,root,X,q)
             else
                 writer.finish(q)
@@ -180,7 +236,7 @@ end
 
 function _equilibrium_replay_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-replay expects CARD RESULT OUTPUT"))
-    opts = _cli_options(args[4:end],("--check","--mode","--state","--step","--profile","--probes"))
+    opts = _cli_options(args[4:end],("--check","--mode","--state","--step","--profile","--probes","--control"))
     mode = Symbol(get(opts,"--mode","step"))
     state = Symbol(get(opts,"--state","prepared"))
     check = haskey(opts,"--check")
@@ -188,7 +244,8 @@ function _equilibrium_replay_cli(args)
     step = haskey(opts,"--step") ? parse(Int,opts["--step"]) : nothing
     profile = haskey(opts,"--profile") ? TOML.parsefile(opts["--profile"])["profile"] : nothing
     probes = haskey(opts,"--probes") ? TOML.parsefile(opts["--probes"])["probe"] : ()
-    r = replay_equilibrium_state(args[1:3]...;mode,state,step,check,profile,probes)
+    control = haskey(opts,"--control") ? TOML.parsefile(opts["--control"]) : (;)
+    r = replay_equilibrium_state(args[1:3]...;mode,state,step,check,profile,probes,control)
     TOML.print(stdout,r["replay"];sorted=true)
     return 0
 end

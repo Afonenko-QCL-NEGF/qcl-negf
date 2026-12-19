@@ -1,6 +1,6 @@
 # План хранит правило для μ, а отчёт — фактические узлы. Не подставляем
 # оценку μ из предыдущего запуска при проверке новой карточки.
-const _BDD_LAYOUT_SCHEMA = "qcl-negf-bdd-layout/v1"
+const _BDD_LAYOUT_SCHEMA = "qcl-negf-bdd-layout/v2"
 
 function _bdd_digest(record)
     text = sprint(io->TOML.print(io,record;sorted=true))
@@ -47,6 +47,27 @@ function _bdd_layout(input,point,report)
         row(key,cfg[key],val,method===:axis ? val : "unused",unit,"LO",
             method===:axis ? "finite_axis" : "analytic_continuum")
     end
+    for (name,value,unit,stage) in (
+            ("kmax_nm_inv",sqrt(4π*sum(axes.k.weights))/(point.s.L₀_m*1e9),"1/nm","radial"),
+            ("donor_center_nm",p["donor_centroid_nm"],"nm","geometry"),
+            ("la_cutoff_meV",axes.la.cap*p["E0_eV"]*1e3,"meV","LA"),
+            ("la_phase_limit",axes.la.phase_limit,"rad","LA"),
+            ("la_vertex",axes.la.vertex,"model","LA"),
+            ("matsubara_grid",axes.imaginary.grid,"grid","thermal"),
+            ("impurity_radial",axes.impurity.method,"rule","impurity"),
+            ("lo_longitudinal",axes.qz.method,"rule","LO"))
+        row(name,get(cfg,name,value),value,value,unit,stage,"resolved";
+            source=haskey(input.requested,name) ? "card" : "default")
+    end
+    for (name,unit,stage) in (("tolerance","relative","thermal"),
+            ("poisson_tolerance","relative","Poisson"),("projection_limit","relative","projection"),
+            ("max_dress","steps","thermal"),("free_steps","steps","verification"),
+            ("poisson_steps","steps","Poisson"),("field_steps","steps","field"),
+            ("seed_meV","meV","thermal"),("eta_meV","meV","thermal"),("phase","step","energy"))
+        haskey(cfg,name) || continue
+        row(name,cfg[name],cfg[name],cfg[name],unit,stage,"direct";
+            source=haskey(input.requested,name) ? "card" : "default")
+    end
     radial = p["radial_method"]
     channels = (;LO=(;angular=:uniform,radial,longitudinal=method),
         LA=(;angular=:midpoint_half_circle,radial,longitudinal=:positive_gauss),
@@ -55,7 +76,10 @@ function _bdd_layout(input,point,report)
         alloy=(;angular=:local,radial))
     quadrature = _bdd_quadrature_plan(cfg,point,a,p["acoustic"]["workers"])
     if !isnothing(quadrature)
-        for key in ("angles","la_order","la_nangle","qz_nodes")
+        if axes.impurity.method===:node
+            channels = (;channels...,impurity=(;channels.impurity...,angular=:gauss_squared))
+        end
+        for key in ("angles","la_order","la_nangle","la_phase_limit","qz_nodes")
             key=="qz_nodes" && method===:continuum && continue
             rows[key] = (;rows[key]...,applied="pending",reason="adaptive_verification")
         end

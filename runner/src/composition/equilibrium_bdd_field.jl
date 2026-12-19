@@ -341,7 +341,6 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
     for (name,value) in report["bdd_applied"]
         t["bdd_applied"][name]==value || throw(ArgumentError("changed operator $name"))
     end
-    report["bdd_applied"] = deepcopy(t["bdd_applied"])
     m = report["matsubara"] = deepcopy(t["matsubara"])
     b = pop!(m,"continuation")
     array("bdd_frame")==chain.frame && array("bdd_diagonal")==chain.diagonal &&
@@ -356,9 +355,12 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
         summary = (;rule(r)...,passed=r["passed"],free_count=r["free_count"],by_ring=r["by_ring"])
         return (;report=summary,used=i==1 ? array("contour_1_used") : nothing)
     end
-    out = (;status=:converged,potential=b["potential"],mu=b["mu"],omega=m["omega"],
+    out = (;status=:converged,potential=b["potential"],mu=b["mu"],omega=m["omega"],indices=m["indices"],
         moment=array("matsubara_moment"),G=array("matsubara_G"),used=array("matsubara_used"),
         contour=(;passed=true,rules=(line(1),line(2))))
+    _bdd_window!(report,thermal,out)
+    report["bdd_applied"]==t["bdd_applied"] ||
+        throw(ArgumentError("changed BDD contour or moment at restart"))
     prepared = restart.diagnostic ? nothing : NamedTuple{_BDD_STATE_KEYS}(Tuple(array("bdd_prepared_$(k)") for k in _BDD_STATE_KEYS))
     lower = (;used=array("bdd_lower"),passed=true,free_count=b["lower"]["free_count"],
         history=b["lower"]["history"])

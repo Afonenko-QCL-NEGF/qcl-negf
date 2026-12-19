@@ -45,10 +45,18 @@ end
         a = plan()
         layout = a["bdd_layout"]
         ax = layout["axes"]
-        @test layout["schema"]=="qcl-negf-bdd-layout/v1"
+        @test layout["schema"]=="qcl-negf-bdd-layout/v2"
         @test ax["k"]==ax["k_prime"]
         @test ax["k"]["weights"]==a["passport"]["radial_weights"]
         @test ax["la"]["order"]==8 && ax["la"]["nangle"]==8
+        s = layout["settings"]
+        @test s["la_order"]["source"]=="card"
+        @test s["la_phase_limit"]["applied"]==ax["la"]["phase_limit"]
+        @test s["kmax_nm_inv"]["applied"]≈cfg["kmax_nm_inv"]
+        @test s["la_cutoff_meV"]["applied"]≈cfg["la_cutoff_meV"]
+        @test s["field_steps"]["applied"]==cfg["field_steps"]
+        @test s["poisson_tolerance"]["source"]=="default"
+        @test plan("poisson_tolerance"=>2e-8)["bdd_layout"]["settings"]["poisson_tolerance"]["applied"]==2e-8
         @test ax["energy"]["cell_weights"][1]==2ax["energy"]["grid_weights"][1]
         expanded = plan("energy_lo_max"=>6)
         @test expanded["bdd_layout"]["axes"]["contour"]==ax["contour"]

@@ -5,6 +5,7 @@ include("equilibrium_axes.jl")
 include("equilibrium_charge.jl")
 include("equilibrium_bdd_field.jl")
 include("equilibrium_resonance.jl")
+include("equilibrium_audit.jl")
 include("equilibrium_replay.jl")
 
 const _EQUILIBRIUM_SCHEMA = "qcl-negf-equilibrium/v1"
