@@ -19,6 +19,7 @@ function _measure_final_matrix_audit(solution::NEGFSolution)
         "raw_occupied",
         "raw_unoccupied",
     )
+    work=Matrix{ComplexF64}(undef, Nb, Nb)
     for k = 1:Nk
         for e = 1:NE
             weight=problem.grids.wᴱ[e]/(2π)
@@ -26,13 +27,13 @@ function _measure_final_matrix_audit(solution::NEGFSolution)
             cumulative[e, k]=real(tr(view(integral, k, :, :)))
             blocks=_scba_positivity_blocks(solution.scba, problem.kernels.enabled, e, k)
             for (index, (_, block)) in enumerate(blocks)
-                values=_diagnostic_eigenvalues(block)
+                values, defect=_matrix_spectrum!(work, block)
                 witness=_positivity_witness(
                     Symbol(kinds[index]),
                     e,
                     k,
                     values;
-                    hermiticity_defect = all(isfinite, block) ? norm(block-block')/2 : Inf,
+                    hermiticity_defect = defect,
                 )
                 witness.ratio>witnesses[index].ratio && (witnesses[index]=witness)
                 if !all(isfinite, values)
@@ -48,7 +49,7 @@ function _measure_final_matrix_audit(solution::NEGFSolution)
                 )
             end
         end
-        eigenvalues[k, :]=_diagnostic_eigenvalues(Matrix(view(integral, k, :, :)))
+        eigenvalues[k, :]=first(_matrix_spectrum!(work, view(integral, k, :, :)))
     end
     # Broadening has different units and is kept in scaled form above.
     indices=[1, 2, 3, 5, 6]
@@ -72,12 +73,18 @@ function _measure_final_matrix_audit(solution::NEGFSolution)
     )
 end
 
-function _diagnostic_eigenvalues(block)
-    all(isfinite, block) || return fill(NaN, size(block, 1))
-    try
-        return eigvals(Hermitian((block+block')/2))
+# Буфер принадлежит одному последовательному аудиту. LAPACK перезаписывает
+# эрмитову часть, поэтому дефект (B − B†)/2 измеряем до её вычисления.
+function _matrix_spectrum!(work, block)
+    all(isfinite, block) || return fill(NaN, size(block, 1)), Inf
+    work .= block .- block'
+    defect=norm(work)/2
+    work .= (block .+ block') ./ 2
+    values=try
+        eigvals!(Hermitian(work))
     catch error
         error isa LinearAlgebra.LAPACKException || rethrow()
-        return fill(NaN, size(block, 1))
+        fill(NaN, size(block, 1))
     end
+    return values, defect
 end

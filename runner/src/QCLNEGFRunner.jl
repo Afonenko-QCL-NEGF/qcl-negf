@@ -581,6 +581,7 @@ include("infrastructure/persistence/linked_restart.jl")
 include("composition/linked_execution.jl")
 include("composition/linked_cold_input.jl")
 include("composition/linked_study.jl")
+include("composition/equilibrium_field.jl")
 include("composition/equilibrium.jl")
 export run_equilibrium
 include("infrastructure/scientific/author_inputs.jl")

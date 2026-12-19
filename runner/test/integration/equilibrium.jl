@@ -2,6 +2,16 @@ module EquilibriumTests
 using Test, TOML, SHA, YAML
 import QCLNEGFRunner as Runner
 
+@testset "Complementary energy sums on the thermal grid" begin
+    for n in 4:13
+        w = [Runner._energy_split_weight(i,n) for i in 1:n]
+        @test sum(w) == sum(w .* (1:n)) == 0
+        @test maximum(abs,w) == 2
+        @test w[1:3] == [1.,-2.,n > 4 ? 2. : 1.]
+        @test w[end] == (iseven(n) ? 0. : 1.)
+    end
+end
+
 @testset "One zero-bias thermal point with reciprocal LO transfers and uncorrected steps" begin
     mktempdir() do directory
         source = normpath(joinpath(@__DIR__,"..","..","examples","config","reference-2019-70k.yaml"))
@@ -37,10 +47,12 @@ import QCLNEGFRunner as Runner
                 "longitudinal_tolerance"=>true,"lo_longitudinal"=>"unknown",
                 "spectral_scatter"=>1,"packed_vertices"=>true,"packed_vertices"=>"false",
                 "packed_kinetics"=>true,"packed_kinetics"=>1,
-                "poisson_interval"=>false,"poisson_interval"=>-1)
+                "dump_sources"=>"true","poisson_interval"=>false,"poisson_interval"=>-1)
             write_card(override)
             @test_throws ArgumentError Runner.run_equilibrium(card,output;check=true)
         end
+        write_card("dump_modes"=>false,"dump_sources"=>true)
+        @test_throws ArgumentError Runner.run_equilibrium(card,output;check=true)
         write_card("longitudinal_tolerance"=>0.01,"qz_nodes"=>32)
         @test_throws ArgumentError Runner.run_equilibrium(card,output;check=true)
         write_card("longitudinal_tolerance"=>0.01,"lo_longitudinal"=>"continuum")
@@ -66,13 +78,25 @@ import QCLNEGFRunner as Runner
         @test header["process"] == "checked"
         @test header["environment"]["required_memory_bytes"] > 0
         @test header["environment"]["packed_vertices_bytes"] == 0
+        source_bytes = 16*16^2*2*49*3*5
+        @test header["environment"]["source_dump_bytes"] == source_bytes
+        hamiltonian_bytes = 16*(cfg["modes"]*cfg["periods"])^2*cfg["rings"]
+        @test header["environment"]["thermal_hamiltonian_bytes"] == hamiltonian_bytes
+        write_card("dump_sources"=>false)
+        no_sources = Runner.run_equilibrium(card,output;check=true)
+        @test no_sources["environment"]["source_dump_bytes"] == 0
+        @test no_sources["environment"]["thermal_hamiltonian_bytes"] == 0
+        @test no_sources["environment"]["required_disk_bytes"] + source_bytes + hamiltonian_bytes ==
+            header["environment"]["required_disk_bytes"]
+        @test no_sources["environment"]["required_memory_bytes"] == header["environment"]["required_memory_bytes"]
+        write_card()
         @test header["passport"]["acoustic"] == Dict("model"=>"elastic","elastic"=>true)
         @test !haskey(header["environment"],"la_storage")
         @test header["execution_options"] == Dict{String,Any}(
             "spectral_scatter"=>false,"packed_vertices"=>false,"packed_kinetics"=>false,"poisson_interval"=>0)
         @test !haskey(header["passport"],"projection_loss")
-        # Без выгрузки мод только хранение H зависит одновременно от числа
-        # колец и длины цепи. Разность убирает прочие резервы, включая потоки.
+        # H и две суммы L,A зависят одновременно от числа колец и длины
+        # цепи. Разность убирает прочие резервы, включая потоки.
         function ring_cost(periods)
             function required(rings)
                 write_card("periods"=>periods,"rings"=>rings,"dump_modes"=>false)
@@ -81,7 +105,7 @@ import QCLNEGFRunner as Runner
             end
             return required(4)-required(3)
         end
-        @test ring_cost(5)-ring_cost(3) == sizeof(ComplexF64)*cfg["modes"]^2*(5^2-3^2)
+        @test ring_cost(5)-ring_cost(3) == 3sizeof(ComplexF64)*cfg["modes"]^2*(5^2-3^2)
         write_card()
         @test !ispath(output)
         @test Runner.main(args) == 0
@@ -89,6 +113,12 @@ import QCLNEGFRunner as Runner
         passport = report["passport"]
         @test report["process"] == "completed"
         @test report["physical_validation"] == "pending"
+        @test report["environment"]["resolution_bytes"] == header["environment"]["resolution_bytes"] > 0
+        probe = report["resolution"]
+        @test probe["status"] == "refine" && probe["off_grid"] == "unverified"
+        @test "charge_split" in probe["reasons"] && "spectral_window" in probe["reasons"]
+        @test probe["profile_L1_fraction"] >= probe["number_fraction"] > 1e-10
+        @test length(probe["spectral_by_ring"]) == cfg["rings"]
         @test !report["construction_converged"] && !report["discrete_stationary"]
         @test report["input_sha256"] == bytes2hex(open(sha256,card))
         @test passport["study_sha256"] == bytes2hex(open(sha256,study))
@@ -108,6 +138,16 @@ import QCLNEGFRunner as Runner
         @test all(row -> length(row["current_A_cm2"]) == length(passport["faces_nm"]) == 17,report["free"])
         @test all(row -> length(row["r_sigma_R_L_U"]) == 5,report["free"])
         @test report["mode_files"]["R"]["sha256"] == bytes2hex(open(sha256,joinpath(output,"R.bin")))
+        @test filesize(joinpath(output,"H0.bin")) == hamiltonian_bytes
+        @test report["mode_files"]["H0"]["sha256"] == bytes2hex(open(sha256,joinpath(output,"H0.bin")))
+        @test report["source_pair"]["iteration"] == report["mode_iteration"] == 3
+        for role in ("source_used","source_fresh")
+            path = joinpath(output,role*".bin")
+            @test report["mode_files"][role]["sha256"] == bytes2hex(open(sha256,path))
+            @test report["mode_files"][role]["shape"] == [256,2,49,3,5]
+            @test filesize(path)*2 == source_bytes
+        end
+        @test report["mode_files"]["source_used"]["sha256"] != report["mode_files"]["source_fresh"]["sha256"]
         @test Runner.main(args) == 2
         @testset "Explicit inelastic LA replaces the elastic vertex" begin
             la = ("acoustic_model"=>"inelastic","la_cutoff_meV"=>19.0)
@@ -162,6 +202,8 @@ import QCLNEGFRunner as Runner
             saved = TOML.parsefile(joinpath(path,"summary.toml"))
             @test saved["configuration"]["fft"] && saved["channels"] == report["channels"]
             @test saved["process"] == "completed" && !saved["discrete_stationary"]
+            @test !haskey(saved,"mode_files") && saved["resolution"]["method"] == "energy_split_v1"
+            @test !haskey(saved,"source_pair") && iszero(saved["environment"]["source_dump_bytes"])
             a = saved["passport"]["acoustic"]
             @test a["active"] == collect(0:3)
             @test a["emission"][1] == a["absorption"][1] == 0.5

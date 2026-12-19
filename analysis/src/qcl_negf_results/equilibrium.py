@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import math
-from pathlib import Path
 import tomllib
+from pathlib import Path
 
 import numpy as np
 
@@ -41,23 +41,56 @@ def _unit(text, unit):
     return float(value)
 
 
+def _gauss_panels(cfg):
+    """A missing partner must not silently switch a Gauss card to annuli."""
+    if "gauss_edges" not in cfg and "gauss_orders" not in cfg:
+        return None
+    edges, orders = cfg.get("gauss_edges"), cfg.get("gauss_orders")
+    _require(isinstance(edges, (list, tuple)) and isinstance(orders, (list, tuple))
+             and len(edges) == len(orders)+1 and len(orders) > 0
+             and all(type(v) in (int, float) and math.isfinite(v) for v in edges)
+             and edges[0] == 0 and edges[-1] == 1
+             and all(a < b for a, b in zip(edges[:-1], edges[1:], strict=True))
+             and all(type(v) is int and v >= 2 for v in orders)
+             and sum(orders) == cfg["rings"], "Gauss panels")
+    return edges, orders
+
+
+def _impurity_mode(cfg, p):
+    """Only explicit Matsubara options have a corresponding passport field."""
+    key = "impurity_radial"
+    if key not in cfg and key not in p:
+        return "node"
+    _require("matsubara_grid" in cfg and key in cfg and cfg[key] in ("node", "cell_pair")
+             and p.get(key) == cfg[key], "impurity radial rule")
+    return cfg[key]
+
+
+def _gauss_measure(k, weights, upper, scale):
+    """Check strict interior nodes before applying any floating-point tolerance."""
+    _require(0 < k[0] < k[-1] < upper and np.all(np.diff(k) > 0)
+             and np.all(weights > 0)
+             and math.isclose(math.fsum(weights), (upper*scale)**2/(4*np.pi), rel_tol=64*_EPS),
+             "Gauss radial measure")
+
+
 def _radial(cfg):
-    """Dimensionless k dk / (2π), using annuli or Gauss panels in (k/kmax)²."""
+    """k in nm⁻¹ and k dk / (2π) in nm⁻², with Gauss panels in (k/kmax)²."""
     n, upper = cfg["rings"], cfg["kmax_nm_inv"]
-    if "gauss_edges" not in cfg:
+    panels = _gauss_panels(cfg)
+    if panels is None:
         k = np.linspace(0, upper, n)
         faces = np.r_[0., (k[1:]+k[:-1])/2, upper]
         return k, np.diff(faces**2)/(4*np.pi)
-    edges = _values(cfg["gauss_edges"])
-    orders = cfg["gauss_orders"]
-    _require(edges[0] == 0 and edges[-1] == 1 and np.all(np.diff(edges) > 0)
-             and sum(orders) == n and min(orders) >= 2, "Gauss panels")
+    edges, orders = panels
     nodes, weights = [], []
     for a, b, order in zip(edges[:-1], edges[1:], orders, strict=True):
         x, w = np.polynomial.legendre.leggauss(order)
         nodes.extend(a + (b-a)*.5*(1+x))
         weights.extend((b-a)*.5*w)
-    return upper*np.sqrt(nodes), np.asarray(weights)*upper**2/(4*np.pi)
+    k, wk = upper*np.sqrt(nodes), np.asarray(weights)*upper**2/(4*np.pi)
+    _gauss_measure(k, wk, upper, 1.)
+    return k, wk
 
 
 def _screening(p, raw, models, period_nm):
@@ -110,6 +143,7 @@ def _acoustic(cfg, p):
 
 
 def _measure(cfg, p):
+    _impurity_mode(cfg, p)
     physics = p["resolved_physics"]
     raw, scales = physics["physical"], physics["scales"]
     models, scattering = physics["physical_models"], physics["scattering"]
@@ -156,10 +190,10 @@ def _measure(cfg, p):
         _same(math.fsum(dose), p["sheet_cm2"], "donor dose")
         _same(centres @ dose/p["sheet_cm2"], p["donor_centroid_nm"], "donor centroid", atol=tol)
         _same(p["donor_centroid_nm"], cfg["donor_center_nm"], "declared donor centre", atol=tol)
-    if any(key in p for key in ("radial_method", "angular_method", "lo_longitudinal")):
-        _require(p["radial_method"] == ("gauss_k_squared" if "gauss_edges" in cfg else "annular")
-                 and p["angular_method"] == ("adaptive" if "angular_tolerance" in cfg else "uniform")
-                 and p["lo_longitudinal"] == cfg.get("lo_longitudinal", "axis"), "quadrature method")
+    if "gauss_edges" in cfg or any(key in p for key in ("radial_method", "angular_method", "lo_longitudinal")):
+        _require(p.get("radial_method") == ("gauss_k_squared" if "gauss_edges" in cfg else "annular")
+                 and p.get("angular_method") == ("adaptive" if "angular_tolerance" in cfg else "uniform")
+                 and p.get("lo_longitudinal") == cfg.get("lo_longitudinal", "axis"), "quadrature method")
     stride, low, high = cfg["lo_steps"], cfg["energy_lo_min"], cfg["energy_lo_max"]
     _require(stride == p["lo_steps"] > 0 and low < 0 < high and p["E0_eV"] > 0 and p["L0_m"] > 0,
              "scales or LO stride")
@@ -171,7 +205,11 @@ def _measure(cfg, p):
     _screening(p, raw, models, edges[-1])
     _acoustic(cfg, p)
     k, wk = _radial(cfg)
-    wk *= (1e9*p["L0_m"])**2
+    scale = 1e9*p["L0_m"]
+    wk *= scale**2
+    if "gauss_edges" in cfg:
+        _gauss_measure(_values(p["k_nm_inv"], k.shape), _values(p["radial_weights"], wk.shape),
+                       cfg["kmax_nm_inv"], scale)
     _same(p["k_nm_inv"], k, "radial nodes", atol=64*_EPS*cfg["kmax_nm_inv"])
     _same(p["radial_weights"], wk, "radial weights", rtol=32*len(k)*_EPS)
     mass = np.repeat(_values([row["longitudinal_relative_mass"] for row in layers]), cells)
@@ -189,6 +227,51 @@ def _read_modes(root, t, name, shape, *, real=False):
         stream.seek(0)
         _require(hashlib.file_digest(stream, "sha256").hexdigest() == data["sha256"], name + " SHA-256")
         return np.memmap(stream, dtype=dtype, shape=shape, mode="r", order="F")
+
+
+def _energy_contrast(ne):
+    """Twice the difference from the original rule on complete two-step panels."""
+    _require(ne >= 3, "energy split length")
+    weights = np.zeros(ne)
+    starts = np.arange(0, ne-2, 2)
+    weights[starts] += 1
+    weights[starts+1] -= 2
+    weights[starts+2] += 1
+    return weights
+
+
+def _resolution(t, matrices):
+    """Verify the final thermal sampling warning. Agreement cannot rule out missing peaks."""
+    reported = t.get("resolution")
+    if "resolution_bytes" in t.get("environment", {}):
+        _require(isinstance(reported, dict), "missing resolution")
+    if reported is None and matrices is None:
+        return None  # Older runs without a matrix witness.
+    calc = None if matrices is None else matrices["energy_split"]
+    row = calc if reported is None else reported
+    nk = len(t["passport"]["k_nm_inv"])
+    reasons = []
+    for key, shape, reason, limit in (
+            ("number_fraction", (), "charge_split", 1e-10),
+            ("profile_L1_fraction", (), "profile_split", 1e-10),
+            ("max_current_A_cm2", (), "current_split", .05),
+            ("spectral_by_ring", (nk,), "spectral_split", 1e-3)):
+        value = _values(row[key], shape)
+        _require(value.dtype.kind in "fiu" and np.all(value >= 0), "resolution magnitude")
+        if calc is not None and reported is not None:
+            tol = matrices["split_roundoff_A_cm2"] if reason == "current_split" else matrices["split_roundoff"]
+            _same(value, calc[key], "resolution " + key, atol=tol, rtol=tol if reason != "current_split" else 0.)
+        if value.max() > limit:
+            reasons.append(reason)
+    _require(row["number_fraction"] <= row["profile_L1_fraction"]*(1+64*_EPS*sum(t["passport"]["cells"])),
+             "resolution charge bound")
+    if max(t["free"][-1]["spectral_error_by_ring"]) > 1e-3:
+        reasons.append("spectral_window")
+    flags = {"method": "energy_split_v1", "status": "refine" if reasons else "inconclusive",
+             "reasons": reasons, "off_grid": "unverified"}
+    if reported is not None:
+        _require(all(reported[k] == v for k, v in flags.items()), "resolution decision")
+    return {**row, **flags, "matrix_replay": calc is not None}
 
 
 def _matrices(root, t, measure):
@@ -220,6 +303,9 @@ def _matrices(root, t, measure):
     metric = b @ np.linalg.solve(overlap, b.conj().T)
     fields = [_read_modes(root, t, key, (nm, nm, ne, nk)) for key in ("L", "U", "A", "R")]
     rho = np.zeros((nm, nm), complex)
+    contrast = _energy_contrast(ne)
+    delta_rho = np.zeros_like(rho)
+    delta_spectrum = []
     real_sum, imag_sum = np.zeros((2, nm, nm))
     errors = []
     x = (np.asarray(p["energy_meV"])-t["mu_meV"])*1e-3*_E/(_KB*p["lattice_K"])
@@ -228,9 +314,12 @@ def _matrices(root, t, measure):
     backward = 0.
     for i, weight in enumerate(wk):
         sums = np.zeros((4, nm, nm), complex)
+        delta_a = np.zeros_like(rho)
         for start_e in range(0, ne, 32):
             chunk = slice(start_e, start_e+32)
             blocks = [_values(field[:, :, chunk, i]) for field in fields]
+            delta_rho += weight*(blocks[0] @ contrast[chunk])
+            delta_a += blocks[2] @ contrast[chunk]
             for j, block in enumerate(blocks):
                 sums[j] += block.sum(axis=-1)
             real_sum += weight*np.abs(blocks[0].real).sum(axis=-1)
@@ -248,6 +337,7 @@ def _matrices(root, t, measure):
                 norms[j] += weight*np.array([np.sum(abs(actual-expected)**2), np.sum(abs(expected)**2)])
         l, u, a, r = sums
         rho += weight*l
+        delta_spectrum.append(float(np.linalg.norm(b @ delta_a @ b.conj().T) * de/(2*np.pi*np.linalg.norm(metric))))
         errors.append([np.linalg.norm(b @ x @ b.conj().T * (de/(2*np.pi)) - metric)/np.linalg.norm(metric)
                        for x in (a, l+u, 1j*(r-r.conj().T))])
     _same(np.asarray(errors)[:, 0], record["spectral_error_by_ring"], "spectral integral",
@@ -274,16 +364,40 @@ def _matrices(root, t, measure):
     bound = abs(coeff)*absolute*(2*depth*_EPS/(1-depth*_EPS))
     difference = abs(current-_values(record["current_A_cm2"], current.shape))
     _require(np.all(difference <= bound), "bond current")
+    target = p["sheet_cm2"]*length**2*1e4
+    delta = phi @ delta_rho @ phi.conj().T
+    dn = delta.diagonal().real[1:-1]*factor/target
+    dj = coeff*delta.diagonal(-1).imag
+    split = {"number_fraction": abs(math.fsum(dn)), "profile_L1_fraction": math.fsum(abs(dn)),
+             "max_current_A_cm2": float(max(abs(dj))), "spectral_by_ring": delta_spectrum}
+    sources = None
+    if cfg.get("dump_sources", False):
+        from .equilibrium_sources import replay_sources
+
+        shape = (cfg["rank"]**2, 2, ne, nk, len(_CHANNELS))
+        used, fresh = (_read_modes(root, t, name, shape, real=True)
+                       for name in ("source_used", "source_fresh"))
+        if "field_steps" in cfg:
+            meta = {"mode_files": t["field"]["files"], "mode_endian": t["mode_endian"]}
+            h0 = _read_modes(root, meta, "field_H0", (nm, nm, nk))
+        else:
+            h0 = _read_modes(root, t, "H0", (nm, nm, nk))
+        sources = replay_sources(used, fresh, fields=fields, modes=modes, q=q, report=t, h0=h0,
+                                 weights_e=np.full(ne, factor), weights_k=wk,
+                                 occupied=occupied, vacant=vacant,
+                                 current_scale=(_E**2*energy)/(_HBAR*length**2*1e4))
     return {"raw_sheet_cm2": float(raw), "current_A_cm2": current.tolist(), "FDT": fdt, "jump_backward": backward,
+            "sources": sources, "energy_split": split, "split_roundoff": 16*_EPS*depth,
+            "split_roundoff_A_cm2": float(4*bound.max()),
             "max_current_difference_A_cm2": float(difference.max()),
             "max_roundoff_bound_A_cm2": float(bound.max()),
             "spectral_error_by_ring": dict(zip(("A", "L_plus_U", "retarded_jump"), np.asarray(errors).T.tolist()))}
 
 
-def verify_equilibrium(card: Path, root: Path) -> dict:
+def verify_equilibrium(card: Path, root: Path, *, restart: Path | None = None) -> dict:
     """Check all free-step summaries and the last exported matrix step if requested."""
     try:
-        return _verify_equilibrium(card, root)
+        return _verify_equilibrium(card, root, restart=restart)
     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as error:
         raise ValueError(f"malformed equilibrium record: {error}") from error
 
@@ -319,6 +433,9 @@ def _gauss_flux(p, potential_meV, profile, reported=None):
     residual = (jump-charge)/w
     denominator = np.linalg.norm(charge/w)+coupling*1e-14
     relative = np.linalg.norm(residual)/denominator
+    # Periodic jumps telescope. The component of the volume residual
+    # along the cell widths is fixed for any U at this electron density.
+    charge_floor = abs(math.fsum(charge))/(np.linalg.norm(w)*denominator)
     mean = math.fsum(w*u)/math.fsum(w)
     neutrality = abs(math.fsum(donors-electrons))/math.fsum(donors)
     # Bound cancellation in the producer's matrix product by the absolute
@@ -332,6 +449,7 @@ def _gauss_flux(p, potential_meV, profile, reported=None):
         _same(mean, reported["mean"], "Poisson gauge", atol=16*len(w)*_EPS*max(abs(u)))
     factor = _EPS0*energy/length
     return {"r_P": float(relative), "mean": mean, "neutrality": neutrality,
+            "r_P_charge_floor": float(charge_floor),
             "r_P_roundoff_bound": float(roundoff),
             "displacement_C_m2": (np.r_[flux, flux[0]]*factor).tolist(),
             "cell_imbalance_C_m2": ((jump-charge)*factor).tolist(),
@@ -484,20 +602,52 @@ def _la_guard(cfg, t):
     return True
 
 
-def _verify_equilibrium(card, root):
+def _verify_equilibrium(card, root, *, restart=None):
+    from .equilibrium_field import field_defaults, verify_equilibrium_field
+
     data = card.read_bytes()
+    given = tomllib.loads(data.decode())
     cfg = {"fft": False, "dump_modes": False, "poisson_mix": .5, "poisson_tolerance": 1e-7,
-           **tomllib.loads(data.decode())}
-    with safe_path(root, "summary.toml").open("rb") as stream:
-        t = tomllib.load(stream)
+           **field_defaults(given), **given}
+    _require(restart is None or {"matsubara_grid", "field_steps"} <= cfg.keys(),
+             "restart needs a BDD field card")
+    summary = safe_path(root, "summary.toml").read_bytes()
+    t = tomllib.loads(summary.decode("utf-8"))
+    summary_sha256 = hashlib.sha256(summary).hexdigest()
+    del summary
+    # Older v1 records exported the Green functions without kinetic sources.
+    env = t.get("environment", {})
+    if "source_dump_bytes" in env:
+        cfg.setdefault("dump_sources", cfg["dump_modes"])
+    saved = cfg.get("dump_sources", False)
+    _require(type(cfg["dump_modes"]) is bool and type(saved) is bool
+             and (not saved or cfg["dump_modes"]), "source or mode option")
     _require(t["process"] == "completed" and t["physical_validation"] == "pending", "process or verdict")
     p = t["passport"]
     _require(cfg["schema"] == "qcl-negf-equilibrium/v1" and t["configuration"] == cfg
              and t["input_sha256"] == hashlib.sha256(data).hexdigest(), "input card or SHA-256")
-    methods = _execution(cfg, t)
     _require(p["device_sha256"] == p["author_inputs"][-1]["sha256"], "declared device SHA-256")
     with (card.parent/cfg["study"]).open("rb") as stream:
         _require(hashlib.file_digest(stream, "sha256").hexdigest() == p["study_sha256"], "study SHA-256")
+    imag_keys = {"matsubara_grid", "matsubara_compress", "matsubara_contour", "bdd_periods", "interface_count"}
+    if imag_keys & cfg.keys() or "matsubara" in t:
+        from .equilibrium_matsubara import verify_matsubara
+
+        _require("matsubara_grid" in cfg and "matsubara" in t and env.get("matsubara_storage")
+                 and "free" not in t and "outer" not in t and "history" not in t
+                 and "la_guard" not in t and "la_guard_storage" not in env, "Matsubara route")
+        _require(t["axis_convention"] == "rank,rank,frequency,ring,channel"
+                 and t["energy_origin"] == "energy_meV and mu_meV relative to Eref_eV, history in E0_eV"
+                 and t["measure"] == "g_s times radial k dk/(2π), Matsubara moment, dimensionless E/E0 and k L0"
+                 and t["discrete_residual_limit"] == 1e-8, "Matsubara axes")
+        expected = dict(spectral_scatter=False, packed_vertices=False, packed_kinetics=False, poisson_interval=0)
+        _require(t["execution_options"] == expected
+                 and all(type(t["execution_options"][k]) is type(v) for k, v in expected.items())
+                 and cfg["mix"] == .5 and type(cfg["poisson_mix"]) in (int, float)
+                 and cfg["poisson_mix"] == 1, "Matsubara execution options")
+        return verify_matsubara(root, t, cfg, _measure(cfg, p), restart=restart,
+                                summary_sha256=summary_sha256)
+    methods = _execution(cfg, t)
     _require(t["channels"] == _CHANNELS and t["axis_convention"] == "r_sigma_R_L_U and kms_current_A_cm2 are channel-major"
              and t["energy_origin"] == "energy_meV and mu_meV relative to Eref_eV, history in E0_eV"
              and t["measure"] == "g_s ΔE/(2π) times radial k dk/(2π), dimensionless E/E0 and k L0", "axes")
@@ -533,6 +683,21 @@ def _verify_equilibrium(card, root):
     elif not dressed:
         _require(not t["poisson_converged"], "unfinished Poisson cycle")
     _require(bool(cfg["dump_modes"]) == ("mode_files" in t), "missing or unrequested matrix witness")
+    if "dump_sources" in cfg:
+        expected = 16*cfg["rank"]**2*2*len(p["energy_meV"])*len(p["k_nm_inv"])*len(_CHANNELS) if saved else 0
+        _require(type(env.get("source_dump_bytes")) is int and env["source_dump_bytes"] == expected,
+                 "source dump bytes")
+        separate_h0 = saved and "field_steps" not in cfg
+        h0_bytes = 16*(cfg["periods"]*cfg["modes"])**2*len(p["k_nm_inv"]) if separate_h0 else 0
+        _require(("H0" in t.get("mode_files", {})) == separate_h0
+                 and env.get("thermal_hamiltonian_bytes", 0) == h0_bytes, "thermal Hamiltonian budget")
+    _require(("source_pair" in t) == saved and all((key in t.get("mode_files", {})) == saved
+             for key in ("source_used", "source_fresh")), "missing or unrequested source pair")
+    if saved:
+        _require(t["source_pair"] == {"iteration": len(free),
+                   "axes": ["packed_hermitian", "kinetic_component", "energy", "ring", "channel"],
+                   "components": ["Sn", "Sp"], "unit": "E0", "packing": "diagonal_then_upper_column_re_im"},
+                 "source pair axes or iteration")
     details = []
     previous = t["construction"]
     for row in free:
@@ -592,10 +757,24 @@ def _verify_equilibrium(card, root):
         matrices = _matrices(root, t, measure)
         checked.extend(["last_mode_hashes", "last_matrix_charge", "last_BDD_currents", "last_metric_spectral_integral"])
         checked.extend(["last_local_FDT_norms", "last_retarded_jump"])
+        if saved:
+            checked.extend(["last_channel_powers", "last_kinetic_replay", "last_source_residuals",
+                            "last_dyson_replay"])
+            unverified.remove("Dyson_and_collision_operators")
+            unverified.append("fresh_collision_kernel_replay")
+            if not cfg["eta_meV"]:
+                checked.append("last_local_spectral_probe_attempt")
+            unverified.remove("power_from_sources")
+            if len(free) > 1:
+                unverified.append("earlier_power_from_sources")
         if len(free) > 1:
             unverified.append("earlier_free_matrix_steps")
     else:
         unverified.append("all_matrix_observables")
+    resolution = _resolution(t, matrices)
+    field = verify_equilibrium_field(root, t, measure)
+    (checked if matrices is not None else unverified).append("last_energy_split")
+    unverified.append("off_grid_equations")
     peak = {key: max(row[key] for row in details[-3:]) for key in
             ("r_number", "r_sigma", "r_lesser", "r_K", "max_spectral_error", "max_abs_current_A_cm2",
              "current_span_A_cm2", "abs_seam_difference_A_cm2", "max_abs_cell_jump_A_cm2",
@@ -603,6 +782,6 @@ def _verify_equilibrium(card, root):
     return {"process": t["process"], "discrete_stationary": stationary, "physical_validation": "pending",
             "stationary_including_gauss": stationary and (gauss is None or gauss["residuals_passed"]),
             "poisson_enabled": t["poisson_enabled"], "gauss": gauss, "channels": t["channels"],
-            "free_collision_methods": methods,
+            "free_collision_methods": methods, "resolution": resolution, "field": field,
             "last_free_count": min(len(details), 3), "last_free_maxima": peak,
             "checked": checked, "unverified": unverified, "free": details, "last_matrices": matrices}

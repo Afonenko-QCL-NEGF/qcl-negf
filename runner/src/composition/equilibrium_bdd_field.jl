@@ -1,0 +1,287 @@
+# Переход на поле возможен только с согласованных мнимой оси и двух
+# верхних линий. Свободный участок воспроизводится без истории смешивания.
+const _BDD_STATE_KEYS = (:r,:n,:p,:h,:U)
+const _BDD_CONTINUATION_RULES = ("window_rule"=>"vertex-window-v1",
+    "screen_rule"=>_BDD_SCREEN_RULE,"zero_rule"=>"free-zero-v1",
+    "optical_rule"=>"optical-zero-v1","mass_rule"=>"extended-line-v1")
+
+_bdd_rules_match(b) = all(get(b,k,nothing)==v for (k,v) in _BDD_CONTINUATION_RULES)
+
+function _bdd_field_storage(input,grid)
+    (;cfg,nz) = input
+    (!haskey(cfg,"field_steps") || isnothing(grid)) && return (;memory=0,disk=0)
+    r,k,n,pad = big.((cfg["rank"],cfg["rings"],grid.length,grid.pad))
+    shift = abs(big(cfg["field_stride"]))*grid.stride
+    0<shift<n || throw(ArgumentError("non-overlapping BDD field windows"))
+    reach = shift*(cfg["bdd_periods"]÷2)
+    full = n+2pad
+    pairs = big(nz)*(nz+1)÷2
+    band = min(k*n-1,(pad+reach+1)*k-1)
+    mat = 16r^2*k*n
+    # Две полосатые матрицы, кэш торцов, рабочие массивы свёрток,
+    # два вектора на каждую из десяти сохранённых подстановок.
+    factor = 16*(3band+1)*n*k
+    contacts = 16*(full+2reach)*(r+2)^2*min(k,Threads.nthreads(:default))
+    work = 16full*k*(4pairs+72r^2+8nz)
+    # Обе ориентации вершины сохраняют шесть полных матриц дисперсии
+    # и четыре матрицы перехода к частотам Мацубары. Строки БДД
+    # восстанавливаются для одного кольца за раз. Дополнительно одна
+    # временная матрица нужна при сборке банка.
+    poles = cfg["matsubara_grid"]=="standard" ? 106 : 160
+    vertex = 16*(7full^2 + 4full*poles + nz*r*(8full+poles))
+    # Сохраняем вход первого свободного шага, две соседние группы из
+    # шести строк контакта и скалярные оценки на полной полосе обеих осей.
+    window = 4mat+8nz+16*12r*k*full+8*24k*full
+    history = 8192big(cfg["field_steps"])+1024big(cfg["max_dress"])+128*(nz*k+n)
+    # Опора и пять шагов без наложения fΓ. Сохраняются четыре
+    # полных профиля по ячейкам и кольцам и решения каждой проверки.
+    history += 6*(8192+128*nz*k)
+    memory = factor+contacts+work+vertex+window+2history+256big(2)^20
+    # Продолжение выполняется после решения и измерения вершины.
+    # Исходные профили и опоры нужны одновременно с расширенной осью.
+    pad>0 || throw(ArgumentError("BDD mass check requires a phonon shift"))
+    guard = cld(reach+max(2pad,12),pad)*pad
+    span = full+2guard
+    extended_contacts = 16*(span+2reach)*(r+2)^2*min(k,Threads.nthreads(:default))
+    extended = 16*(span+full)*k*(2pairs+24r^2+8nz)+extended_contacts
+    memory = max(memory,extended+2history+256big(2)^20)
+    # Σ нуля, подготовленный вход, последний вход и полный выход,
+    # самоэнергия расширенной оси и центральный интеграл каждого кольца.
+    disk = 13mat+24nz+2history+16r^2*k*(n+2guard+1)
+    max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD field exceeds address space"))
+    return (;memory=Int(memory),disk=Int(disk))
+end
+
+function _bdd_save_state!(files,directory,prefix,state)
+    for k in _BDD_STATE_KEYS
+        name = "bdd_$(prefix)_$(k)"
+        files[name] = _equilibrium_binary(directory,name,getproperty(state,k))
+    end
+end
+
+function _bdd_lower!(files,directory,lower)
+    name = "bdd_lower"
+    haskey(files,name) || (files[name] = _equilibrium_binary(directory,name,lower.used))
+    return _equilibrium_plain((;lower.passed,lower.history,lower.free_count))
+end
+
+function _bdd_mass!(files,directory,mass)
+    mass.report.kind=="extended-line-v1" && mass.report.source=="used" ||
+        error("неверная опора спектральной массы")
+    if mass.report.status===:conditional
+        for key in (:h,:Y0)
+            name = "bdd_mass_$key"
+            files[name] = _equilibrium_binary(directory,name,getproperty(mass,key))
+        end
+    elseif !(mass.report.status===:unresolved && isnothing(mass.h) && isnothing(mass.Y0))
+        error("неверное состояние проверки спектральной массы")
+    end
+    return _equilibrium_plain(mass.report)
+end
+
+function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initial)
+    cfg = report["configuration"]
+    files,zero = report["mode_files"],report["matsubara"]
+    stride = cfg["field_stride"]
+    b = zero["continuation"] = Dict{String,Any}(
+        _BDD_CONTINUATION_RULES...,
+        "stride"=>stride,"resume"=>!isnothing(initial),"free_count"=>0,
+        "checkpoint"=>false,"status"=>"blocked_zero","physical_validation"=>"pending",
+        "measure"=>"g_s radial step/(2pi), densities per donor sheet, A/cm2, W/cm2",
+        "closure"=>"paired_cauchy","axes"=>"rank,rank,energy,ring")
+    if !hasproperty(out,:contour) || !out.contour.passed || out.status!==:converged
+        b["screen"] = _bdd_screen(b)
+        return
+    end
+    b["mu"],b["potential"] = out.mu,out.potential
+    b["status"] = "lower"
+    report["solve_seconds"] = time()-t
+    _equilibrium_publish(directory,report)
+    function save(s)
+        b["lower"] = _bdd_lower!(files,directory,s.lower)
+        if isnothing(initial)
+            _bdd_save_state!(files,directory,"prepared",s.prepared)
+        end
+        b["rule"] = _equilibrium_plain(s.rule)
+        b["shift"] = s.shift
+        b["voltage"] = s.shift*s.rule.step
+        b["voltage_mV"] = b["voltage"]*1e3*thermal.energy_eV
+        b["checkpoint"] = true
+        seal = _bdd_seal(report)
+        path = joinpath(directory,"bdd_checkpoint.toml")
+        write(path,seal)==sizeof(seal) || error("incomplete BDD checkpoint")
+        b["checkpoint_sha256"] = bytes2hex(sha256(seal))
+        b["status"] = "prepared"
+        report["solve_seconds"] = time()-t
+        _equilibrium_publish(directory,report)
+    end
+    isnothing(initial) || save(initial)
+    function progress(q)
+        if q.stage===:bridge
+            hasproperty(q,:free_zero) || error("отсутствует проверка свободного нуля")
+            hasproperty(q,:optical) || error("отсутствует проверка входной ширины нуля")
+            b["bridge"] = _equilibrium_plain(q)
+        end
+        observe(q)
+    end
+    z = LinkedCore.linked_matsubara_field(thermal.problem,chain,out;
+        thermal.thermal_energy,thermal.phonon_energy,stride,steps=cfg["field_steps"],
+        seed=cfg["seed_meV"]/(1e3*thermal.energy_eV),max_dress=cfg["max_dress"],
+        grid=Symbol(cfg["matsubara_grid"]),free_steps=cfg["free_steps"],
+        electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
+        observe=progress,checkpoint=save,restart=initial)
+    b["lower"] = _bdd_lower!(files,directory,z.lower)
+    merge!(b,_equilibrium_plain((;z.rule,z.shift,z.voltage,z.status,z.history,z.free_count)))
+    b["voltage_mV"] = z.voltage*1e3*thermal.energy_eV
+    if hasproperty(z,:state)
+        state = z.state
+        _bdd_save_state!(files,directory,"used",state.used)
+        _bdd_save_state!(files,directory,"fresh",state.fresh)
+        merge!(b,_equilibrium_plain((;state.charge,state.gauss,state.currents)))
+        b["flux_rule"] = "complex-energy-v1"
+        if z.status in (:stationary,:unbalanced)
+            b["mass"] = _bdd_mass!(files,directory,z.mass)
+        end
+        if hasproperty(z,:vertex) && !isnothing(z.vertex)
+            b["vertex"] = _equilibrium_plain(z.vertex)
+            b["vertex_power"] = _equilibrium_plain(z.vertex_power)
+            if !isnothing(z.vertex_window)
+                b["vertex_window"] = _equilibrium_plain(z.vertex_window)
+            end
+        end
+    end
+    b["screen"] = _bdd_screen(b)
+    report["discrete_stationary"] = z.status===:stationary
+    report["solve_seconds"] = time()-t
+    return
+end
+
+# Состав входа определяется из текущей физической сетки. Имена в отчёте
+# не участвуют в выборе файлов для открытия или копирования.
+function _bdd_inputs(report)
+    cfg,p = report["configuration"],report["passport"]
+    nz,r,k = sum(cfg["cells"]),cfg["rank"],cfg["rings"]
+    count = cfg["matsubara_grid"]=="standard" ? 106 : 160
+    Ω = p["lo_meV"]/(1e3*p["E0_eV"])
+    grid = LinkedCore.linked_contour_grid(cfg["lo_steps"],Ω,p["acoustic"]["kT"])
+    shape = (r,r,grid.length,k)
+    imshape = (r,r,count,k)
+    set = Dict{String,Tuple}("bdd_frame"=>(Float64,(nz,r)),"bdd_diagonal"=>(Float64,(nz,k)),
+        "bdd_links"=>(Float64,(nz-1,)),"matsubara_moment"=>(Float64,(count,)),
+        "bdd_lower"=>(ComplexF64,shape))
+    for name in ("matsubara_G","matsubara_previous_G","matsubara_used","matsubara_fresh")
+        set[name] = (ComplexF64,endswith(name,"G") ? imshape : (imshape...,5))
+    end
+    for i in 1:2, key in ("used","fresh","previous")
+        set["contour_$(i)_$(key)"] = (ComplexF64,shape)
+    end
+    for name in _BDD_STATE_KEYS
+        set["bdd_prepared_$(name)"] = name===:U ? (Float64,(nz,)) : (ComplexF64,shape)
+    end
+    return set
+end
+
+function _bdd_seal(report)
+    m = report["matsubara"]
+    b = m["continuation"]
+    data = Dict(k=>b[k] for k in
+        ("mu","potential","rule","shift","stride","closure","lower"))
+    for (name,_) in _BDD_CONTINUATION_RULES
+        data[name] = b[name]
+    end
+    data["files"] = Dict(name=>report["mode_files"][name] for name in keys(_bdd_inputs(report)))
+    data["thermal"] = Dict(k=>m[k] for k in keys(m) if k!="continuation")
+    data["input"] = report["input_sha256"]
+    data["source"] = report["source_identity"]
+    return sprint(io->TOML.print(io,data;sorted=true))
+end
+
+function _bdd_checkpoint(directory,report)
+    cfg = report["configuration"]
+    _is_matsubara(cfg) && haskey(cfg,"field_steps") && directory isa AbstractString ||
+        throw(ArgumentError("restart requires a BDD field card and a checkpoint directory"))
+    root = abspath(directory)
+    source = joinpath(root,"summary.toml")
+    isdir(root) && !islink(root) && isfile(source) && !islink(source) ||
+        throw(ArgumentError("missing BDD checkpoint"))
+    raw = read(source)
+    t = TOML.parse(String(copy(raw)))
+    for k in ("input_sha256","configuration","channels","source_identity","execution_options")
+        get(t,k,nothing)==report[k] || throw(ArgumentError("different restart $k"))
+    end
+    get(t["passport"],"impurity_radial",nothing)==get(report["passport"],"impurity_radial",nothing) ||
+        throw(ArgumentError("different BDD restart passport impurity_radial"))
+    for k in ("study_sha256","device_sha256","resolved_physics","faces_nm","interfaces_nm",
+            "required_faces_nm","donor_cells_cm2","sheet_cm2","spin","k_nm_inv","radial_weights",
+            "lo_meV","E0_eV","L0_m","lattice_K","lo_K","cells")
+        get(t["passport"],k,nothing)==report["passport"][k] ||
+            throw(ArgumentError("different BDD restart passport $k"))
+    end
+    m = get(t,"matsubara",nothing)
+    b = isnothing(m) ? nothing : get(m,"continuation",nothing)
+    !isnothing(b) && get(b,"checkpoint",false)===true && b["closure"]=="paired_cauchy" &&
+        _bdd_rules_match(b) &&
+        m["status"]=="converged" && m["contour"]["passed"]===true &&
+        t["construction_converged"]===true && t["physical_validation"]=="pending" &&
+        b["stride"]==cfg["field_stride"] && b["mu"]==last(m["history"])["mu"] &&
+        b["lower"]["passed"]===true && b["lower"]["free_count"]>=8 &&
+        t["mode_endian"]==(Base.ENDIAN_BOM == 0x04030201 ? "little" : "big") ||
+        throw(ArgumentError("incomplete or incompatible BDD checkpoint"))
+    spec = _bdd_inputs(report)
+    for (name,(T,shape)) in spec
+        v = get(t["mode_files"],name,nothing)
+        path = joinpath(root,name*".bin")
+        !isnothing(v) && v["element"]==string(T) && v["shape"]==collect(shape) &&
+            isfile(path) && !islink(path) && filesize(path)==sizeof(T)*prod(big,shape) &&
+            _linked_file_digest(path)==v["sha256"] || throw(ArgumentError("invalid BDD restart $name"))
+    end
+    seal = joinpath(root,"bdd_checkpoint.toml")
+    isfile(seal) && !islink(seal) && _linked_file_digest(seal)==b["checkpoint_sha256"] &&
+        read(seal,String)==_bdd_seal(t) || throw(ArgumentError("altered BDD checkpoint"))
+    report["restart_sha256"] = bytes2hex(sha256(raw))
+    return (;root,t,spec)
+end
+
+function _bdd_restore!(report,point,chain,thermal,directory,restart)
+    (;root,t,spec) = restart
+    files = report["mode_files"] = Dict{String,Any}()
+    for name in keys(spec)
+        source,target = joinpath.((root,directory),name*".bin")
+        isfile(source) && !islink(source) || throw(ArgumentError("lost BDD restart $name"))
+        cp(source,target)
+        files[name] = t["mode_files"][name]
+        !islink(target) && _linked_file_digest(target)==files[name]["sha256"] ||
+            throw(ArgumentError("changed BDD restart $name"))
+    end
+    function array(name)
+        T,shape = spec[name]
+        data = read!(joinpath(directory,name*".bin"),Array{T}(undef,shape))
+        all(isfinite,data) || throw(ArgumentError("nonfinite BDD restart $name"))
+        return data
+    end
+    for k in ("mode_endian","mu_meV","mu_absolute_meV","hartree_meV","construction_converged")
+        report[k] = t[k]
+    end
+    report["discrete_stationary"] = false
+    m = report["matsubara"] = deepcopy(t["matsubara"])
+    b = pop!(m,"continuation")
+    array("bdd_frame")==chain.frame && array("bdd_diagonal")==chain.diagonal &&
+        array("bdd_links")==chain.links && chain.left==m["left"] && chain.right==m["right"] &&
+        chain.periods==m["periods"] && chain.hop==m["hop"] && m["kT"]==thermal.thermal_energy &&
+        b["potential"].*(1e3*thermal.energy_eV)==t["hartree_meV"] ||
+        throw(ArgumentError("chain, temperature or reference potential changed"))
+    keys_rule = (:first,:length,:pad,:step,:phase,:y,:cut,:tau)
+    rule(x) = NamedTuple{keys_rule}(Tuple(x[string(k)] for k in keys_rule))
+    function line(i)
+        r = m["contour"]["rules"][i]
+        summary = (;rule(r)...,passed=r["passed"],free_count=r["free_count"],by_ring=r["by_ring"])
+        return (;report=summary,used=i==1 ? array("contour_1_used") : nothing)
+    end
+    out = (;status=:converged,potential=b["potential"],mu=b["mu"],omega=m["omega"],
+        moment=array("matsubara_moment"),G=array("matsubara_G"),used=array("matsubara_used"),
+        contour=(;passed=true,rules=(line(1),line(2))))
+    prepared = NamedTuple{_BDD_STATE_KEYS}(Tuple(array("bdd_prepared_$(k)") for k in _BDD_STATE_KEYS))
+    lower = (;used=array("bdd_lower"),passed=true,free_count=b["lower"]["free_count"],
+        history=b["lower"]["history"])
+    return out,(;rule=rule(b["rule"]),shift=b["shift"],out.mu,out.potential,lower,prepared)
+end

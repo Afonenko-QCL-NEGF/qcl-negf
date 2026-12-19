@@ -1,2 +1,4 @@
 # Unified patches preserve upstream whitespace in context lines.
 lab/patches/*.patch -whitespace
+# Таблица квадратуры проверяется по SHA-256 исходных байтов.
+analysis/src/qcl_negf_results/fermi_standard.txt text eol=lf

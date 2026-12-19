@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,6 +57,94 @@ class Dispatch(unittest.TestCase):
         (run / "task.jl").write_text("# changed")
         with self.assertRaisesRegex(ValueError, "Changed input"):
             dispatch.submit(run)
+
+    def test_ring_request_and_capacity_cli(self):
+        (self.input / "case.toml").write_text(
+            'schema = "qcl-negf-equilibrium/v1"\nmode = "field"\nrings = 7\n'
+        )
+        command = [sys.executable, "-B", dispatch.__file__]
+        budget = "--os WINDOWS --cpus rings --memory 16384 --disk 1472".split()
+        subprocess.run(
+            [*command, "prepare", self.input, self.output, *budget],
+            check=True,
+        )
+        cfg = dispatch.validate_inputs(self.output)
+        self.assertEqual(cfg["cpus"], 7)
+        submit = (self.output / "job.submit").read_text()
+        for expected in (
+            "QCL_CPUS=7",
+            "request_cpus = 7",
+            "request_memory = 16384MB",
+            "request_disk = 1472MB",
+            "TARGET.Cpus == RequestCpus",
+        ):
+            self.assertIn(expected, submit)
+        limits = (
+            "--free-cpus 27 --free-memory-mib 98302 "
+            "--free-disk-kib 4545792 --usable-memory-mib 49151"
+        ).split()
+        args = [*command, "capacity", self.output, *limits]
+        result = subprocess.check_output(args, text=True)
+        report = json.loads(result)
+        self.assertEqual(report["request"]["memory_bytes"], 16384 * 2**20)
+        self.assertEqual(
+            report["limits"],
+            {
+                "cpus": 3,
+                "slot_memory": 5,
+                "usable_memory": 2,
+                "disk": 3,
+            },
+        )
+        self.assertEqual(report["upper_bound"], 2)
+        (self.output / "case.toml").write_text("rings = 27")
+        failed = subprocess.run(args, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Changed input", failed.stderr)
+
+    def test_rings_requires_a_known_field_card_and_preserves_manual_requests(self):
+        card = self.input / "case.toml"
+        header = 'schema = "qcl-negf-equilibrium/v1"\nmode = "field"\n'
+        for body in (
+            None,
+            'schema = "other"\nmode = "field"\nrings = 7',
+            header.replace("field", "zero") + "rings = 7",
+            header,
+            header + "rings = 0",
+            header + "rings = true",
+            header + "rings = 7.0",
+        ):
+            if body is not None:
+                card.write_text(body)
+            with self.assertRaisesRegex(ValueError, "rings"):
+                dispatch.prepare(self.input, self.output, "LINUX", "rings", 1024, 128)
+            self.assertFalse(self.output.exists())
+        card.write_text(header + "rings = 12")
+        self.assertEqual(dispatch.field_rings(self.input), 12)
+        dispatch.prepare(self.input, self.output, "LINUX", 27, 2048, 512)
+        self.assertEqual(dispatch.validate_inputs(self.output)["cpus"], 27)
+
+    def test_capacity_checks_the_frozen_request_and_each_limit(self):
+        run = self.build()
+        free = dict(
+            free_cpus=4,
+            free_memory_mib=2048,
+            free_disk_kib=262144,
+            usable_memory_mib=2048,
+        )
+        with patch.object(dispatch, "run") as external:
+            self.assertEqual(dispatch.capacity(run, **free)["upper_bound"], 2)
+            for key, n in free.items():
+                for value, bound in ((0, 0), (n - 1, 1)):
+                    result = dispatch.capacity(run, **(free | {key: value}))
+                    self.assertEqual(result["upper_bound"], bound)
+                for invalid in (-1, True, 1.5):
+                    with self.assertRaises(ValueError):
+                        dispatch.capacity(run, **(free | {key: invalid}))
+            (run / "job.toml").write_text("cpus = 1")
+            with self.assertRaisesRegex(ValueError, "Changed input"):
+                dispatch.capacity(run, **free)
+            external.assert_not_called()
 
     def test_duplicate_submit(self):
         run = self.build()

@@ -49,8 +49,9 @@ function _linked_quadrature_bytes(nz,r,angles,qz,options;lo=true)
     return Int(bytes)
 end
 
-function _linked_kernels(p,s,grids,profiles,frame,scattering,options;roughness)
+function _linked_kernels(p,s,grids,profiles,frame,scattering,options;roughness,impurity_radial=:node)
     extra = options.lo_longitudinal === :continuum ? (;lo_longitudinal=:continuum) : (;)
+    impurity_radial === :node || (extra = (;extra...,impurity_radial))
     return LinkedCore.linked_reference_kernels(p,s,grids,profiles,frame,scattering;
         roughness,angular_tolerance=options.angular_tolerance,angular_depth=options.angular_depth,
         longitudinal_tolerance=options.longitudinal_tolerance,extra...)

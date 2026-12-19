@@ -31,11 +31,51 @@ def main() -> None:
     equilibrium = commands.add_parser("verify-equilibrium", help="verify a Runner equilibrium report and saved matrix step")
     equilibrium.add_argument("card", type=Path)
     equilibrium.add_argument("results", type=Path)
+    equilibrium.add_argument("--restart", type=Path, metavar="ORIGINAL",
+                             help="compare a BDD field restart with its original checkpoint directory")
+    comparison = commands.add_parser("compare-field-trajectories",
+                                     help="compare two verified field trajectories against a direct reference")
+    for arg in ("direct_card", "direct_result", "trial_card", "trial_result"):
+        comparison.add_argument(arg, type=Path, metavar=arg.upper())
+    sensitivity = commands.add_parser("compare-bdd", help="check BDD controls against one verify-equilibrium JSON report")
+    sensitivity.add_argument("reference", type=Path)
+    sensitivity.add_argument("trial", type=Path, nargs="+")
+    assessment = commands.add_parser("assess-bdd", help="verify a primary BDD result, its restart and controls")
+    assessment.add_argument("card", type=Path, metavar="CARD.toml")
+    assessment.add_argument("original", type=Path, metavar="ORIGINAL")
+    assessment.add_argument("--restart", type=Path, metavar="OUT",
+                            help="result of restarting ORIGINAL (the replay directory)")
+    assessment.add_argument("--control", type=Path, action="append", nargs=2, default=[],
+                            metavar=("OTHER.toml", "OTHER_OUT"), help="additional control, may be repeated")
+    integrals = commands.add_parser("compare-integrals", help="compare two quadratures on one fixed state")
+    integrals.add_argument("first", type=Path)
+    integrals.add_argument("second", type=Path)
+    tail = commands.add_parser("audit-free-tail", help="check the planned free field steps for violations and drift")
+    tail.add_argument("trajectory", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "verify-equilibrium":
             from .equilibrium import verify_equilibrium
-            value = verify_equilibrium(args.card, args.results)
+            value = verify_equilibrium(args.card, args.results, restart=args.restart)
+        elif args.command == "compare-field-trajectories":
+            from .field_comparison import compare_field_trajectories
+            value = compare_field_trajectories(args.direct_card, args.direct_result, args.trial_card, args.trial_result)
+        elif args.command == "compare-bdd":
+            from .equilibrium_bdd_sensitivity import compare_reports
+            value = compare_reports(args.reference, *args.trial)
+        elif args.command == "assess-bdd":
+            from .equilibrium_bdd_assess import assess_bdd
+            value = assess_bdd(args.card, args.original, restart=args.restart, controls=args.control)
+        elif args.command == "compare-integrals":
+            from .resolution import compare_integrals, read_integrals
+            value = compare_integrals(read_integrals(args.first), read_integrals(args.second))
+        elif args.command == "audit-free-tail":
+            from .free_tail import audit_free_tail
+            from .resolution import read_observations
+            record = read_observations(args.trajectory)
+            if record.keys() != {"first_step", "expected_steps", "rows"}:
+                raise ValueError("expected first_step, expected_steps and rows")
+            value = audit_free_tail(**record)
         elif args.command == "verify-series":
             from .verify import verify_series
             value = verify_series(args.results, figures=args.figures)

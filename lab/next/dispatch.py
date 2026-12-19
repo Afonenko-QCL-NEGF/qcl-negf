@@ -24,6 +24,24 @@ def safe(path):
     return path
 
 
+def field_rings(source):
+    card = source / "case.toml"
+    if not card.is_file():
+        raise ValueError("--cpus rings requires case.toml")
+    case = tomllib.loads(card.read_text(encoding="utf-8"))
+    rings = case.get("rings")
+    if (
+        case.get("schema") != "qcl-negf-equilibrium/v1"
+        or case.get("mode") != "field"
+        or type(rings) is not int
+        or rings < 1
+    ):
+        raise ValueError(
+            "--cpus rings requires a field case with a positive ring count"
+        )
+    return rings
+
+
 def prepare(
     source,
     target,
@@ -36,7 +54,10 @@ def prepare(
     check_bounds=False,
     opt_level=2,
 ):
-    if os not in ("LINUX", "WINDOWS") or min(cpus, memory, disk) < 1:
+    budgets = (memory, disk) if cpus == "rings" else (cpus, memory, disk)
+    if os not in ("LINUX", "WINDOWS") or any(
+        type(n) is not int or n < 1 for n in budgets
+    ):
         raise ValueError("Invalid platform or budget")
     if type(opt_level) is not int or opt_level not in range(4):
         raise ValueError("Julia opt_level must be an integer from 0 to 3")
@@ -51,6 +72,8 @@ def prepare(
         if path.is_symlink() or not (path.is_dir() or path.is_file()):
             raise ValueError(f"Non-regular input {path}")
         safe(path.name)
+    if cpus == "rings":
+        cpus = field_rings(source)
     files = sorted(path.name for path in source.iterdir())
     reserved = {
         "result",
@@ -142,6 +165,30 @@ def validate_inputs(target):
         if digest(target / name) != sha:
             raise ValueError(f"Changed input {name}")
     return tomllib.loads((target / "job.toml").read_text())
+
+
+def capacity(target, *, free_cpus, free_memory_mib, free_disk_kib, usable_memory_mib):
+    """Upper bound for identical requests on one partitionable machine."""
+    if any(
+        type(n) is not int or n < 0
+        for n in (free_cpus, free_memory_mib, free_disk_kib, usable_memory_mib)
+    ):
+        raise ValueError("Expected nonnegative integer capacities")
+    cfg = validate_inputs(target)
+    cpu, ram, disk = cfg["cpus"], cfg["memory_bytes"], cfg["disk_bytes"]
+    if any(type(n) is not int or n < 1 for n in (cpu, ram, disk)):
+        raise ValueError("Invalid frozen request")
+    limits = {
+        "cpus": free_cpus // cpu,
+        "slot_memory": free_memory_mib * 2**20 // ram,
+        "usable_memory": usable_memory_mib * 2**20 // ram,
+        "disk": free_disk_kib * 2**10 // disk,
+    }
+    return {
+        "request": {"cpus": cpu, "memory_bytes": ram, "disk_bytes": disk},
+        "limits": limits,
+        "upper_bound": min(limits.values()),
+    }
 
 
 def submit(target):
@@ -310,7 +357,13 @@ if __name__ == "__main__":
     prep.add_argument("source", type=Path)
     prep.add_argument("target", type=Path)
     prep.add_argument("--os", choices=("LINUX", "WINDOWS"), required=True)
-    for name in ("cpus", "memory", "disk"):
+    prep.add_argument(
+        "--cpus",
+        type=lambda x: x if x == "rings" else int(x),
+        required=True,
+        metavar="N|rings",
+    )
+    for name in ("memory", "disk"):
         prep.add_argument("--" + name, type=int, required=True)
     prep.add_argument("--julia")
     prep.add_argument("--check-bounds", action="store_true")
@@ -321,7 +374,15 @@ if __name__ == "__main__":
     check = commands.add_parser("verify")
     check.add_argument("target", type=Path)
     check.add_argument("--offline", action="store_true")
+    fit = commands.add_parser("capacity", help="upper bound for jobs on one machine")
+    fit.add_argument("target", type=Path)
+    for name in ("free-cpus", "free-memory-mib", "free-disk-kib", "usable-memory-mib"):
+        fit.add_argument("--" + name, type=int, required=True)
     values = vars(parser.parse_args())
-    {"prepare": prepare, "submit": submit, "status": status, "verify": verify}[
-        values.pop("action")
-    ](**values)
+    action = values.pop("action")
+    if action == "capacity":
+        print(json.dumps(capacity(**values)))
+    else:
+        {"prepare": prepare, "submit": submit, "status": status, "verify": verify}[
+            action
+        ](**values)

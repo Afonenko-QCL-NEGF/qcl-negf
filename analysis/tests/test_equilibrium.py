@@ -5,7 +5,8 @@ import json
 import numpy as np
 import pytest
 
-from qcl_negf_results.equilibrium import _acoustic, _current_profile, _execution, _gauss_audit, _la_guard, verify_equilibrium
+from qcl_negf_results.equilibrium import (_acoustic, _current_profile, _energy_contrast, _execution,
+                                          _gauss_audit, _gauss_flux, _la_guard, verify_equilibrium)
 from qcl_negf_results.transport import thermal_occupation
 
 
@@ -200,6 +201,43 @@ power_to_electrons_W_cm2=[0,0,0,0,0]
     return card, summary, j
 
 
+def test_energy_contrast_detects_a_sampled_peak_only():
+    for n in range(4, 15):
+        x = np.arange(n)
+        w = _energy_contrast(n)
+        assert w.sum() == w @ x == 0.
+        assert w[1] == -2 and w[-1] == n % 2
+        assert abs(w @ np.exp(-100*(x-1)**2)) > 1.99
+        assert abs(w @ np.exp(-1000*(x-1.5)**2)) < 1e-50
+
+
+def test_equilibrium_replays_energy_warning_and_rejects_forged_decisions(tmp_path):
+    card, summary, _ = _fixture(tmp_path)
+    text = summary.read_text() + """
+[resolution]
+method="energy_split_v1"
+off_grid="unverified"
+status="inconclusive"
+reasons=[]
+number_fraction=0.0
+profile_L1_fraction=0.0
+max_current_A_cm2=0.0
+spectral_by_ring=[0.0,0.0]
+"""
+    summary.write_text(text)
+    result = verify_equilibrium(card, tmp_path)
+    assert result["resolution"]["matrix_replay"]
+    assert "off_grid_equations" in result["unverified"]
+    for before, after in (("inconclusive", "passed"), ("unverified", "verified"),
+                          ("number_fraction=0.0", "number_fraction=-1.0"),
+                          ("profile_L1_fraction=0.0", "profile_L1_fraction=1e-5"),
+                          ("spectral_by_ring=[0.0", "spectral_by_ring=[0.1"),
+                          ("max_current_A_cm2=0.0", "max_current_A_cm2=nan")):
+        summary.write_text(text.replace(before, after))
+        with pytest.raises(ValueError):
+            verify_equilibrium(card, tmp_path)
+
+
 def test_equilibrium_replays_matrix_step_and_rejects_relabelled_summaries(tmp_path):
     card, summary, j = _fixture(tmp_path)
     report = verify_equilibrium(card, tmp_path)
@@ -275,6 +313,28 @@ def test_current_signed_extrema_on_nonuniform_faces_and_channel_cancellation():
         _current_profile({**row, "kms_current_A_cm2": np.zeros((4, 5))}, faces)
     with pytest.raises(ValueError, match="current cuts"):
         _current_profile(row, [0., 1., 1., 7.])
+
+
+def test_periodic_charge_floor_is_attained_at_fixed_density():
+    # Widths 1, 2, 1. The periodic matrix has the widths as its left
+    # null vector, even for this nonuniform dielectric and cell grid.
+    layers = [{"relative_permittivity": eps, "thickness": f"{width}e-9 m"}
+              for width, eps in ((1, 2.), (2, 4.), (1, 2.))]
+    p = {"L0_m": 1e-9, "E0_eV": 1., "cells": [1, 1, 1],
+         "resolved_physics": {"physical": {"layers": layers}}, "donor_cells_cm2": [0., 1e13, 1e13]}
+    profile = [.02, .10, .09]
+    b = 1.602176634e-19/(8.8541878128e-12*1e-9)*np.array([.02, 0., -.01])
+    operator = np.array([[4., -2., -2.], [-1., 2., -1.], [-2., -2., 4.]])
+    best = np.linalg.lstsq(operator, b, rcond=None)[0]*1e3
+    result = _gauss_flux(p, best, profile)
+    floor = result["r_P_charge_floor"]
+    assert floor > 0 and result["r_P"] == pytest.approx(floor, abs=1.e-13)
+    other = _gauss_flux(p, [0., 0., 0.], profile)
+    assert other["r_P_charge_floor"] == floor < other["r_P"]
+    neutral = _gauss_flux(p, best, [.01, .10, .09])
+    assert neutral["r_P_charge_floor"] < 1.e-14 < neutral["r_P"]
+    with pytest.raises(ValueError):
+        _gauss_flux(p, best, [.01, .10])
 
 
 def test_periodic_gauss_uses_both_half_cells_and_each_final_profile():
