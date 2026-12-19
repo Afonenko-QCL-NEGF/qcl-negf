@@ -309,12 +309,17 @@ class CycleTests(unittest.TestCase):
         )
         self.assertAlmostEqual(
             zero["difference_N0"],
-            s["attempts"][0]["first_violation"]["value"],
+            s["attempts"][0]["first_peak"]["value"],
             places=14,
         )
         self.assertEqual(
-            s["attempts"][0]["first_violation"]["criterion"], "zero_number_difference"
+            s["attempts"][0]["first_peak"]["criterion"], "zero_number_difference"
         )
+        first = s["attempts"][0]["first_violation"]
+        self.assertEqual(first["source"], "free_zero.checked_integrals")
+        self.assertEqual((first["step"], first["criterion"]), (0, "zero_direct_number"))
+        self.assertEqual(first["value"], abs(zero["initial"]["direct_number"] - 1))
+        self.assertEqual(s["attempts"][0]["zero_history"]["rows"], 6)
         self.assertEqual(s["plan"]["count"], 534)
         self.assertEqual(s["plan"]["unknown"]["physics_key"], 534)
         self.assertAlmostEqual(

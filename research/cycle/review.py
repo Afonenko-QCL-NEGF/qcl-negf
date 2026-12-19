@@ -215,6 +215,8 @@ def review(
                 "assessment",
                 "physical",
                 "first_violation",
+                "first_peak",
+                "zero_history",
                 "steps",
                 "primary_sha256",
                 "restart_sha256",
