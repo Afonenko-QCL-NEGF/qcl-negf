@@ -11,6 +11,11 @@ from qcl_negf_results.equilibrium import _read_modes
 _W = .019
 
 
+def _known_bound(*args, source):
+    assert source is None
+    return np.array([[[_W]]])
+
+
 def _case(shift=3, cut=False):
     """Три периода с двумя узлами и одной боковой орбиталью в каждом."""
     n, pad, guard, step = 64, 8, 32, .08
@@ -75,7 +80,7 @@ def test_mass_with_unresolved_real_poles(tmp_path, monkeypatch, shift):
     args, exact = _case(shift)
     t, cfg, _, files = args
     t["mode_endian"] = "little" if shift > 0 else "big"
-    monkeypatch.setattr(mass, "_bound", lambda *args: np.array([[[_W]]]))
+    monkeypatch.setattr(mass, "_bound", _known_bound)
     shapes = mass.mass_shapes(t, cfg)
     for name, shape in shapes.items():
         raw = files[name].astype("<c16" if shift > 0 else ">c16").tobytes(order="F")
@@ -101,7 +106,7 @@ def test_mass_with_unresolved_real_poles(tmp_path, monkeypatch, shift):
 
 def test_cut_h_breaks_pick_despite_correct_centre(monkeypatch):
     args, _ = _case(cut=True)
-    monkeypatch.setattr(mass, "_bound", lambda *args: np.array([[[_W]]]))
+    monkeypatch.setattr(mass, "_bound", _known_bound)
     report = mass.replay_mass(*args)
     row = report["rings"][0]
     assert report["status"] == "unresolved" and "upper" not in row
@@ -138,7 +143,7 @@ def test_card_absent_and_unresolved():
 
 def test_bad_centre(monkeypatch):
     args, _ = _case()
-    monkeypatch.setattr(mass, "_bound", lambda *args: np.array([[[_W]]]))
+    monkeypatch.setattr(mass, "_bound", _known_bound)
     args[-1]["bdd_mass_Y0"][0, 0, 0] += .001
     with pytest.raises(ValueError, match="BDD mass saved Y0"):
         mass.replay_mass(*args)
@@ -154,7 +159,7 @@ def test_wrong_shape(key):
 
 def test_wrong_minimum(monkeypatch):
     args, _ = _case()
-    monkeypatch.setattr(mass, "_bound", lambda *args: np.array([[[_W]]]))
+    monkeypatch.setattr(mass, "_bound", _known_bound)
     args[0]["matsubara"]["continuation"]["mass"]["minimum_psd"] += .001
     with pytest.raises(ValueError, match="BDD mass minimum_psd"):
         mass.replay_mass(*args)

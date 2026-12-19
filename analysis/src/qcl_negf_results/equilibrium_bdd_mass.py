@@ -80,11 +80,11 @@ def mass_shapes(t, cfg):
         raise ValueError(f"malformed BDD mass metadata: {e}") from e
 
 
-def _bound(p, cfg, measure, q, kt, rule):
+def _bound(p, cfg, measure, q, kt, rule, *, source=None):
     """W=K₀[I]+∑(e+a)Kd[I]. В _vertices термическая сумма уже включена."""
     stride, rem = divmod(rule["pad"], p["lo_steps"])
     _require(stride >= 1 and not rem, "BDD mass LO stride")
-    shifts, rough, alloy = _vertices(p, cfg, measure, q, kt, stride)
+    shifts, rough, alloy = _vertices(p, cfg, measure, q, kt, stride, source=source)
     eye = np.broadcast_to(np.eye(q.shape[1]), (cfg["rings"], 1, q.shape[1], q.shape[1]))
     width = (_sites(eye, *rough)+_sites(eye, *alloy))[:, 0]
     spatial = q @ q.T
@@ -255,7 +255,7 @@ def _replay_mass(t, cfg, measure, files):
     used = {key: files["bdd_used_"+key] for key in "rnphU"}
     q, ends, radius, _, _, _, live = _geometry(b, cfg, measure, files, used)
     rule = f["rule"]
-    width = _bound(t["passport"], cfg, measure, q, b["kT"], rule)
+    width = _bound(t["passport"], cfg, measure, q, b["kT"], rule, source=t.get("source_identity"))
     shape = (cfg["rank"], cfg["rank"], rule["length"], cfg["rings"])
     rings = []
     for k in range(cfg["rings"]):

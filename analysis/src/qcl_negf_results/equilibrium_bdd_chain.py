@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from .equilibrium import _E, _EPS, _HBAR, _require, _same, _values
+from .equilibrium_bdd_cells import cell_mass_bounds, cell_mass_report
 from .equilibrium_matsubara import _relative
 
 
@@ -325,6 +326,7 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
         _require(not shift and references and np.array_equal(used["U"], field["potential"]),
                  "BDD thermal probe state")
         rest = np.empty((nk, nz))
+        cell_bounds = []
         kms = closure = sigma_gap = 0.
         fb = _fermi((mu-real)/kt)
     capture = not shift and references and ("zero_rule" in field or zero_probe is not None)
@@ -370,6 +372,9 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
         if zero_probe is not None:
             # Вычитаем полную fA из L. Γ восстановлена обеими инжекциями.
             spec = spectral[centre]
+            if rule["y"] >= 1 and n >= 3:
+                cell_bounds.append(cell_mass_bounds(step/(2*np.pi)*spec, step*upper[centre],
+                                                    rule["y"], rule["first"], p["spin"]*wk[k]/dose))
             diff = l-f[:, None]*spec
             rest[k] = weight/dose*diff.sum(0)
             norm = np.maximum(1., abs(spec))
@@ -407,6 +412,8 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
     if zero_probe is not None:
         zero_probe.update(kms=kms, identity=closure, retarded=sigma_gap,
                           residual=rest.tolist(), direct=charge[2].tolist(), contour=by_ring.tolist())
+        if cell_bounds:
+            zero_probe["spectral_cell_mass"] = cell_mass_report(cell_bounds, rule)
     if spectral is not None and "zero_rule" in field:
         report["zero_measure"] = {k: v.ravel().tolist() for k, v in
                                   zip(("T", "D", "I", "FA"), (*charge, fa), strict=True)}

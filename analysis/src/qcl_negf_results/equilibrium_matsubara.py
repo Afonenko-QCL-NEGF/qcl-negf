@@ -738,7 +738,7 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=No
     if "control" in b:
         extra, kwargs = _control(b["control"], chain, u, mu, grid, indices, kt, g, used)
     operator = verify_matsubara_scattering(p, cfg, measure, q, g, fresh, indices=indices,
-                                           omega=omega, kT=kt, applied=used, **kwargs)
+                                           omega=omega, kT=kt, applied=used, source=t.get("source_identity"), **kwargs)
     # Условие последнего шага проверяем отдельно от прохождения всей истории.
     # Вклад Σ здесь получен полным независимым действием оператора на сохранённую G.
     checked = operator["fixed_point_residuals"]

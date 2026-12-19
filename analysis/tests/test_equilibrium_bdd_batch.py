@@ -6,7 +6,7 @@ import test_equilibrium_bdd_export as sample
 from test_equilibrium_bdd_assess import _cli, _program
 
 from qcl_negf_results.equilibrium_bdd_batch import review_bdd
-from qcl_negf_results.equilibrium_bdd_decision import decide_field
+from qcl_negf_results.equilibrium_bdd_decision import decide_field, zero_charge_metrics
 
 
 exported = sample.exported
@@ -36,6 +36,7 @@ def test_manifest_reads_primary_restart_and_control(exported, tmp_path, monkeypa
     assert report["counts"]["balanced_pairs"] == 1
     assert attempt["files"] == "not_reported" and attempt["assessment"] == "matrices"
     assert attempt["physical"] == "rejected" and attempt["first_violation"]["unit"] == "N0"
+    assert attempt["first_violation"] == attempt["first_peak"]
     assert [c["kind"] for c in attempt["controls"]] == ["restart", "incomparable"]
     assert not attempt["restart_conflicts"] and "restart" not in attempt["uncertainty"]["missing"]
     assert attempt["uncertainty"]["missing_refinements"] and not attempt["observed_refinements"]
@@ -77,6 +78,7 @@ def test_partial_archive_does_not_transfer_solver_verdict(tmp_path):
     first = review_bdd([checks, checks, report])
     assert first["counts"]["attempts"] == 1
     assert first["attempts"][0]["first_violation"] == dict(source="pass1", criterion="zero_charge", step=None)
+    assert first["attempts"][0]["first_peak"] is None
     summary = review_bdd([report, saved, checks])
     assert summary["accepted"] == 0 and summary["total"] == 1
     assert summary["fields"]["p"]["linked"] and summary["fields"]["p"]["physical"] == "unknown"
@@ -86,6 +88,21 @@ def test_partial_archive_does_not_transfer_solver_verdict(tmp_path):
     assert item["first_violation"] is None and item["uncertainty"]["continuum_error_bounds"] is None
     assert "restart" in item["uncertainty"]["missing"]
     assert review_bdd([report])["sensitivity"]["unlinked"] == ["grid"]
+
+
+def test_zero_charge_first_step_uses_guard_and_keeps_later_peak():
+    def row(value):
+        return dict(number=1., direct_number=1.+value, direct_difference=value)
+
+    near = row(1.5e-10)
+    assert zero_charge_metrics([near])[1] is None
+    peaks, first = zero_charge_metrics([near, row(3e-6), near, near, near, row(7e-6)])
+    assert first["criterion"] == "zero_direct_number" and first["step"] == 1
+    assert first["value"] == abs(1.-row(3e-6)["direct_number"])
+    assert first["limit"] == first["replay_guard"] == 1e-10 and first["unit"] == "N0"
+    assert peaks["zero_direct_number"]["step"] == 5
+    assert peaks["zero_number_difference"]["replay_guard"] == 2e-10
+    assert peaks["zero_profile_L1"]["value"] == 7e-6
 
 
 @pytest.mark.parametrize(("damage", "message"), [

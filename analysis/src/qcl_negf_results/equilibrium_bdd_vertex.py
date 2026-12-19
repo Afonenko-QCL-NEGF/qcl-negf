@@ -162,7 +162,7 @@ def _measure_vertex(t, cfg, measure, files, used, fresh, green, currents):
     geometry = _geometry(b, cfg, measure, files, used)
     q = geometry[0]
     weights = _split(rule, mu, kt)
-    vertices = _vertices(p, cfg, measure, q, kt, stride)
+    vertices = _vertices(p, cfg, measure, q, kt, stride, source=t.get("source_identity"))
     routed = _routed(q, vertices, rule, weights, green)
     power = None
     if "vertex_power" in b["continuation"]:

@@ -59,6 +59,12 @@ def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, contr
                    summary_sha256=report["summary_sha256"], input_sha256=report["input_sha256"],
                    free_target=report["free_target"], numerical_free_count=field["numerical_free_count"],
                    free_count=field["free_count"], first_imbalance=field.get("first_imbalance"))
+        if "impurity_angular_order" in report.get("operator", {}):
+            row["impurity_angular_order"] = report["operator"]["impurity_angular_order"]
+        if "thermal_window" in field.get("free_zero", {}):
+            row["thermal_window"] = field["free_zero"]["thermal_window"]
+        if "spectral_cell_mass" in field.get("zero_replay", {}):
+            row["spectral_cell_mass"] = field["zero_replay"]["spectral_cell_mass"]
         if "free_chain" in field:
             row.update(free_chain=field["free_chain"], free_chain_sha256=_hash(field["free_chain"]))
         if first != len(readings):

@@ -13,6 +13,7 @@ from .equilibrium_bdd_history import (
 from .equilibrium_bdd_kms import _minimum, _relative
 from .equilibrium_bdd_optical import check_optical, compare_optical, optical_failures
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _POWER, _gap
+from .equilibrium_bdd_thermal import thermal_window
 from .equilibrium_matsubara import _poisson
 
 _ARRAYS = ("T", "D", "I", "FA")
@@ -190,6 +191,7 @@ def verify_free_zero(t, cfg):
     summary = _summary(rows)
     _require(identical(summary, {k: v[k] for k in v.keys()-{"initial", "history"}}), "BDD free zero summary")
     return dict(summary, reported_status=summary["status"], integral_agrees=agrees,
+                thermal_window=thermal_window(t, cfg),
                 direct_r_P_charge_floor=floors, checked_integrals=integrals, replayed_steps=0)
 
 
@@ -242,11 +244,12 @@ def compare_zero(saved, measured):
     return _decision(saved) == _decision(measured)
 
 
-def repeated_zero(source, target, cfg):
-    """Два полных отчёта. Если исходный процесс оборван до измерений, их сравнить нельзя."""
+def verify_repeated_zero(source, target, cfg):
+    """Вернуть повторно измеренные исходные интегралы и сверку двух полных отчётов."""
     original = source["matsubara"]["continuation"]["bridge"]["free_zero"]
     current = target["bridge"]["free_zero"]
-    ok = verify_free_zero(source, cfg)["integral_agrees"]
+    measured = verify_free_zero(source, cfg)
+    ok = measured["integral_agrees"]
     raw = []
     for a, b in zip([original["initial"], *original["history"]],
                     [current["initial"], *current["history"]], strict=True):
@@ -259,4 +262,9 @@ def repeated_zero(source, target, cfg):
     out = dict(repeated_zero_agrees=ok)
     if "optical" in current["initial"]:
         out["repeated_optical_relative_disagreements"] = raw
-    return out
+    return measured, out
+
+
+def repeated_zero(source, target, cfg):
+    """Если исходный процесс оборван до измерений, отчёты сравнить нельзя."""
+    return verify_repeated_zero(source, target, cfg)[1]

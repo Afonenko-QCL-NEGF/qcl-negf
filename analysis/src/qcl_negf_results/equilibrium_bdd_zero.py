@@ -30,7 +30,7 @@ def _lower_only(t, cfg, measure, files):
     rule = dict(field["rule"], y=0.)
     pad = rule["pad"]
     z, g, _, _ = _dyson(b, files, u, rule, used)
-    vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride)
+    vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=t.get("source_identity"))
     fresh = _fresh(files, vertices, pad, mu, kt, np.asarray(b["omega"]), z, g)
     return _lower(used, fresh, g[:, pad:-pad].transpose(2, 3, 1, 0))
 
@@ -91,7 +91,7 @@ def _bridge(t, cfg, measure, files, *, anchor=None, zero_probe=None):
     vertices = None
     if audit:
         _, stride, _, kt = _grid(zero, measure)
-        vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride)
+        vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=t.get("source_identity"))
     actual = field_fresh(zero, cfg, measure, files, vertices=vertices, **green)
     if audit:
         # Отдельно обе вероятности, включая полосы LO на двух концах.
@@ -174,6 +174,8 @@ def replay_zero(t, cfg, measure, files):
               and (bridge is None or bridge["passed"] is f["bridge"]["passed"]))
     out = dict(lower=lower, bridge=bridge, agrees=agrees)
     if bridge is not None:
+        if "spectral_cell_mass" in probe:
+            out["spectral_cell_mass"] = probe.pop("spectral_cell_mass")
         out["fermi_anchor"] = probe
     if relative is not None:
         out["optical_relative_agrees"] = relative

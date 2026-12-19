@@ -1,5 +1,6 @@
 """Шесть измерений нуля БДД. Сохранённые профили и полное повторение опоры."""
 from copy import deepcopy
+import json
 import shutil
 import tomllib
 
@@ -9,7 +10,8 @@ from test_equilibrium_bdd_export import (
 )
 
 from qcl_negf_results.equilibrium import _measure
-from qcl_negf_results.equilibrium_bdd_batch import review_zero_pair
+from qcl_negf_results.equilibrium_bdd_assess import assess_bdd
+from qcl_negf_results.equilibrium_bdd_batch import review_bdd, review_zero_pair
 from qcl_negf_results.equilibrium_bdd_free_zero import _decision, _summary, verify_free_zero, zero_rule
 from qcl_negf_results.equilibrium_bdd_zero import _bridge
 
@@ -62,6 +64,16 @@ def published(exported, tmp_path_factory):
     return root
 
 
+def _resume_free(published, trial):
+    _resume(published, trial)
+    t = _read(trial)
+    f = t["matsubara"]["continuation"]
+    f["history"].append(dict(f["history"][-1], step=6, free_count=5))
+    f["free_count"] = 5
+    (trial/"summary.toml").write_bytes(_toml(t))
+    return t
+
+
 def test_public_free_zero_and_restart(published, trial):
     checked = _verify(published)
     result = checked["continuation"]
@@ -69,26 +81,39 @@ def test_public_free_zero_and_restart(published, trial):
     assert probe["status"] == "conditional" and probe["residual_L1"] < 1e-10
     assert probe["direct_L1"] > 1e-10 and "gauss" in probe
     z = result["free_zero"]
+    cells = result["zero_replay"]["spectral_cell_mass"]
+    assert cells["diagnostic_only"] and cells["step"] == 0
+    assert len(cells["rings"]) == _read(published)["configuration"]["rings"]
     assert z["reported_status"] == z["status"] == "charge_disagreement"
     assert z["anchor_agrees"] and z["integral_agrees"] and z["replayed_steps"] == 0
     assert z["numerical_passed"] and not z["charge_passed"]
     assert z["free_count"] == z["measured_count"] == z["passed_count"] == 5
     assert z["first_failed_step"] == 0 and z["first_failure"] == "direct_number"
     assert z["field_start"] == "anchor" and not z["passed"] and z["physical_validation"] == "pending"
-    _resume(published, trial)
-    t = _read(trial)
-    f = t["matsubara"]["continuation"]
-    f["history"].append(dict(f["history"][-1], step=6, free_count=5))
-    f["free_count"] = 5
-    (trial/"summary.toml").write_bytes(_toml(t))
+    t = _resume_free(published, trial)
     restarted = _verify(trial, restart=published)
     assert restarted["fermi_measure"]["anchor"] == probe
     out = restarted["continuation"]
     assert out["repeated_zero_agrees"] and out["free_zero"] == z
+    assert out["zero_replay"]["spectral_cell_mass"] == cells
     quick = review_zero_pair(published/"summary.toml", trial/"summary.toml")
     assert quick["diagnostic_only"] and quick["rows"] == 6
     assert quick["first_charge_failure"] == z["first_charge_failure"]
     assert quick["initial"] == z["checked_integrals"][0]
+    assert quick["thermal_window"] == z["thermal_window"]
+    assert quick["thermal_window"]["diagnostic_only"]
+    for key, error in (("y", "BDD contour reference"), ("kT", "contour thermal energy"),
+                       ("source", "BDD zero pair reference")):
+        altered = deepcopy(t)
+        if key == "source":
+            altered["source_identity"]["core"]["source_tree_sha256"] = "1" * 64
+        elif key == "kT":
+            altered["matsubara"]["kT"] *= 1.01
+        else:
+            altered["matsubara"]["continuation"]["rule"][key] += .1
+        (trial/"summary.toml").write_bytes(_toml(altered))
+        with pytest.raises(ValueError, match=error):
+            review_zero_pair(published/"summary.toml", trial/"summary.toml")
     # На исходном шаге 4 подменяем только поток, обновив внешний SHA.
     source = trial/"origin"
     shutil.copytree(published, source)
@@ -102,6 +127,30 @@ def test_public_free_zero_and_restart(published, trial):
         review_zero_pair(published/"summary.toml", trial/"summary.toml")
     with pytest.raises(ValueError, match="zero flux"):
         _verify(trial, restart=source)
+
+
+def test_paired_history_checks_archived_peaks(published, trial, tmp_path):
+    _resume_free(published, trial)
+    assessment = assess_bdd(published/"input.toml", published, restart=trial)
+    path = tmp_path/"assessment.json"
+    path.write_text(json.dumps(assessment))
+    a, b = published/"summary.toml", trial/"summary.toml"
+    single, = review_bdd([path, a])["attempts"]
+    assert single["first_violation"] == single["first_peak"]
+    assert "zero_history" not in single
+    pair, = review_bdd([path, a, b])["attempts"]
+    assert pair["first_peak"] == single["first_peak"]
+    assert pair["zero_history"] == dict(rows=6, first_charge_failure=dict(step=0, reason="direct_number"))
+    assert pair["first_violation"]["source"] == "free_zero.checked_integrals"
+    assert pair["first_violation"]["criterion"] == "zero_direct_number"
+    assert pair["physical"] == single["physical"] == "rejected"
+    # Меняем шаг максимума без изменения вердикта.
+    assessment["physical_decision"]["metrics"]["zero_direct_number"]["step"] = 5
+    if assessment["comparison"] is not None:
+        assessment["comparison"]["physical_decision"] = assessment["physical_decision"]
+    path.write_text(json.dumps(assessment))
+    with pytest.raises(ValueError, match="zero metrics disagree"):
+        review_bdd([path, a, b])
 
 
 def test_decisions(published):

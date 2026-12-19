@@ -68,7 +68,7 @@ def _fermi(x):
     return .5-.5*np.tanh(.5*x)
 
 
-def _vertices(p, cfg, measure, frame, kt, stride):
+def _vertices(p, cfg, measure, frame, kt, stride, *, source=None):
     """Фиксированные ядра двух линий. Входное кольцо взвешивается один раз."""
     raw = p["resolved_physics"]["physical"]
     edges, _, step, wk = measure
@@ -76,7 +76,7 @@ def _vertices(p, cfg, measure, frame, kt, stride):
     k = np.asarray(p["k_nm_inv"])*scale
     x, widths = (edges[1:]+edges[:-1])/(2*scale), np.diff(edges)/scale
     _require(0 <= p["acoustic"]["shifts"] <= p["lo_steps"], "contour acoustic shifts")
-    ii, probes, strength, angular = _elastic(p, raw, x, widths, frame, k, cfg["angles"])
+    ii, probes, strength, angular = _elastic(p, raw, x, widths, frame, k, cfg["angles"], source=source)
     shifts, active = [], []
 
     def store(m, kernel):
@@ -324,7 +324,7 @@ def verify_contour(root, t, cfg, measure, files):
         shape = (cfg["rank"], cfg["rank"], n, cfg["rings"])
         u = _values(t["hartree_meV"], (len(measure[1]),))/(p["E0_eV"]*1e3)
         contour = b["contour"]
-        vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride)
+        vertices = _vertices(p, cfg, measure, files["bdd_frame"], kt, stride, source=t.get("source_identity"))
         records = [_rule(i, p, b, measure, files, u, mu, kt, rule, shape, vertices)
                    for i, rule in enumerate(contour["rules"], 1)]
         rows, rings = zip(*records, strict=True)

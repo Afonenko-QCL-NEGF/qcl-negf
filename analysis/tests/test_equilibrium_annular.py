@@ -109,6 +109,45 @@ def test_radial_nodes_must_lie_in_their_cells():
                        ([0., 1.], [0., 1.]), ([0., 1.], [1.])):
         with pytest.raises(ValueError):
             annular_faces(k, weights)
+
+
+@pytest.mark.parametrize("core,runner,order", [
+    ("eef9a99163f2ad29a9ba8df3721d638db544b206e3c1ab661cca4bb9bd05d4b5",
+     "17a11cadd6d0684772bfaa627b2fcc72bebb173ea63554f5703bf1be258540eb", 24),
+    ("0e9584a35aecfa270b1e68a228ce8fbaadf8b7bb78f55f61ac2369e69d5fec22",
+     "424957f3f4860ceb44f2e0c5b9931151b4c3ad36bc191394e4f374fd2e7b3f8a", 32),
+])
+def test_archived_impurity_angular_rule(core, runner, order):
+    source = dict(core=dict(source_tree_sha256=core), runner=dict(source_tree_sha256=runner))
+    sample = _case()
+    checked = ms.verify_matsubara_scattering(**sample, source=source)
+    assert checked["impurity_angular_order"] == order
+    assert "impurity_angular_order" not in ms.verify_matsubara_scattering(**sample)
+    p, raw, x, widths, _ = _slab()
+    k = np.array([0., .25, .5])
+    args = (p, raw, x, widths, np.eye(3), k, 8)
+    node, *rough = ms._elastic(*args)
+    grid, *again = ms._elastic(*args, source=source)
+    for before, after in zip(rough, again, strict=True):
+        np.testing.assert_array_equal(before, after)
+    np.testing.assert_array_equal(node[0], grid[0])
+    np.testing.assert_array_equal(grid.swapaxes(0, 1), grid)
+    assert np.linalg.eigvalsh(grid).min() >= -1e-12*np.max(abs(grid))
+    # Контроль другой заменой переменной φ = πt³, включая совпадающие радиусы.
+    z, w = np.polynomial.legendre.leggauss(96)
+    t = (1+z)/2
+    dist = abs(x[:, None]-x[:2])
+    strength = _E*np.sqrt([1e14, 2e14])/(2*_EPS0*12*.2)
+    for i, j in ((1, 1), (1, 2), (2, 2)):
+        q = np.abs(k[i]-k[j]*np.exp(1j*np.pi*t**3))[:, None, None]
+        amplitude = np.exp(-q*dist)*strength/(q+.4)
+        expected = np.einsum("q,qis,qjs->ij", 1.5*w*t*t, amplitude, amplitude)
+        np.testing.assert_allclose(grid[i, j], expected, rtol=1e-12)
+        assert np.linalg.norm(expected-node[i, j]) > 1e-4*np.linalg.norm(expected)
+    assert ms._impurity_order(dict(p, impurity_radial="cell_pair"), source) is None
+    assert ms._impurity_order(p, dict(source, core=dict(source_tree_sha256="0"*64))) is None
+    with pytest.raises(ValueError, match="unverified impurity angle"):
+        ms._elastic(*args, source=dict(source, runner=dict(source_tree_sha256="0"*64)))
     with pytest.raises(ValueError, match="radial bounds"):
         annular_transfer([0., 1., 1.], 0, 1)
 

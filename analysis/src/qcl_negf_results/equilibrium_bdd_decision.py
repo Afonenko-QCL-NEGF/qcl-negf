@@ -42,6 +42,18 @@ def _check(evidence, name, value, limit, guard, unit, step):
                               step=step, unit=unit)
 
 
+def zero_charge_metrics(integrals):
+    """Максимумы четырёх метрик и первое превышение с учётом ошибки повтора."""
+    peaks, first = {}, None
+    for i, row in enumerate(integrals):
+        for name, value, guard in _charge(row):
+            key = "zero_"+name
+            _check(peaks, key, value, 1e-10, guard, "N0", i)
+            if first is None and value > peaks[key]["limit"]+guard:
+                first = dict(peaks[key], criterion=key, source="free_zero.checked_integrals")
+    return peaks, first
+
+
 def _zero(f, evidence, missing):
     z = f.get("free_zero", {})
     replay = f.get("zero_replay", {})
@@ -80,9 +92,8 @@ def _zero(f, evidence, missing):
         missing.add("zero_free_equations")
     # Опора и пять шагов без смешивания. Суммы восстановлены из записанных
     # профилей I и T до суммы по кольцам. Сами G пяти шагов в файле отсутствуют.
-    for i, row in enumerate(integrals):
-        for name, value, guard in _charge(row):
-            _check(evidence, "zero_"+name, value, 1e-10, guard, "N0", i)
+    peaks, _ = zero_charge_metrics(integrals)
+    evidence.update(peaks)
 
 
 def _step(r, step, evidence, missing):

@@ -23,6 +23,38 @@ from .equilibrium_annular import annular_faces, annular_transfer
 _BLOCK_LIMIT = 1e-12
 _CHANNEL_LIMIT = 1e-10
 
+# В этих двух архивных сборках порядок II был значением по умолчанию в Solver.
+# На карточке angles по-прежнему задаёт общий азимут LO и IFR. Индексируем
+# только по проверенной паре SHA исходников, без привязки к полю или сетке.
+_ARCHIVE_II = {
+    # df0cd838
+    "eef9a99163f2ad29a9ba8df3721d638db544b206e3c1ab661cca4bb9bd05d4b5":
+        ("17a11cadd6d0684772bfaa627b2fcc72bebb173ea63554f5703bf1be258540eb", 24),
+    # f1f501d1
+    "0e9584a35aecfa270b1e68a228ce8fbaadf8b7bb78f55f61ac2369e69d5fec22":
+        ("424957f3f4860ceb44f2e0c5b9931151b4c3ad36bc191394e4f374fd2e7b3f8a", 32),
+}
+
+
+def _impurity_order(p, source):
+    if source is None:
+        return None
+    known = _ARCHIVE_II.get(source["core"]["source_tree_sha256"])
+    if known is None:
+        return None
+    runner, order = known
+    _require(source["runner"]["source_tree_sha256"] == runner, "unverified impurity angle implementation")
+    if p.get("impurity_radial", "node") == "node" and p["angular_method"] == "uniform":
+        return order
+    return None
+
+
+def _impurity_angles(order):
+    # Интеграл dφ/π от 0 до π при φ = πu². Мера по радиусу применяется отдельно.
+    nodes, weights = np.polynomial.legendre.leggauss(order)
+    u = (nodes+1)/2
+    return np.sin(.5*np.pi*u*u), weights*u
+
 
 def _pairs(k, count, *, midpoints=False):
     """Азимуты всего круга для статических вершин, середины [0,π] для LA."""
@@ -65,7 +97,7 @@ def _interfaces(p, raw, x, widths, frame):
     return probes, strength, length
 
 
-def _elastic(p, raw, x, widths, frame, k, angles):
+def _elastic(p, raw, x, widths, frame, k, angles, *, source=None):
     probes, strength, length = _interfaces(p, raw, x, widths, frame)
     rough = p["roughness"]
     _require(rough in ("gaussian", "exponential"), "Matsubara IFR model")
@@ -81,20 +113,27 @@ def _elastic(p, raw, x, widths, frame, k, angles):
     mode = p.get("impurity_radial", "node")
     _require(mode in ("node", "cell_pair"), "impurity radial rule")
     faces = annular_faces(k, p["radial_weights"]) if mode == "cell_pair" else None
+    order = _impurity_order(p, source)
+    if order is not None:
+        sine, angular = _impurity_angles(order)
     for i, j, q in _pairs(k, angles):
         t = (length*q)**2
         form = np.exp(-t/4) if rough == "gaussian" else 2/(1+t)**1.5
         weights[i, j] = weights[j, i] = np.mean(form)
         # Шероховатость остаётся на узлах. Только матрицу II усредняем
         # по площадям двух колец. Вес партнёра применяется позже, один раз.
+        transfer = None
         if faces is not None:
             q, transfer = annular_transfer(faces, i, j)
+        elif order is not None and k[i]*k[j] != 0:
+            q = np.hypot(k[i]-k[j], 2*math.sqrt(k[i]*k[j])*sine)
+            transfer = angular
         amplitude = np.exp(-q[:, None, None]*dist)*np.sqrt(dose[sites])
         amplitude *= (strength_ii/(q+screening))[:, None, None]
-        if faces is not None:
+        if transfer is not None:
             amplitude *= np.sqrt(transfer)[:, None, None]
         vertices = amplitude.swapaxes(0, 1).reshape(len(x), -1)
-        impurity[i, j] = impurity[j, i] = vertices @ vertices.T/(len(q) if faces is None else 1)
+        impurity[i, j] = impurity[j, i] = vertices @ vertices.T/(len(q) if transfer is None else 1)
     return impurity, probes, strength, weights
 
 
@@ -211,7 +250,7 @@ def _spatial(g, frame, kernel, wk):
     return result
 
 
-def _replay(p, cfg, measure, frame, g, dest, indices, target, kT):
+def _replay(p, cfg, measure, frame, g, dest, indices, target, kT, *, source=None):
     from .equilibrium_matsubara import interpolation
 
     raw = p["resolved_physics"]["physical"]
@@ -222,7 +261,7 @@ def _replay(p, cfg, measure, frame, g, dest, indices, target, kT):
     widths = np.diff(faces)/scale
     alloy = _sites(dest, frame, _alloy(p, raw, widths), wk[None])
     yield "alloy", np.broadcast_to(alloy, dest.shape)
-    ii, probes, strength, angular = _elastic(p, raw, x, widths, frame, k, cfg["angles"])
+    ii, probes, strength, angular = _elastic(p, raw, x, widths, frame, k, cfg["angles"], source=source)
     yield "IFR", _sites(dest, probes, strength, angular*wk)
     yield "impurity", _spatial(dest, frame, ii, wk)
 
@@ -283,7 +322,7 @@ def _sources(data, shape):
 
 
 def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
-            control_indices, control_green, control_sink):
+            control_indices, control_green, control_sink, source):
     from .equilibrium_matsubara import _relative
 
     rule = _impurity_mode(cfg, p)
@@ -328,7 +367,7 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
         dest, target = np.concatenate((g, cg), axis=1), np.r_[indices, controls]
         extra = np.empty((*cshape, len(_CHANNELS)), dtype=complex, order="F")
     residuals, peaks, fixed = {}, {}, {}
-    for name, result in _replay(p, cfg, measure, frame, g, dest, indices, target, kT):
+    for name, result in _replay(p, cfg, measure, frame, g, dest, indices, target, kT, source=source):
         channel = _CHANNELS.index(name)
         saved = fresh[..., channel].transpose(3, 2, 0, 1)
         residuals[name], peaks[name] = _residual(name, result[:, :n], saved)
@@ -342,7 +381,9 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
     if extra is not None:
         _require(np.isfinite(extra).all(), "Matsubara control sources")
         control_sink(extra)
+    order = _impurity_order(p, source)
     return {"checked_channels": _CHANNELS.copy(), "unchecked_channels": [],
+            **({"impurity_angular_order": order} if order is not None else {}),
             **({"impurity_radial": rule} if "impurity_radial" in cfg else {}),
             "channel_residuals": residuals, "channel_block_max": peaks,
             "channel_limit": _CHANNEL_LIMIT, "block_limit": _BLOCK_LIMIT,
@@ -351,7 +392,7 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
 
 
 def verify_matsubara_scattering(p, cfg, measure, frame, green, fresh, *, indices, omega, kT, applied=None,
-                                control_indices=None, control_green=None, control_sink=None):
+                                control_indices=None, control_green=None, control_sink=None, source=None):
     """Сверить свежую Σ с действием на G после штатной проверки паспорта и меры.
 
     Оси входа r × r × nω × nk. У fresh добавлена ось каналов в порядке
@@ -362,6 +403,6 @@ def verify_matsubara_scattering(p, cfg, measure, frame, green, fresh, *, indices
     """
     try:
         return _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
-                       control_indices, control_green, control_sink)
+                       control_indices, control_green, control_sink, source)
     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as error:
         raise ValueError(f"malformed Matsubara scattering input: {error}") from error

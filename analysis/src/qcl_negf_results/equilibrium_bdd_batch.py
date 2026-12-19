@@ -7,12 +7,15 @@ import json
 from pathlib import Path
 import tomllib
 
-from .equilibrium import _require
+from .equilibrium import _measure, _require
 from .equilibrium_bdd_assess import assess_bdd
-from .equilibrium_bdd_decision import MISSING_BY_CONTRACT, _REFINEMENTS, classify_metrics
+from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_decision import MISSING_BY_CONTRACT, _REFINEMENTS, classify_metrics, zero_charge_metrics
 from .equilibrium_bdd_evidence import audit_attempts, validate_metrics
-from .equilibrium_bdd_free_zero import repeated_zero, verify_free_zero
+from .equilibrium_bdd_field import _reference
+from .equilibrium_bdd_free_zero import verify_free_zero, verify_repeated_zero
 from .equilibrium_bdd_record import _digest
+from .equilibrium_contour import _grid
 from .resolution import read_observations
 
 
@@ -21,7 +24,19 @@ def review_zero_pair(primary, replay):
     data = [path.read_bytes() for path in (primary, replay)]
     hashes = [hashlib.sha256(raw).hexdigest() for raw in data]
     source, target = (tomllib.loads(raw.decode("utf-8")) for raw in data)
-    _require(target["restart_sha256"] == hashes[0], "BDD zero restart source")
+    pair = _zero_pair(source, target, hashes[0])
+    if pair is None:
+        return None
+    measured, _ = pair
+    first = measured["checked_integrals"][0]
+    return dict(summaries=hashes, rows=len(measured["checked_integrals"]), initial=first,
+                difference_N0=abs(first["number"]-first["direct_number"]),
+                thermal_window=measured["thermal_window"],
+                first_charge_failure=measured["first_charge_failure"], diagnostic_only=True)
+
+
+def _zero_pair(source, target, primary_sha256):
+    _require(target["restart_sha256"] == primary_sha256, "BDD zero restart source")
     cfg = source["configuration"]
     _require(cfg == target["configuration"] and source["passport"] == target["passport"]
              and source["input_sha256"] == target["input_sha256"], "BDD zero pair input")
@@ -30,14 +45,49 @@ def review_zero_pair(primary, replay):
     if not any(available):
         return None
     _require(all(available) and not fields[0]["resume"] and fields[1]["resume"], "BDD zero pair roles")
-    # repeated_zero повторно интегрирует исходную сводку и сверяет все строки повтора.
-    measured = verify_free_zero(target, cfg)
-    _require(measured["integral_agrees"] and repeated_zero(source, fields[1], cfg)["repeated_zero_agrees"],
-             "BDD zero pair disagrees")
-    first = measured["checked_integrals"][0]
-    return dict(summaries=hashes, rows=len(measured["checked_integrals"]), initial=first,
-                difference_N0=abs(first["number"]-first["direct_number"]),
-                first_charge_failure=measured["first_charge_failure"], diagnostic_only=True)
+    # Граница тепловой суммы зависит от самой сетки. Сравнения строк
+    # недостаточно, если одновременно заменены параметры обоих контуров.
+    measure = _measure(cfg, source["passport"])
+    for t, f in zip((source, target), fields, strict=True):
+        _, stride, mu, _ = _grid(t, measure)
+        _reference(t, f, stride*cfg["field_stride"], mu, len(measure[1]))
+    _require(source["source_identity"] == target["source_identity"] and
+             fields[0]["rule"] == fields[1]["rule"] and fields[0]["mu"] == fields[1]["mu"] and
+             source["matsubara"]["kT"] == target["matsubara"]["kT"], "BDD zero pair reference")
+    replay = verify_free_zero(target, cfg)
+    primary, check = verify_repeated_zero(source, fields[1], cfg)
+    _require(replay["integral_agrees"] and check["repeated_zero_agrees"], "BDD zero pair disagrees")
+    return primary, replay
+
+
+def _zero_history(item, summaries, assessments):
+    """Уточнить время отказа без переноса вердикта из одних только профилей."""
+    key, restart = item["primary_sha256"], item["restart_sha256"]
+    if key not in summaries or restart not in summaries:
+        return
+    pair = _zero_pair(summaries[key], summaries[restart], key)
+    if pair is None:
+        return
+    primary, replay = pair
+    rows = primary["checked_integrals"]
+    item["zero_history"] = dict(rows=len(rows), first_charge_failure=primary["first_charge_failure"])
+    peaks, first = zero_charge_metrics(rows)
+    if key in assessments:
+        metrics = assessments[key][0]["physical_decision"].get("metrics", {})
+        saved = {k: v for k, v in metrics.items() if k.startswith("zero_")}
+        if not saved:
+            return
+        _require(identical(peaks, saved), "BDD zero metrics disagree")
+        # Нельзя заменять более раннюю причину на самой опоре.
+        if not first or first["criterion"] not in item["confirmed"] or item["restart_conflicts"]:
+            return
+        if item["first_peak"]["criterion"].startswith("anchor_"):
+            return
+    elif (item.get("first_violation") or {}).get("criterion") != "zero_charge":
+        return
+    _, second = zero_charge_metrics(replay["checked_integrals"])
+    if first and second and all(first[k] == second[k] for k in ("step", "criterion")):
+        item["first_violation"] = first
 
 
 def _cases(path, batch):
@@ -151,7 +201,7 @@ def _decision(report):
                        missing_refinements=missing, refinement_consistency=consistency,
                        continuum_error_bounds=(consistency or {}).get("continuum_error_bounds"),
                        mass=decision.get("mass"))
-    return dict(physical=decision["verdict"], confirmed=confirmed, first_violation=first,
+    return dict(physical=decision["verdict"], confirmed=confirmed, first_violation=first, first_peak=first,
                 restart_conflicts=decision.get("restart_conflicts", []),
                 observed_refinements=observed, uncertainty=uncertainty)
 
@@ -312,6 +362,8 @@ def review_bdd(paths, *, allow_matrices=True):
         for item in attempts:
             item.setdefault("uncertainty", dict(missing=["independent_read"], continuum_error_bounds=None))
         audit_attempts(attempts, assessments, summaries, evidence)
+        for item in attempts:
+            _zero_history(item, summaries, assessments)
     except (KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as error:
         raise ValueError(f"invalid BDD evidence: {error}") from error
     _require(attempts or comparisons or fields, "no BDD evidence")
@@ -323,6 +375,7 @@ def review_bdd(paths, *, allow_matrices=True):
     for item in attempts:
         item.setdefault("physical", "unknown")
         item.setdefault("first_violation", None)
+        item.setdefault("first_peak", None)
         counts[item["physical"]] += 1
         counts["verified_files"] += item["files"] == "verified"
         counts["restart_conflicts"] += bool(item.get("restart_conflicts"))
