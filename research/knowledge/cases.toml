@@ -4,8 +4,8 @@ id = "charge"
 status = "open"
 scope = "V843, 50 К, Хартри, +27h, 7 колец, 7259 и рестарт, Solver 90428ed"
 finding = "Отказ уже на нуле. На шаге 0 разность чисел 2,77533·10⁻⁴ N₀ при пределе 10⁻¹⁰ N₀. В поле L¹(H−I) = 0,003209891 N₀. Численная стационарность не закрывает баланс."
-next = "Сопоставить тот же нуль и поле на уточнениях по кольцам и энергии, затем проверить независимые матрицы."
-sources = [".build/next/day17/morning18/cluster/universal/assessment-p27-cert14.json", "research/archive/thursday.md#приёмка"]
+next = "Повторное чтение матриц 7259 уже подтвердило 39 метрик. Сопоставить тот же нуль и поле на уточнениях по кольцам и энергии, проверить матрицы уточнений."
+sources = [".build/next/day17/morning18/cluster/universal/assessment-p27-cert14.json", "research/archive/thursday.md#приёмка", "research/program/integration.md#проверка-7259"]
 
 [[case]]
 id = "angle"
