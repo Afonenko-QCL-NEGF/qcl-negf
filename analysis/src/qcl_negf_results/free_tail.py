@@ -6,7 +6,7 @@ import re
 from .resolution import LIMITS, _SIGNED, _number
 
 
-# Strict BDD field checks in research/active/thursday.md. Both charge estimates
+# Strict BDD field checks in research/archive/thursday.md. Both charge estimates
 # are tested for neutrality, which is tighter than kinetic stationarity alone.
 _LIMITS = {k: v for k, v in LIMITS.items() if k != "zero_max_current_A_cm2"} | {
     "node_charge_fraction": LIMITS["charge_fraction"],

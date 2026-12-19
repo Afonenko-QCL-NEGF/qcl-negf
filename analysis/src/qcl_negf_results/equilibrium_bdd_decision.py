@@ -9,10 +9,15 @@ from .equilibrium_bdd_history import AMPS, POWER
 from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER
 
-# Обязательные независимые проверки из research/active/thursday.md, «Приёмка».
+# Обязательные независимые проверки из research/archive/thursday.md, «Приёмка».
 # Сейчас формат BDD задаёт η = 0. При ненулевой η нужен контроль самого регулятора.
 _REFINEMENTS = ("energy_step", "k", "kmax", "z", "angles", "q_z", "energy_window",
                 "periods", "modes", "rank", "locality", "quadrature")
+
+# Эти проверки не закрываются даже при наличии рестарта и всех пар уточнений.
+MISSING_BY_CONTRACT = ("field_intermediate_matrices", "spectral_matrix_per_ring", "external_poles",
+                       "tail_mass_and_occupation", "independent_shifted_orders", "integral_error_bounds",
+                       "refinement_error_bounds")
 
 
 def _charge(q):
@@ -132,6 +137,14 @@ def _mass(field):
                 reasons=sorted({key for r in rings for key in r["reasons"]}))
 
 
+def classify_metrics(evidence):
+    """Решение по сохранённым метрикам с их допусками и погрешностями воспроизведения."""
+    failed = sorted(k for k, m in evidence.items() if m["value"] > m["limit"]+m["replay_guard"])
+    uncertain = sorted(k for k, m in evidence.items()
+                       if m["value"] <= m["limit"]+m["replay_guard"] and m["value"]+m["replay_guard"] > m["limit"])
+    return failed, uncertain
+
+
 def decide_field(field):
     """После field_replay. Превышение подтверждаем только по повторно вычисленной величине."""
     evidence, missing = {}, set()
@@ -150,12 +163,8 @@ def decide_field(field):
         missing.add("current_power_window")
     # Обязательные данные, которых нет в данном контракте. Максимум ошибки
     # суммы A на узлах не ограничивает заполнение за границами окна.
-    missing.update(("field_intermediate_matrices", "spectral_matrix_per_ring", "external_poles",
-                    "tail_mass_and_occupation", "independent_shifted_orders", "integral_error_bounds",
-                    "second_start", "restart", "refinement_error_bounds"))
-    failed = sorted(k for k, m in evidence.items() if m["value"] > m["limit"]+m["replay_guard"])
-    uncertain = sorted(k for k, m in evidence.items()
-                       if m["value"] <= m["limit"]+m["replay_guard"] and m["value"]+m["replay_guard"] > m["limit"])
+    missing.update(MISSING_BY_CONTRACT, ("second_start", "restart"))
+    failed, uncertain = classify_metrics(evidence)
     # Замечания истории и проверка физического допуска хранятся отдельно.
     # До появления численных свидетельств выше положительный исход недоступен.
     return dict(verdict="rejected" if failed else "unknown", scope="submitted_discretization",

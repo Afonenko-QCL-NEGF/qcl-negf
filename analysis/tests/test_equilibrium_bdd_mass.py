@@ -183,4 +183,3 @@ def test_disc_contains_known_matrix_measure():
     assert np.linalg.eigvalsh(slack).min() >= -1e-12
     with pytest.raises(np.linalg.LinAlgError):
         _Disc(sites, sampled, .001*residues.sum(0), delta)
-

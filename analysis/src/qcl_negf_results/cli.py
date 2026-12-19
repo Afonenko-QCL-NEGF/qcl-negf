@@ -47,6 +47,10 @@ def main() -> None:
                             help="result of restarting ORIGINAL (the replay directory)")
     assessment.add_argument("--control", type=Path, action="append", nargs=2, default=[],
                             metavar=("OTHER.toml", "OTHER_OUT"), help="additional control, may be repeated")
+    review = commands.add_parser("review-bdd", help="сводка диагностики БДД по архиву и карточкам",
+                                 description="Возможны отказ или неопределённость. Текущий формат БДД "
+                                             "не подтверждает физический допуск точки.")
+    review.add_argument("reports", type=Path, nargs="+", metavar="REPORT.json")
     integrals = commands.add_parser("compare-integrals", help="compare two quadratures on one fixed state")
     integrals.add_argument("first", type=Path)
     integrals.add_argument("second", type=Path)
@@ -66,6 +70,9 @@ def main() -> None:
         elif args.command == "assess-bdd":
             from .equilibrium_bdd_assess import assess_bdd
             value = assess_bdd(args.card, args.original, restart=args.restart, controls=args.control)
+        elif args.command == "review-bdd":
+            from .equilibrium_bdd_batch import review_bdd
+            value = review_bdd(args.reports)
         elif args.command == "compare-integrals":
             from .resolution import compare_integrals, read_integrals
             value = compare_integrals(read_integrals(args.first), read_integrals(args.second))

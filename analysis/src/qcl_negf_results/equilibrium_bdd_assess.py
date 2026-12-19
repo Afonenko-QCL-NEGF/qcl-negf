@@ -47,7 +47,9 @@ def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, contr
         row = dict(role=role, card=str(path), results=str(root), status=field["status"],
                    discrete_stationary=report["discrete_stationary"],
                    verdict=report["physical_decision"]["verdict"],
-                   summary_sha256=record.get("summary_sha256"), input_sha256=record.get("input_sha256"))
+                   summary_sha256=report["summary_sha256"], input_sha256=report["input_sha256"],
+                   free_target=report["free_target"], numerical_free_count=field["numerical_free_count"],
+                   free_count=field["free_count"], first_imbalance=field.get("first_imbalance"))
         if first != len(readings):
             row["reused_from"] = first
         if not record or "comparison_record" not in base:

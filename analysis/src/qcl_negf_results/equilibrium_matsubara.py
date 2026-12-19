@@ -811,7 +811,8 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None):
                                                           summary_sha256=summary_sha256)
         agrees = field.get("last_free_step", {}).get("agrees", True)
         zero = field.get("zero_replay", {}).get("agrees", True)
-        result.update(continuation=field, discrete_stationary=field["status"] == "stationary" and agrees and zero)
+        result.update(continuation=field, discrete_stationary=field["status"] == "stationary" and agrees and zero,
+                      input_sha256=t["input_sha256"], summary_sha256=summary_sha256, free_target=cfg["free_steps"])
         if not zero:
             open_checks.append("field_zero_disagreement")
         if not agrees:
