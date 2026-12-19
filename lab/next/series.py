@@ -4,18 +4,20 @@ import argparse
 import json
 import shutil
 import subprocess
-import tarfile
 import tempfile
 import time
 import tomllib
 from pathlib import Path
 
 if __package__:
-    from . import batch, dispatch, identity
+    from . import batch, dispatch, identity, storage
 else:
     import batch
     import dispatch
     import identity
+    import storage
+
+extraction_bytes = storage.extraction_bytes
 
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
@@ -101,26 +103,13 @@ def source_digest(source):
     )
 
 
-def extraction_bytes(path):
-    """Reserve disk for the extracted depot, including small-file allocation."""
-    try:
-        with tarfile.open(path, "r:") as archive:
-            total = 0
-            for entry in archive:
-                if entry.size < 0:
-                    raise ValueError("Invalid portable.tar size")
-                total += max(4096, ((entry.size + 4095) // 4096) * 4096)
-            return total
-    except tarfile.TarError as exc:
-        raise ValueError("Expected uncompressed portable.tar") from exc
-
-
 def describe(source, job, config):
     check = read(source / "check.toml")
     env, version, pp = check["environment"], check["versions"], check["passport"]
     runner_sha = source_digest(source)
     if (
         check["process"] != "checked"
+        or "pair_storage" not in check
         or env["source"] != "planned_slot"
         or version["tree_verified"] is not True
         or check["source_identity"]["runner"]["source_tree_sha256"] != runner_sha
@@ -134,11 +123,17 @@ def describe(source, job, config):
         or env["available_disk_bytes"] != job["disk_mib"] * 2**20
     ):
         raise ValueError(f"Inconsistent Runner check for {job['name']}")
-    inputs = sum(p.stat().st_size for p in source.rglob("*") if p.is_file())
     portable = source / "portable.tar"
-    extracted = extraction_bytes(portable) if portable.exists() else 0
-    if inputs + extracted + check["pair_disk_bytes"] > env["available_disk_bytes"]:
-        raise ValueError("Insufficient disk for transferred inputs and both results")
+    manifest = dispatch.job_configuration(
+        source,
+        job["os"],
+        job["cpus"],
+        job["memory_mib"],
+        job["disk_mib"],
+        "status.toml",
+        forecast=True,
+    )
+    estimate = tomllib.loads(manifest)["storage"]
     sections = identity.sections(
         check["configuration"],
         pp,
@@ -158,10 +153,12 @@ def describe(source, job, config):
         dimensions=check["dimensions"],
         runner_status=version["runner"]["source_status"],
         required_memory_bytes=env["required_memory_bytes"],
+        pair_storage=check["pair_storage"],
+        storage=estimate,
         pair_disk_bytes=check["pair_disk_bytes"],
-        input_bytes=inputs,
+        input_bytes=estimate["input_bytes"],
         portable_sha256=dispatch.digest(portable) if portable.exists() else None,
-        extracted_bytes=extracted,
+        extracted_bytes=estimate["extracted_bytes"],
         lattice_K=pp["lattice_K"],
         error_nm=pp["error_nm"],
         tolerance_nm=pp["tolerance_nm"],

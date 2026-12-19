@@ -10,6 +10,11 @@ import time
 import tomllib
 from pathlib import Path
 
+if __package__:
+    from . import storage
+else:
+    import storage
+
 BASE = Path(__file__).resolve().parent
 
 
@@ -42,6 +47,54 @@ def field_rings(source):
     return rings
 
 
+def job_configuration(
+    source,
+    os,
+    cpus,
+    memory,
+    disk,
+    require,
+    *,
+    check_bounds=False,
+    opt_level=2,
+    forecast=False,
+):
+    """Use one serializer for the series estimate and the sealed job."""
+    inputs = {
+        p.relative_to(source).as_posix(): p for p in source.rglob("*") if p.is_file()
+    }
+    bootstrap = BASE / "bootstrap.jl"
+    launcher = BASE / ("launch.sh" if os == "LINUX" else "launch.ps1")
+    files = inputs | {"bootstrap.jl": bootstrap}
+    if os == "WINDOWS":
+        files[launcher.name] = launcher
+    config = (
+        f"cpus = {cpus}\nmemory_bytes = {memory * 2**20}\ndisk_bytes = {disk * 2**20}\n"
+        f"check_bounds = {str(check_bounds).lower()}\n"
+        f'cpu_target = "native"\nopt_level = {opt_level}\n'
+        f'os = "{os}"\nrequire = "{safe(require)}"\n[sha256]\n'
+    )
+    for name in sorted(files):
+        # A placeholder has the same width as the SHA-256 printed at dispatch.
+        sha = "0" * 64 if forecast else digest(files[name])
+        config += f'"{name}" = "{sha}"\n'
+    if "check.toml" in inputs:
+        with inputs["check.toml"].open("rb") as stream:
+            check = tomllib.load(stream)
+        if "pair_storage" in check:
+            parts = storage.pair_bytes(check, cpus, memory * 2**20, disk * 2**20)
+            config = storage.attach(
+                config,
+                parts,
+                disk * 2**20,
+                sum(p.stat().st_size for p in inputs.values()),
+                launcher.stat().st_size,
+                bootstrap.stat().st_size,
+                inputs.get("portable.tar"),
+            )
+    return config
+
+
 def prepare(
     source,
     target,
@@ -53,6 +106,7 @@ def prepare(
     require="summary.toml",
     check_bounds=False,
     opt_level=2,
+    expected_storage=None,
 ):
     budgets = (memory, disk) if cpus == "rings" else (cpus, memory, disk)
     if os not in ("LINUX", "WINDOWS") or any(
@@ -98,6 +152,19 @@ def prepare(
     }
     if reserved.intersection(files):
         raise ValueError("Reserved file in inputs")
+    config = job_configuration(
+        source,
+        os,
+        cpus,
+        memory,
+        disk,
+        require,
+        check_bounds=check_bounds,
+        opt_level=opt_level,
+    )
+    job = tomllib.loads(config)
+    if expected_storage is not None and job.get("storage") != expected_storage:
+        raise ValueError("Changed BDD package storage, freeze the series again")
     target.mkdir(mode=0o700)
     shutil.copytree(source, target, dirs_exist_ok=True)
     target.chmod(0o700)
@@ -112,19 +179,7 @@ arguments = -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -Fi
 transfer_executable = False"""
         shutil.copy2(BASE / "launch.ps1", target)
         files.append("launch.ps1")
-    hashes = {
-        p.relative_to(target).as_posix(): digest(p)
-        for p in sorted(target.rglob("*"))
-        if p.is_file() and p != target / "launch.sh"
-    }
-    config = (
-        f"cpus = {cpus}\nmemory_bytes = {memory * 2**20}\ndisk_bytes = {disk * 2**20}\n"
-        f"check_bounds = {str(check_bounds).lower()}\n"
-        f'cpu_target = "native"\nopt_level = {opt_level}\n'
-        f'os = "{os}"\nrequire = "{safe(require)}"\n[sha256]\n'
-    )
-    config += "".join(f'"{p}" = "{d}"\n' for p, d in hashes.items())
-    (target / "job.toml").write_text(config)
+    (target / "job.toml").write_bytes(config.encode("utf-8"))
     files.append("job.toml")
     executable = f" QCL_JULIA={julia}" if julia else ""
     bounds = "yes" if check_bounds else "auto"
@@ -146,13 +201,21 @@ output = job.out
 error = job.err
 queue 1
 """)
-    (target / "input.sha256").write_text(
-        "".join(
-            f"{digest(p)}  {p.relative_to(target)}\n"
-            for p in sorted(target.rglob("*"))
-            if p.is_file()
-        )
-    )
+    expected = set(job["sha256"]) | {"job.submit", "job.toml"}
+    if os == "LINUX":
+        expected.add("launch.sh")
+    copied = {
+        p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()
+    }
+    if expected != copied:
+        raise ValueError("Changed files during transfer")
+    lines = []
+    for key in sorted(copied):
+        sha = digest(target / key)
+        if key in job["sha256"] and sha != job["sha256"][key]:
+            raise ValueError(f"Changed input during transfer: {key}")
+        lines.append(f"{sha}  {key}\n")
+    (target / "input.sha256").write_text("".join(lines))
 
 
 def run(target, *command):
@@ -164,7 +227,9 @@ def validate_inputs(target):
         sha, name = line.split("  ", 1)
         if digest(target / name) != sha:
             raise ValueError(f"Changed input {name}")
-    return tomllib.loads((target / "job.toml").read_text())
+    config = tomllib.loads((target / "job.toml").read_text())
+    storage.validate(config)
+    return config
 
 
 def capacity(target, *, free_cpus, free_memory_mib, free_disk_kib, usable_memory_mib):
@@ -186,6 +251,7 @@ def capacity(target, *, free_cpus, free_memory_mib, free_disk_kib, usable_memory
     }
     return {
         "request": {"cpus": cpu, "memory_bytes": ram, "disk_bytes": disk},
+        **({"storage": cfg["storage"]} if "storage" in cfg else {}),
         "limits": limits,
         "upper_bound": min(limits.values()),
     }
@@ -301,6 +367,7 @@ def verify(target, *, offline=False):
     if info["job_sha256"] != digest(target / "job.toml"):
         raise ValueError("Wrong job configuration")
     slot = info["slot"]
+    storage.check_receipt(cfg, slot)
     if cfg.get("check_bounds") and slot.get("check_bounds") is not True:
         raise ValueError("Missing Julia bounds checks")
     # Earlier receipts did not record compiler options. Do not infer their values.

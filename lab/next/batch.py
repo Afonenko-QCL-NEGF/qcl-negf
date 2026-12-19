@@ -100,6 +100,7 @@ def read_rows(path):
                 )
                 or row["rev"] != row["implementation"]["core"]
                 or package_key(cfg["sha256"]) != row["key"]
+                or cfg.get("storage") != row.get("storage")
                 or (cfg["cpus"], cfg["memory_bytes"], cfg["disk_bytes"], cfg["os"])
                 != (
                     row["cpus"],
@@ -296,6 +297,8 @@ def describe(plan, root, job):
         row[section] = job[section]
         row[section + "_key"] = fingerprint(job[section])
     row["key"] = source_key(source)
+    if "storage" in job:
+        row["storage"] = job["storage"]
     if "job_priority" in job:
         if type(job["job_priority"]) is not int:
             raise ValueError("Expected integer job_priority")
@@ -314,6 +317,10 @@ def describe(plan, root, job):
 
 def bind(target, row):
     cfg = dispatch.validate_inputs(target)
+    if "storage" in cfg:
+        if "storage" in row and cfg["storage"] != row["storage"]:
+            raise ValueError("Changed BDD storage during preparation")
+        row["storage"] = cfg["storage"]
     if (
         "portable_sha256" in row
         and cfg["sha256"].get("portable.tar") != row["portable_sha256"]
@@ -383,6 +390,7 @@ def prepare(plan, target, *, queue, archive):
             row["disk_mib"],
             julia=job.get("julia"),
             require=job.get("require", "summary.toml"),
+            expected_storage=job.get("storage"),
         )
         bind(attempt, row)
     with (target / "batch.json").open("x") as file:
