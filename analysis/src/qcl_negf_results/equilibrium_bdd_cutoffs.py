@@ -251,6 +251,34 @@ def _axis(axis, nodes, weights, bounds, lower, upper, limit, radial):
     return len(axis["nodes"])
 
 
+def _source_axis(src, replay, axes, base):
+    """Вложенные узлы по радиусу и площади колец до добавления внешних панелей."""
+    opts = replay["control"]
+    factor = opts.get("k_prime_subdivisions", 1)
+    _require(type(factor) is int and factor >= 1, "BDD cutoff k_prime_subdivisions")
+    if factor == 1:
+        _require("k_prime_grid" not in replay, "BDD cutoff unexpected k_prime_grid")
+        return base["nodes"], base["weights"]
+    p, cfg = src["passport"], src["configuration"]
+    _require(p["radial_method"] == "annular" and "gauss_edges" not in cfg, "BDD cutoff annular k_prime")
+    inner = 1 + (len(base["nodes"]) - 1) * factor
+    axis = axes["k_prime"]
+    count = len(axis["nodes"])
+    _require(inner <= count <= opts["max_nodes"], "BDD cutoff k_prime node budget")
+    reserved = 128 * (count + sum(cfg["cells"]) + len(p["energy_meV"]) + cfg["angles"] + cfg["qz_nodes"])
+    recipe = {"source": "Solver.build_grids", "method": "annular", "inner_nodes": inner, "reserved_bytes": reserved}
+    _require(identical(replay["k_prime_grid"], recipe) and reserved <= opts["max_bytes"], "BDD cutoff k_prime_grid")
+    # Julia range и numpy.linspace могут различаться на единицы последнего разряда.
+    # Грани вычисляем по фактическим узлам. Веса проверяем побитово в _axis.
+    nodes = axis["nodes"][:inner]
+    stop = base["nodes"][-1]
+    _same(nodes, np.linspace(0.0, stop, inner), "BDD cutoff k_prime nodes", rtol=16 * _EPS)
+    _same(nodes[::factor], base["nodes"], "BDD cutoff nested k_prime", rtol=16 * _EPS)
+    faces = np.r_[0.0, (nodes[1:] + nodes[:-1]) / 2, stop]
+    weights = np.diff(faces * faces) / (4 * math.pi)
+    return nodes, weights
+
+
 def _axes(src, replay, axes):
     opts = replay["control"]
     limit = opts["max_nodes"]
@@ -264,12 +292,14 @@ def _axes(src, replay, axes):
     for key in ("k", "k_prime"):
         a = base[key]
         _require(a["measure"] == "k_dk_over_2pi", "BDD cutoff radial measure")
-        end = float(annular_faces(a["nodes"], a["weights"])[-1])
-        sizes[key] = _axis(axes[key], a["nodes"], a["weights"], [0.0, end], [], opts[key], limit, True)
+        nodes, weights = _source_axis(src, replay, axes, a) if key == "k_prime" else (a["nodes"], a["weights"])
+        end = float(annular_faces(nodes, weights)[-1])
+        sizes[key] = _axis(axes[key], nodes, weights, [0.0, end], [], opts[key], limit, True)
     _require(
         identical(sizes, replay["nodes"]) and identical(base["k"], base["k_prime"]), "BDD cutoff original source grid"
     )
-    _check(axes["indices"], np.arange(1, len(base["k"]["nodes"]) + 1), "source mapping")
+    indices = 1 + opts.get("k_prime_subdivisions", 1) * np.arange(len(base["k"]["nodes"]))
+    _check(axes["indices"], indices, "source mapping")
     return sizes
 
 
@@ -454,12 +484,14 @@ def _spectra(src, axes, probes, audit, geometry):
     def read(label):
         nodes = axes[label]["nodes"]
         tag = "target" if label == "k" else "source"
+        positions = range(len(inner)) if label == "k" else axes["indices"] - 1
+        shared = {index: i for i, index in enumerate(positions)}
         states = []
         for j, (k, row) in enumerate(zip(nodes, audit[tag], strict=True)):
             d = diagonal[:, 0] + (k**2 - inner[0] ** 2) * slope
-            if j < len(inner):
-                _same(d, diagonal[:, j], "BDD cutoff transverse diagonal", atol=1e-12)
-                d = diagonal[:, j]
+            if j in shared:
+                _same(d, diagonal[:, shared[j]], "BDD cutoff transverse diagonal", atol=1e-12)
+                d = diagonal[:, shared[j]]
             h, rows = _system(d + u, links, ends, cfg["bdd_periods"])
             states.append(_spectrum(h, rows, frame, axes["energy"], probes, kt, row))
         return states
@@ -499,18 +531,23 @@ def _terms(src, operator, geometry, axis, source, probes, audit):
     frequency = math.ldexp(max(1.0, radius), 22)
     incoming = (*measure[:3], np.asarray(axis["weights"]))
     shifts, rough, alloy = _vertices(p, src["configuration"], incoming, q, kt, 1, source=descriptor)
+    inner = len(axis["inner"])
+    # Вложенные узлы идут с постоянным шагом. Срез не копирует матрицу
+    # ковариаций по всем парам радиусов при каждой смене канала.
+    stride = int(audit["axes"]["indices"][1] - 1)
+    shared = slice(0, inner, stride)
     result = np.zeros((n, 2 + 5 * len(probes), r, r, 5), complex)
     for i, (m, _, kernel) in enumerate(shifts):
         # Действие II, затем LO и все ненулевые группы LA, включая m=0.
         channel = 2 if i == 0 else 0 if i == 1 else 1
         shift = omega if channel == 0 else m * step
-        x = np.stack([_response(s, probes, shift, kt, j < n, frequency) for j, s in enumerate(source)])
+        x = np.stack([_response(s, probes, shift, kt, j < inner, frequency) for j, s in enumerate(source)])
         lifted = q @ x @ q.T
         # Входящая мера уже умножена на ковариацию. Выходы только для старых k.
-        value = np.einsum("ijab,jeab->ieab", kernel[:n], lifted)
+        value = np.einsum("ijab,jeab->ieab", kernel[shared], lifted)
         result[..., channel] += q.T @ value @ q
         if i == 0:
-            result[..., 3] = _sites(x, *rough)[:n]
+            result[..., 3] = _sites(x, *rough)[shared]
             result[..., 4] = _sites(x, *alloy)
     # Отдельный высокочастотный контроль 1/z по каждому каналу и кольцу.
     coefficient = result[:, 0].real.transpose(1, 2, 0, 3)
@@ -574,7 +611,9 @@ def _tails(t, src, audit, probes):
     sizes = _axes(src, replay, axes)
     cost = _operator_bytes(t, src, sizes["k_prime"])
     _require(identical(audit["operator_bytes"], cost), "BDD cutoff operator budget")
-    remaining = replay["control"]["max_bytes"] - cost
+    grid = replay.get("k_prime_grid", {})
+    reserved = grid.get("reserved_bytes", 0)
+    remaining = replay["control"]["max_bytes"] - cost - reserved
     extensions = {key: bool(replay["control"][key]) for key in ("lower", "upper", "k", "k_prime")}
     out = {
         "nodes": sizes,
@@ -582,6 +621,8 @@ def _tails(t, src, audit, probes):
         "frequencies": replay["control"]["frequencies"],
         "extensions": extensions,
     }
+    if grid:
+        out["k_prime_grid"] = grid | {"subdivisions": replay["control"]["k_prime_subdivisions"]}
     base = {"axes", "status", "operator_bytes"}
     if remaining < 0:
         _require(
@@ -594,7 +635,7 @@ def _tails(t, src, audit, probes):
         _require(set(audit) == base and audit["status"] == "unresolved", "BDD cutoff source unresolved")
         return dict(out, status="unresolved", unverified=["source_quadrature", "pole_spectrum", "rebuild"])
     needed = _tail_bytes(src, sizes, len(probes))
-    out["required_bytes"] = cost + needed
+    out["required_bytes"] = reserved + cost + needed
     _require(
         identical(audit["budget"], {"required_bytes": needed, "max_bytes": remaining})
         and audit["physical_validation"] == "pending",
@@ -706,7 +747,8 @@ def _controls(t, src):
         indices = [opts["frequency"]]
     else:
         _require(
-            set(opts) == {"max_bytes", "max_nodes", "lower", "upper", "k", "k_prime", "frequencies"},
+            set(opts) - {"k_prime_subdivisions"}
+            == {"max_bytes", "max_nodes", "lower", "upper", "k", "k_prime", "frequencies"},
             "BDD cutoff panels",
         )
         indices = opts["frequencies"]

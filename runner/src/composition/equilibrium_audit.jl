@@ -8,7 +8,7 @@ function _bdd_audit_options(mode,control,report)
     raw = Dict(Symbol(k)=>v for (k,v) in pairs(control))
     keys_allowed = mode===:basis ? (:ring,:frequency) :
         mode===:joint ? (:order,:max_steps,:max_dress,:max_upper) :
-        (:max_nodes,:lower,:upper,:k,:k_prime,:frequencies)
+        (:max_nodes,:lower,:upper,:k,:k_prime,:k_prime_subdivisions,:frequencies)
     all(k->k===:max_bytes || k in keys_allowed,keys(raw)) ||
         throw(ArgumentError("unsupported audit parameter"))
     env = report["environment"]
@@ -43,8 +43,27 @@ function _bdd_audit_options(mode,control,report)
             (Float64(first(row)),last(row))
         end
     end
-    return (;max_bytes,max_nodes,frequencies,lower=panels(:lower),upper=panels(:upper),
+    control = (;max_bytes,max_nodes,frequencies,lower=panels(:lower),upper=panels(:upper),
         k=panels(:k),k_prime=panels(:k_prime))
+    subdivisions = get(raw,:k_prime_subdivisions,1)
+    subdivisions isa Int && subdivisions>=1 || throw(ArgumentError("invalid k_prime_subdivisions"))
+    subdivisions==1 && return control
+    cfg,dim = report["configuration"],report["dimensions"]
+    !haskey(cfg,"gauss_edges") && report["passport"]["radial_method"]=="annular" ||
+        throw(ArgumentError("nested k_prime_subdivisions require the annular grid"))
+    # Считаем до build_grids и до перевода в Int. Внешние узлы входят в тот же предел.
+    inner = 1+big(subdivisions)*(dim["rings"]-1)
+    all(row->2<=last(row)<=128,control.k_prime) ||
+        throw(ArgumentError("invalid k_prime order"))
+    nk = inner+sum(row->big(last(row)),control.k_prime;init=big(0))
+    nk<=max_nodes || throw(ArgumentError("k_prime grid exceeds max_nodes"))
+    # Резерв на вторую сетку Solver, грани и рабочие копии радиальных осей.
+    # Основные ядра и матрицы Solver оценивает отдельно из остатка max_bytes.
+    bytes = 16sizeof(Float64)*(nk+dim["cells"]+dim["energy_nodes"]+cfg["angles"]+cfg["qz_nodes"])
+    bytes<=max_bytes || throw(ArgumentError("k_prime grid exceeds max_bytes"))
+    report["replay"]["k_prime_grid"] = _equilibrium_plain((;source="Solver.build_grids",
+        method=:annular,inner_nodes=Int(inner),reserved_bytes=Int(bytes)))
+    return (;control...,k_prime_subdivisions=subdivisions)
 end
 
 function _bdd_auxiliary_output!(files,root,name,x)
@@ -96,7 +115,18 @@ end
 function _bdd_tail_panels(point,report,control)
     w = report["bdd_applied"]["window"]["working"]
     line = (;nodes=w["nodes"],weights=w["weights"],edges=w["edges"])
-    return LinkedCore.linked_bdd_panels(point.g;energy=line,control.max_nodes,
+    source = if hasproperty(control,:k_prime_subdivisions)
+        # У Solver меняется только N_k. В linked_bdd_panels из source
+        # переходят лишь радиусы и веса, в том числе при сгущении по z.
+        n = point.n
+        count = report["replay"]["k_prime_grid"]["inner_nodes"]
+        refined = NumericalParameters(;
+            (k=>(k===:N_k ? count : getproperty(n,k)) for k in fieldnames(NumericalParameters))...)
+        build_grids(point.p,refined,point.s)
+    else
+        point.g
+    end
+    return LinkedCore.linked_bdd_panels(point.g;source,energy=line,control.max_nodes,
         control.lower,control.upper,control.k,control.k_prime)
 end
 
@@ -120,6 +150,9 @@ function _bdd_auxiliary(mode,control,report,point,geo,chain,thermal,out,initial,
             energy=probe(control.frequency),potential=out.potential,max_bytes)
     end
     axes = (;plans.energy,plans.k,plans.k_prime,plans.indices)
+    if hasproperty(control,:k_prime_subdivisions)
+        max_bytes -= report["replay"]["k_prime_grid"]["reserved_bytes"]
+    end
     op = _bdd_tail_operator(point,geo,problem,plans,report,max_bytes)
     isnothing(op.kernel) && return (;op.status,axes,operator_bytes=op.bytes)
     trial = LinkedCore.linked_bdd_tail_audit(chain,plans,op.kernel;potential=out.potential,

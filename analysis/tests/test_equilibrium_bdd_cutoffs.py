@@ -189,7 +189,7 @@ def _panel(axis, size, outer):
     return {
         "nodes": np.r_[axis["nodes"], np.sqrt(1 + (x + 1) * area / 2)],
         "weights": np.r_[axis["weights"], w * area / (8 * np.pi)],
-        "inner": np.array([1, 2]),
+        "inner": np.arange(1, len(axis["nodes"]) + 1),
         "bounds": [0.0, 1.0],
         "limits": [0.0, outer],
     }
@@ -252,7 +252,7 @@ def _pole(x, axis):
 # Заданы ковариации одной ячейки, не зависящие от диагонализации.
 def _vertices(p, cfg, measure, q, kt, stride, *, source):
     k, wk = np.array(p["k_nm_inv"]), measure[3]
-    assert len(k) == 6 and len(wk) == 6
+    assert len(k) == len(wk)
     factor = (1 + k[:, None] + k) * wk
     shifts = [(m, None, v * factor[:, :, None, None]) for m, v in ((0, 0.3), (2, 0.1), (0, 0.02), (1, 0.03))]
     return shifts, (q, np.array([0.04]), factor), (q, np.array([0.05]), wk[None])
@@ -273,7 +273,7 @@ def _scattering(axes, source):
                 for m in (0, 2):
                     pole = state["energy"][m]
                     region = state["regions"][m]
-                    part = 4 if region in (4, 5) else 2 * (j >= 2) + int(region != 1)
+                    part = 4 if region in (4, 5) else 2 * int(k > 1) + int(region != 1)
                     factor = 0.5 + (state["F"][m][0] - 0.5) * math.tanh(0.5 * shift)
                     for x, frac in ((pole - shift, factor), (pole + shift, 1 - factor)):
                         terms[0, 0, 0, i, a, part] += 0.5 * weight * frac / (1j - x)
@@ -357,6 +357,87 @@ def test_tail_projection_and_all_sigma_contributions(tails):
     assert out["panel_mass_error"] > 0 and out["uncovered_green_norm"] > 0
     assert out["max_term_error"] < 1e-14
     json.dumps(out, allow_nan=False)
+
+
+@pytest.fixture
+def nested(tails):
+    # k=(0,1), k′=(0,1/2,1) плюс четыре внешних узла. Результат на k=1
+    # должен брать третью строку ковариаций, а не вторую.
+    t, src, audit = tails
+    for data in (t, src):
+        data["passport"]["radial_method"] = "annular"
+    op = t["replay"]
+    op["control"]["k_prime_subdivisions"] = 2
+    op["nodes"]["k_prime"] = 7
+    reserved = 128 * (7 + 1 + 2 + 8 + 9)
+    op["k_prime_grid"] = {
+        "source": "Solver.build_grids",
+        "method": "annular",
+        "inner_nodes": 3,
+        "reserved_bytes": reserved,
+    }
+    axes = audit["axes"]
+    k = {"nodes": [0.0, 0.5, 1.0], "weights": np.array([1.0, 8.0, 7.0]) / (64 * np.pi)}
+    axes.update(k_prime=_panel(k, 4, math.sqrt(3.0)), indices=np.array([1, 3]))
+    source = [_pole(x, axes["energy"]) for x in axes["k_prime"]["nodes"]]
+    terms, moment, rebuild = _scattering(axes, source)
+    cost = cutoff._operator_bytes(t, src, 7)
+    audit.update(source=source, terms=terms, sigma_moment=moment, rebuild=rebuild, operator_bytes=cost)
+    audit["check"]["min_psd"] = rebuild["min_psd"]
+    audit["budget"] = {
+        "required_bytes": cutoff._tail_bytes(src, op["nodes"], 1),
+        "max_bytes": 2**28 - reserved - cost,
+    }
+    return tails
+
+
+def test_nested_five_channel_rebuild(nested):
+    t, src, audit = nested
+    out = cutoff.verify_cutoffs(t, src, audit)
+    assert out["nodes"] == {"energy": 6, "k": 4, "k_prime": 7}
+    assert out["k_prime_grid"]["subdivisions"] == 2 and out["k_prime_grid"]["inner_nodes"] == 3
+    assert out["required_bytes"] == 3456 + audit["operator_bytes"] + audit["budget"]["required_bytes"]
+    assert out["status"] == "conditional" and out["max_term_error"] < 1e-14
+    json.dumps(out, allow_nan=False)
+
+
+@pytest.mark.parametrize("factor", [True, 0, 1, -1, 2.0, 3, 2**62])
+def test_wrong_nested_subdivisions(nested, factor):
+    nested[0]["replay"]["control"]["k_prime_subdivisions"] = factor
+    with pytest.raises(ValueError):
+        cutoff.verify_cutoffs(*nested)
+
+
+@pytest.mark.parametrize("key", ["indices", "inner", "nodes", "weights", "method", "reserved_bytes", "budget", "grid"])
+def test_wrong_nested_grid(nested, key):
+    t, src, audit = nested
+    axes = audit["axes"]
+    if key == "indices":
+        axes["indices"][1] = 2
+    elif key in ("inner", "nodes", "weights"):
+        axes["k_prime"][key][1] += 1 if key == "inner" else 1e-10
+    elif key == "method":
+        src["passport"]["radial_method"] = "gauss_k_squared"
+    elif key == "reserved_bytes":
+        t["replay"]["k_prime_grid"]["reserved_bytes"] += 1
+    elif key == "budget":
+        audit["budget"]["max_bytes"] += 3456
+    else:
+        del t["replay"]["k_prime_grid"]
+    with pytest.raises(ValueError):
+        cutoff.verify_cutoffs(t, src, audit)
+
+
+def test_nested_grid_budget_and_missing_operator(nested):
+    t, src, audit = nested
+    reserved = t["replay"]["k_prime_grid"]["reserved_bytes"]
+    partial = {"status": "budget", "axes": audit["axes"], "operator_bytes": audit["operator_bytes"]}
+    _budget(t, reserved + audit["operator_bytes"] - 1)
+    out = cutoff.verify_cutoffs(t, src, partial)
+    assert "source_operator" in out["unverified"] and not out["complete"]
+    _budget(t, reserved - 1)
+    with pytest.raises(ValueError, match="k_prime_grid"):
+        cutoff.verify_cutoffs(t, src, partial)
 
 
 @pytest.mark.parametrize(
