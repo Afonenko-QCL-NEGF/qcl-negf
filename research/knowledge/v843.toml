@@ -1,0 +1,14 @@
+# Относительные пути в локальном срезе. Не читать изменяющуюся очередь.
+name = "V843, 50 К, Хартри"
+as_of = "2026-12-18T22:20:00+03:00"
+reports = [
+ "weekend/pass1/local7259.json", "weekend/pass1/remote7260.json",
+ "weekend/pass1/remote7263.json", "weekend/pass1/remote7723.json",
+ "weekend/pass1/remote7732.json", "weekend/pass2/sample4/report.json",
+ "cluster/universal/assessment-p27-cert14.json"
+]
+design = "weekend/design/jobs.csv"
+pool = "weekend/load2.json"
+pair = "cluster/universal/results/n18-adapt-p27-cert14/result"
+audit = "cluster/universal"
+incident = "weekend/health/Live2242.log"

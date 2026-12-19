@@ -5,7 +5,7 @@
 входы и вызывает [физическое ядро](https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl).
 [Пакет анализа](analysis/README.md) независимо проверяет сохранённые результаты.
 
-[Состояние исследования](research/CURRENT.md) · [Документация](docs/index.md) ·
+[Состояние исследования](research/CURRENT.md) · [Инструменты исследования](docs/research-cycle.md) · [Документация](docs/index.md) ·
 [Лаборатория HTCondor](lab/README.md) · [Разработка](CONTRIBUTING.md)
 
 ## Первый локальный расчёт

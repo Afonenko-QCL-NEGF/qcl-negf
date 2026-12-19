@@ -1,0 +1,155 @@
+# Один механизм на запись. ID стабилен между сессиями. Пути от корня проекта.
+[[case]]
+id = "charge"
+status = "open"
+scope = "V843, 50 К, Хартри, +27h, 7 колец, 7259 и рестарт, Solver 90428ed"
+finding = "Отказ уже на нуле. На шаге 0 разность чисел 2,77533·10⁻⁴ N₀ при пределе 10⁻¹⁰ N₀. В поле L¹(H−I) = 0,003209891 N₀. Численная стационарность не закрывает баланс."
+next = "Сопоставить тот же нуль и поле на уточнениях по кольцам и энергии, затем проверить независимые матрицы."
+sources = [".build/next/day17/morning18/cluster/universal/assessment-p27-cert14.json", "research/archive/thursday.md#приёмка"]
+
+[[case]]
+id = "angle"
+status = "established"
+scope = "V843, +27h, 50 К, 7 колец, 7723/7732, GL24/GL32, примеси"
+finding = "Переход GL24 → GL32 даёт ΔJ = −1,22·10⁻⁹ А/см². Согласие по углу локально. Полный баланс не проходит ни на одном из 8 шагов."
+next = "Проверить GL24/GL32 на 11 кольцах и исходный нуль. До этого общий выбор угла не подтверждён."
+sources = [".build/next/day17/morning18/weekend/variants/branches.log", ".build/next/day17/morning18/weekend/README.md#проверка-7732"]
+[case.evidence]
+experiment = ".build/next/day17/morning18/weekend/variants/branches.log"
+
+[[case]]
+id = "radial"
+status = "open"
+scope = "V843, +27h, 50 К, радиальная мера, одни операторы"
+finding = "GL9 и 11 равномерных колец дали 218,007 и 177,257 А/см². Полуразмах 20,375 А/см² превышает диагностическую цель ±10. Это другое сравнение, чем изменение угла."
+next = "Опора 7745 с GL24 и 11 кольцами. Сопоставить 7725, 7740, 7748, 7754, 7733 и 7753. Отдельно проверить остальные поля."
+sources = [".build/next/day17/morning18/cluster/radial-audit/interval10/README.md", ".build/next/day17/morning18/weekend/pass2/sample4/prospective.csv"]
+
+[[case]]
+id = "kinetic-window"
+hypothesis = "Расширение энергетического окна · окно энергии и заряд"
+status = "excluded"
+scope = "V843, +27h при фиксированном фоне и обновлении 1856 энергий"
+finding = "Снижение внутренней невязки p с 0,188 до 3,09·10⁻¹² изменило J лишь на 0,0000412 А/см². L¹(H−I) осталось 0,00321 N₀. Одно расширение обновления не устранило ошибку."
+next = "Проверять изменение профиля на том же входе при новой мере, а не только внутреннюю невязку."
+sources = [".build/next/day17/morning18/transport/matched/whole/RESULT.md"]
+
+[[case]]
+id = "subcells"
+status = "open"
+scope = "V843, +27h, 7718, дробление энергетической ячейки при фиксированном фоне"
+finding = "При 8 частях L¹(H−I) снизилось с 0,00321 до 0,0000391 N₀, но H = 1,001753 N₀. N₀ = 3,25·10¹⁰ см⁻²."
+next = "Разделить фон и окно на четырёх сочетаниях. Проверить перенос фаз неупругих пар и пересчёт U."
+sources = [".build/next/day17/morning18/transport/bias/kinetic/validate/indep-g/sumrule/analysis/weekend/CELLS7718.md"]
+[case.evidence]
+experiment = ".build/next/day17/morning18/transport/bias/kinetic/validate/indep-g/sumrule/analysis/weekend/CELLS7718.md"
+
+[[case]]
+id = "tails"
+status = "excluded"
+scope = "V843, 6932/6945, энергетические пары 228↔292 и 231↔295"
+finding = "Исправление одного центра не закрывает всю ось. Ошибка переносится на 266/269 и верхний край."
+next = "Сопоставлять целиком область перекрытия и края на тех же блоках, проверить причинность и массу."
+sources = ["research/archive/transport-synthesis.md#работа-над-ошибками","research/archive/friday.md"]
+
+[[case]]
+id = "causality"
+status = "open"
+scope = "V843, нуль, 7804, проверка верхних линий без частот Мацубары"
+finding = "Обнаружено нарушение необходимого условия причинности на новых краях."
+next = "Проверить продолжение за область измерения, сохранение массы и заполнения. Отсутствие найденного свидетеля внутри недостаточно."
+sources = [".build/next/day17/morning18/independent/acceptance/unforced/stable/qc128/upper7804/README.md"]
+
+[[case]]
+id = "free-window"
+status = "excluded"
+scope = "V843, 6857, свободный участок после снятия поправок"
+finding = "Первое нарушение числа на шаге 25, затем ещё 255 нарушений. Короткий участок скрывает уход."
+next = "Фиксировать длину заранее, проверять пропуски и первое нарушение на всём свободном участке."
+sources = ["research/archive/transport-synthesis.md#работа-над-ошибками","analysis/src/qcl_negf_results/free_tail.py"]
+
+[[case]]
+id = "mixed"
+status = "open"
+scope = "V843, смешанная мера, 7257, 7714–7717 и 7805"
+finding = "Разделены производная, локальный блок, ограничитель и тепловая опора. Старая нижняя опора при переносе дала на j=61 невязку 0,0809."
+next = "Прямая подстановка на первоначальном отказе и обеих полярностях с собственным нулём."
+sources = [".build/next/day17/morning18/transport/radial/response/weekend/README.md",".build/next/day17/morning18/independent/mixed/poles/hat13/qc/README.md"]
+[case.evidence]
+experiment = ".build/next/day17/morning18/transport/radial/response/weekend/README.md"
+
+[[case]]
+id = "chain-buffers"
+status = "established"
+scope = "V843, БДД, ускорение 7262 на QC, 12 исполнителей, 3 прохода с конечным GC"
+finding = "17,424 → 1,720 с. На Linux 7238/7259 совпали 60 SHA, но изменились проверки массы и нагрузка. Время задания 1735 → 2090 с нельзя приписать только буферам."
+next = "Проверить полную пару с теми же проверками, платформой и конкуренцией. Не считать 10,13× ускорением решения."
+commit = "897148cd7433a7f2652d8cb8048279694edf0c19"
+sources = [".build/next/day17/morning18/transport/throughput/throughput.patch",".build/next/day17/morning18/transport/bias/occupation/refine/probe/qc_cpu/bench/qc7262/README.md","runner/Manifest.toml"]
+[case.evidence]
+experiment = ".build/next/day17/morning18/transport/throughput/throughput.patch"
+direct = ".build/next/day17/morning18/transport/bias/occupation/refine/probe/qc_cpu/bench/qc7262/README.md"
+integrated = "runner/Manifest.toml"
+
+[[case]]
+id = "predictor"
+status = "established"
+scope = "V843, 7238/7250, ускорение БДД, Linux, 14 исполнителей"
+finding = "Медиана ускорения горячего предиктора 2,188×, свободной подстановки 1,034×. Проверено совпадение полей на одинаковом входе."
+next = "Сравнить полную траекторию и рестарт с прямой опорой на той же нагрузке."
+commit = "e1c33a6f5a25f99b59c2fce65bed77ad129847b1"
+sources = [".build/next/day17/morning18/transport/throughput/scaling/combined.patch",".build/next/day17/morning18/transport/throughput/scaling/README.md","runner/Manifest.toml"]
+[case.evidence]
+experiment = ".build/next/day17/morning18/transport/throughput/scaling/combined.patch"
+direct = ".build/next/day17/morning18/transport/throughput/scaling/README.md"
+integrated = "runner/Manifest.toml"
+
+[[case]]
+id = "full-step"
+status = "open"
+scope = "V843, 7238, +27h, сдвиги фононов, дисперсия и девять невязок"
+finding = "Опытный full.patch прошёл локальные проверки, многопоточный выигрыш полного шага не подтверждён."
+next = "Сопоставить оба режима на одном состоянии. Требуются полный шаг, память и эквивалентность решения."
+sources = [".build/next/day17/morning18/transport/throughput/scaling/full/README.md"]
+[case.evidence]
+experiment = ".build/next/day17/morning18/transport/throughput/scaling/full/README.md"
+
+[[case]]
+id = "fft"
+status = "excluded"
+scope = "LA, БПФ, V843, 50 К, +35h, 6957/6952, QC"
+finding = "Шесть локальных сравнений до 4,95·10⁻¹³ не гарантировали совпадения профиля по траектории. Отличие 6,15·10⁻¹⁰ N₀ выше 10⁻¹⁰ N₀."
+next = "Сохранять direct для этой задачи. Сравнить все шаги и решения, не переносить свойства раннего пути LA на маршрут БДД."
+sources = ["research/archive/performance.md#воспроизводимость-рабочего-поля-на-одной-машине", "runner/src/composition/equilibrium_field.jl"]
+
+[[case]]
+id = "pool"
+status = "established"
+scope = "17 декабря 07:10–09:05 по Минску, Linux, один владелец, согласование HTCondor"
+finding = "115 минут загрузки ниже 20%, средняя 12,62%. Перед Linux стояли 27 Windows-заявок при пределе 20."
+next = "Проверить видимость группы в переговорах, давление памяти и фактическое движение шага."
+sources = ["research/archive/performance.md#подбор-работ-и-загрузка-17-декабря"]
+
+[[case]]
+id = "qc-capacity"
+status = "established"
+scope = "V843, QC, 140 К, 7 колец, 6910–6913"
+finding = "Совместные 7, 8, 6 потоков дали 2,165× по пропускной способности относительно трёх последовательных запусков по времени 27 потоков."
+next = "На другом маршруте измерить заново с учётом пиковой памяти, проверки и возврата."
+sources = ["research/archive/performance.md#одинаковый-полевой-вход-на-qc"]
+
+[[case]]
+id = "volume"
+status = "open"
+scope = "18 декабря, 09:20 по Минску, QC и qcl-condor"
+finding = "Сеть восстановилась, рабочий том остался отсоединён. Семь ошибок возврата QC и шесть прерванных попыток Linux. Есть защита тома при новом старте."
+next = "Разделять доступность SMB, тома, процесса, продвижение и передачу результата. Обрыв под нагрузкой остаётся непроверенным."
+sources = [".build/next/day17/morning18/INCIDENT.md",".build/next/day17/morning18/weekend/health/README.md"]
+
+[[case]]
+id = "starter"
+status = "open"
+scope = "QC, частичный срез 18 декабря 22:42 по Минску, 7265.0 и 7805.0"
+finding = "Два события с кодом 1007 и возвратом 0 байт. Признак восстановления при одном запуске не закрывает последующие отказы."
+next = "Отдельно связать события STARTER, доступность тома, запуск Julia, новый шаг и квитанцию. Причина по локальному срезу не установлена."
+sources = [".build/next/day17/morning18/weekend/health/Live2242.log","lab/next/monitor.md"]
