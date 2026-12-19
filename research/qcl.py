@@ -224,6 +224,14 @@ def render(action, result):
     if delta := result.get("delta"):
         if not delta["changed"]:
             print("Изменений в отчёте нет. Последний срез", result["review"]["as_of"])
+            origin = result["review"].get("provenance", {})
+            if origin.get("verified_outputs"):
+                print(
+                    "Сверено файлов по квитанции",
+                    origin["verified_outputs"],
+                    "из",
+                    origin["declared_outputs"],
+                )
             return
         print("Изменённые разделы · " + ", ".join(delta["changed"]))
     if action == "find":

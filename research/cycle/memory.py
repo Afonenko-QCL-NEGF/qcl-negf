@@ -222,6 +222,10 @@ def track(report, entries, path=DB, *, on_update=None):
     if stamp.tzinfo is None:
         raise ValueError("У среза нет часового пояса")
     name = result["name"]
+    # Объём сверки зависит от --verify-files. Идентичность файлов задают
+    # сама квитанция и её хеш, а реализации — деревья исходников и ревизии.
+    provenance = dict(result.get("provenance") or {})
+    provenance.pop("verified_outputs", None)
     sections = {
         "физика": fingerprint(
             {
@@ -230,7 +234,7 @@ def track(report, entries, path=DB, *, on_update=None):
             }
         ),
         "внедрение": fingerprint(
-            {"gates": report["gates"], "provenance": result.get("provenance")}
+            {"gates": report["gates"], "provenance": provenance or None}
         ),
         "решения": fingerprint(entries),
     }

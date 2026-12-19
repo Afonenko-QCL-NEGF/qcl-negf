@@ -147,6 +147,14 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(self.update()[0]["stopped"], {"pool": "budget"})
         self.assertEqual(self.task()["state"], "budget")
 
+    def test_verification_depth_is_not_a_software_change(self):
+        source = self.s["provenance"] = {"receipt_sha256": "a", "verified_outputs": 3}
+        self.update()
+        source["verified_outputs"] = 69
+        self.assertEqual(self.update()[1], [])
+        source["receipt_sha256"] = "b"
+        self.assertEqual(self.update()[1], ["внедрение"])
+
     def test_pending_until_decision(self):
         self.update()
         self.s["fields"]["example"] = 1
