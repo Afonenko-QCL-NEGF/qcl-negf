@@ -54,7 +54,7 @@ function _bdd_match_frozen(frozen,plan)
         throw(ArgumentError("expected a frozen BDD plan"))
     _bdd_match_plan(frozen,plan)
     for (a,b,fields) in (
-            (frozen,plan,("dimensions","pair_disk_bytes","free_evidence","evidence_disk_bytes","measure")),
+            (frozen,plan,("dimensions","pair_disk_bytes","pair_storage","free_evidence","evidence_disk_bytes","measure")),
             (env,actual,("julia_threads","required_memory_bytes","required_disk_bytes")),
             (frozen["versions"],plan["versions"],("core_revision","core_git_tree_sha1","julia")),
             (frozen["toolchain"],plan["toolchain"],("project_sha256","manifest_sha256")))

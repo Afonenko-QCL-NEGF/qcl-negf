@@ -586,7 +586,7 @@ include("composition/equilibrium.jl")
 include("composition/equilibrium_comparison.jl")
 include("composition/equilibrium_pair.jl")
 include("composition/equilibrium_budget.jl")
-export plan_equilibrium_pair
+export plan_equilibrium_pair, replay_equilibrium_state
 export run_equilibrium, run_equilibrium_pair, profile_equilibrium, compare_equilibrium_pair
 include("infrastructure/scientific/author_inputs.jl")
 export scientific_variant_grid

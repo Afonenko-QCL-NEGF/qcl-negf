@@ -28,7 +28,9 @@ function _bdd_layout(input,point,report)
             ("modes",dim["window_modes"]÷cfg["periods"],"window"),
             ("bdd_periods",axes.periods,"chain"),("lo_steps",axes.energy.lo_steps,"energy"),
             ("la_nangle",axes.la.nangle,"LA"),("la_order",axes.la.order,"LA"))
-        row(key,get(cfg,key,value),value,value,"count",stage,"direct";
+        refined = key=="cells" && !isnothing(point.refinement)
+        requested = refined ? input.requested["cells"] : get(cfg,key,value)
+        row(key,requested,value,value,"count",stage,refined ? "nested_bisection" : "direct";
             source=haskey(input.requested,key) ? "card" : "default")
     end
     row("energy_nodes",[cfg["energy_lo_min"],cfg["energy_lo_max"]],Int(input.ne),
@@ -51,8 +53,17 @@ function _bdd_layout(input,point,report)
         impurity=(;angular=axes.impurity.method===:node ? :uniform : :pair_transfer,
             radial,axes.impurity.method),IFR=(;angular=:uniform,radial),
         alloy=(;angular=:local,radial))
+    quadrature = _bdd_quadrature_plan(cfg,point,a,p["acoustic"]["workers"])
+    if !isnothing(quadrature)
+        for key in ("angles","la_order","la_nangle","qz_nodes")
+            key=="qz_nodes" && method===:continuum && continue
+            rows[key] = (;rows[key]...,applied="pending",reason="adaptive_verification")
+        end
+    end
     return _equilibrium_plain((;schema=_BDD_LAYOUT_SCHEMA,axes,channels,settings=rows,
+        quadrature,refinement=get(p,"refinement",nothing),
         contour_enabled=active,field_enabled=haskey(cfg,"field_steps"),
+        centres_L0=point.g.x,widths_L0=point.g.wˣ,
         faces_nm=p["faces_nm"],interfaces_nm=p["interfaces_nm"],
         required_faces_nm=p["required_faces_nm"],tolerance_nm=p["tolerance_nm"],
         window_modes=dim["window_modes"],retained_modes=dim["retained_modes"]))
@@ -71,14 +82,18 @@ end
 function _bdd_applied!(report,chain,thermal)
     a = report["bdd_layout"]["axes"]
     p = thermal.problem
+    applied = get!(report,"bdd_applied",Dict{String,Any}())
+    q = get(applied,"quadrature",nothing)
+    order = isnothing(q) ? a["la"]["order"] : q["applied"]["la_qz"]
+    angles = isnothing(q) ? a["la"]["nangle"] : q["applied"]["la_angle"]
     p.en==a["energy"]["nodes"] && p.we==a["energy"]["cell_weights"] &&
         p.wk==a["k"]["weights"]==p.v.la.weights_k && p.v.la.radii==a["k_prime"]["nodes"] &&
         chain.periods==a["periods"] && p.r==report["dimensions"]["rank"] &&
-        p.v.la.order==a["la"]["order"] && p.v.la.nangle==a["la"]["nangle"] ||
+        p.v.la.order==order && p.v.la.nangle==angles ||
         throw(ArgumentError("built BDD operators differ from the planned axes"))
-    report["bdd_applied"] = _equilibrium_plain((;rank=p.r,chain.periods,chain.maximum_mode_loss,
+    merge!(applied,_equilibrium_plain((;rank=p.r,chain.periods,chain.maximum_mode_loss,
         nangle=p.v.la.nangle,order=p.v.la.order,la_groups=length(p.v.la.emission),
-        active_la=report["passport"]["acoustic"]["active"]))
+        active_la=report["passport"]["acoustic"]["active"])))
 end
 
 function _bdd_window!(report,thermal,out)

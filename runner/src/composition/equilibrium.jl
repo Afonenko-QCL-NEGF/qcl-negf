@@ -1,7 +1,11 @@
 include("equilibrium_matsubara.jl")
 include("equilibrium_bdd_screen.jl")
+include("equilibrium_resolution.jl")
 include("equilibrium_axes.jl")
+include("equilibrium_charge.jl")
 include("equilibrium_bdd_field.jl")
+include("equilibrium_resonance.jl")
+include("equilibrium_replay.jl")
 
 const _EQUILIBRIUM_SCHEMA = "qcl-negf-equilibrium/v1"
 const _EQUILIBRIUM_RESIDUAL_LIMIT = 1e-8
@@ -144,6 +148,7 @@ function _equilibrium_card(path)
     options = _equilibrium_options(cfg)
     acoustic = _equilibrium_acoustic(cfg)
     _equilibrium_matsubara_options(cfg)
+    _bdd_refinement(cfg)
     return (;cfg,requested,nz,ne,digest,study=abspath(dirname(path),study),quadrature,options,acoustic)
 end
 
@@ -189,7 +194,18 @@ function _equilibrium_point(input)
         E_min=energy(cfg["energy_lo_min"]),E_max=energy(cfg["energy_lo_max"]),M_E=p.ħωᴸᴼ,
         k_max=cfg["kmax_nm_inv"]*u"nm^-1",qz_max=cfg["qmax_nm_inv"]*u"nm^-1",
         N_qz=cfg["qz_nodes"],η_seed=cfg["seed_meV"]*u"meV")
-    g = build_grids(p,n,s)
+    refinement = _bdd_refinement(cfg)
+    refined = if isnothing(refinement)
+        nothing
+    else
+        LinkedCore.linked_bdd_refinement(p,n,s;refinement...,donor_center=cfg["donor_center_nm"]*u"nm")
+    end
+    if isnothing(refined)
+        g = build_grids(p,n,s)
+    else
+        n,g = refined.n,refined.g
+        refinement = refined.refinement
+    end
     if haskey(cfg,"gauss_edges")
         g = LinkedCore.linked_gauss_radial(g,cfg["gauss_edges"],cfg["gauss_orders"])
     end
@@ -200,7 +216,8 @@ function _equilibrium_point(input)
     err = maximum(abs,faces[[1;1 .+ cumsum(n.spatial_layer_cells)]] .- edges)
     tol = _spatial_face_tolerance(last(edges))
     err <= tol || throw(ArgumentError("spatial mesh differs from declared layer cell counts"))
-    maximum(abs,faces .- _authored_spatial_faces(p,n)) <= tol ||
+    expected_faces = isnothing(refined) ? _authored_spatial_faces(p,n) : refined.faces_nm
+    maximum(abs,faces .- expected_faces) <= tol ||
         throw(ArgumentError("spatial faces differ from declared layer mesh"))
     units = _linked_cold_units(p,s,scatter)
     stride = cfg["lo_steps"]
@@ -225,7 +242,7 @@ function _equilibrium_point(input)
         "angular_method"=>isnothing(input.quadrature.angular_tolerance) ? "uniform" : "adaptive",
         "radial_method"=>haskey(cfg,"gauss_edges") ? "gauss_k_squared" : "annular",
         "sheet_cm2"=>ustrip(u"cm^-2",ionized_sheet_density(p)),
-        "cells"=>cfg["cells"],"faces_nm"=>faces,"interfaces_nm"=>units["heterointerfaces_nm"],
+        "cells"=>n.spatial_layer_cells,"faces_nm"=>faces,"interfaces_nm"=>units["heterointerfaces_nm"],
         "required_faces_nm"=>required,"error_nm"=>err,"tolerance_nm"=>tol,
         "lattice_K"=>units["temperature_K"],"lo_K"=>units["lo_temperature_K"],
         "E0_eV"=>s.E₀_eV,"L0_m"=>s.L₀_m,"Eref_eV"=>units["energy_reference_eV"],
@@ -237,7 +254,10 @@ function _equilibrium_point(input)
     if haskey(cfg,"impurity_radial")
         witness["impurity_radial"] = cfg["impurity_radial"]
     end
-    return (;p,n,s,g,scatter,profiles,witness,input.quadrature,input.options)
+    if !isnothing(refined)
+        witness["refinement"] = _equilibrium_plain((;refinement...,refined.parent))
+    end
+    return (;p,n,s,g,scatter,profiles,witness,refinement,input.quadrature,input.options)
 end
 
 function _equilibrium_attach_la!(kernel,point,frame,report)
@@ -249,6 +269,11 @@ function _equilibrium_attach_la!(kernel,point,frame,report)
         cutoff=a["cutoff_meV"]*u"meV",vertex=Symbol(a["vertex"]),
         nangle=a["nangle"],order=a["order"],phase_limit=a["phase_limit"],
         workers=a["workers"])
+    _equilibrium_la_witness!(la,a,report)
+    return LinkedCore.with_inelastic_la(kernel,la)
+end
+
+function _equilibrium_la_witness!(la,a,report)
     la.workers == a["workers"] && la.vertex == Symbol(a["vertex"]) &&
         la.nangle == a["nangle"] && la.order == a["order"] && la.phase_limit == a["phase_limit"] &&
         la.physical[4] == a["temperature_K"] &&
@@ -259,7 +284,7 @@ function _equilibrium_attach_la!(kernel,point,frame,report)
     active = [j-1 for j in eachindex(la.emission) if !all(iszero,view(la.covariance,:,:,j,:))]
     1 in active || error("no active adjacent energy transfer in LA")
     a["active"],a["emission"],a["absorption"] = active,la.emission,la.absorption
-    return LinkedCore.with_inelastic_la(kernel,la)
+    return nothing
 end
 
 # Матрицы в сводке записаны по столбцам. Для токов и невязок первый
@@ -346,7 +371,7 @@ function _equilibrium_resolution(p,dL,dA,last)
         "max_current_A_cm2"=>j,"spectral_by_ring"=>spectrum)
 end
 
-function _equilibrium_solve!(report,point,directory,start,observe,restart=nothing)
+function _equilibrium_operators!(report,point)
     (;p,n,s,g,scatter,profiles) = point
     cfg,witness = report["configuration"],report["passport"]
     rank = cfg["rank"]
@@ -356,7 +381,8 @@ function _equilibrium_solve!(report,point,directory,start,observe,restart=nothin
     chain = nothing
     if _is_matsubara(cfg)
         chain = LinkedCore.linked_bdd_chain(p,n,s,g,profiles,geo;
-            periods=cfg["bdd_periods"],interface_count=cfg["interface_count"])
+            periods=cfg["bdd_periods"],interface_count=cfg["interface_count"],
+            refinement=point.refinement)
         chain.maximum_mode_loss<=cfg["projection_limit"] ||
             throw(ArgumentError("BDD scattering frame misses window modes"))
         witness["projection_loss"] = chain.maximum_mode_loss
@@ -365,20 +391,37 @@ function _equilibrium_solve!(report,point,directory,start,observe,restart=nothin
     # Флаг acoustic_phonon в устройстве означает наличие канала. Неупругая
     # модель полностью заменяет его упругую реализацию в том же слоте.
     elastic = witness["acoustic"]["elastic"]
-    base = elastic ? scatter : ScatteringOptions(;LO=scatter.LO,acoustic=false,
-        impurity=scatter.impurity,IFR=scatter.IFR,alloy=scatter.alloy)
-    kernels = _linked_kernels(p,s,g,profiles,geo.local_frame,base,point.quadrature;
-        roughness=Symbol(cfg["roughness"]),impurity_radial=Symbol(get(cfg,"impurity_radial","node")))
-    kernel = elastic ? kernels.kernel :
-        _equilibrium_attach_la!(kernels.kernel,point,geo.local_frame,report)
-    witness["longitudinal_quadrature"] = _equilibrium_plain(kernels.longitudinal)
-    witness["qz_unit"] = "1/L0"
-    if !isnothing(kernels.angular_relative_errors)
-        witness["angular_depth"] = point.quadrature.angular_depth
-        witness["angular_estimated_relative_error"] = maximum(kernels.angular_relative_errors)
+    base = elastic ? scatter : _bdd_inelastic_base(scatter)
+    if haskey(cfg,"bdd_quadrature")
+        a = witness["acoustic"]
+        plan = _bdd_quadrature_plan(cfg,point,_equilibrium_acoustic(cfg),a["workers"])
+        report["bdd_layout"]["quadrature"]==_equilibrium_plain(plan) ||
+            throw(ArgumentError("quadrature plan changed before assembly"))
+        build = LinkedCore.linked_bdd_quadrature(p,s,g,profiles,geo,base,plan)
+        report["bdd_applied"] = Dict{String,Any}("quadrature"=>_equilibrium_plain(build.report))
+        if !build.accepted
+            return (;geo,chain,thermal=nothing,problem=nothing)
+        end
+        (;thermal,kernel) = build
+        witness["longitudinal_quadrature"] = _equilibrium_plain(build.longitudinal)
+        witness["qz_unit"] = "1/L0"
+        q = build.report.applied
+        a["nangle"],a["order"],a["phase_limit"] = q.la_angle,q.la_qz,q.phase_limit
+        _equilibrium_la_witness!(kernel.la,a,report)
+    else
+        kernels = _linked_kernels(p,s,g,profiles,geo.local_frame,base,point.quadrature;
+            roughness=Symbol(cfg["roughness"]),impurity_radial=Symbol(get(cfg,"impurity_radial","node")))
+        kernel = elastic ? kernels.kernel :
+            _equilibrium_attach_la!(kernels.kernel,point,geo.local_frame,report)
+        witness["longitudinal_quadrature"] = _equilibrium_plain(kernels.longitudinal)
+        witness["qz_unit"] = "1/L0"
+        if !isnothing(kernels.angular_relative_errors)
+            witness["angular_depth"] = point.quadrature.angular_depth
+            witness["angular_estimated_relative_error"] = maximum(kernels.angular_relative_errors)
+        end
+        anchor = zeros(ComplexF64,rank,rank,n.N_k,length(COLLISION_CHANNELS))
+        thermal = LinkedCore.linked_equilibrium_problem(geo,p,s,g,kernel,anchor)
     end
-    anchor = zeros(ComplexF64,rank,rank,n.N_k,length(COLLISION_CHANNELS))
-    thermal = LinkedCore.linked_equilibrium_problem(geo,p,s,g,kernel,anchor)
     problem = thermal.problem
     if !elastic
         a = witness["acoustic"]
@@ -392,8 +435,19 @@ function _equilibrium_solve!(report,point,directory,start,observe,restart=nothin
         isapprox(first(problem.we)*s.E₀_eV*1e3,witness["width_meV"];rtol=64eps(Float64)) ||
         error("thermal measure, donor dose or LO bath differs from the resolved passport")
     witness["width_meV"] = first(problem.we)*s.E₀_eV*1e3
+    return (;geo,chain,thermal,problem)
+end
+
+function _equilibrium_solve!(report,point,directory,start,observe,restart=nothing)
+    (;s,g,profiles) = point
+    cfg,witness = report["configuration"],report["passport"]
+    (;geo,chain,thermal,problem) = _equilibrium_operators!(report,point)
     report["setup_seconds"] = time()-start
     _equilibrium_publish(directory,report)
+    if isnothing(thermal)
+        isnothing(restart) || throw(ArgumentError("quadrature failed at restart"))
+        return _bdd_quadrature_stop!(report)
+    end
     if !isnothing(chain)
         _bdd_applied!(report,chain,thermal)
         return _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,restart)
@@ -522,8 +576,11 @@ function _run_equilibrium(card,directory;check=false,observe=identity,restart=no
             check && isnothing(restart) && _is_matsubara(input.cfg) && haskey(input.cfg,"field_steps") ||
                 throw(ArgumentError("external budget is only for planning a fresh BDD pair"))
         end
-        environment = _equilibrium_admission(input,output;budget)
+        refine = _bdd_refinement(input.cfg)
+        reserve = isnothing(refine) ? input : (;input...,nz=big(refine.max_cells))
+        environment = _equilibrium_admission(reserve,output;budget)
         point = _equilibrium_point(input)
+        input = _bdd_resolved_input(input,point)
         if !isnothing(input.acoustic)
             environment = _equilibrium_la_admission!(input,point,output;budget)
         end
@@ -606,7 +663,7 @@ function _equilibrium_cli(arguments)
         if haskey(result,"matsubara")
             row = result["matsubara"]
             println("QCL_MATSUBARA status=",row["status"]," free=",row["free_count"],
-                " mu_meV=",result["mu_meV"]," physical_validation=pending")
+                " mu_meV=",get(result,"mu_meV","unresolved")," physical_validation=pending")
             if haskey(row,"contour")
                 pair = row["contour"]
                 println("QCL_CONTOUR passed=",pair["passed"]," profile_L1_fraction=",pair["profile_L1"],

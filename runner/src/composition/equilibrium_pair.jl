@@ -27,29 +27,47 @@ function _bdd_versions()
         "julia"=>string(VERSION))
 end
 
+# Процессное время включает потоки Julia и BLAS. Пик RSS накопительный.
+function _bdd_cpu_seconds()
+    if Sys.iswindows()
+        handle = ccall((:GetCurrentProcess,"kernel32"),stdcall,Ptr{Cvoid},())
+        born,ended,kernel,user = ntuple(_->Ref{UInt64}(0),4)
+        ccall((:GetProcessTimes,"kernel32"),stdcall,Int32,
+            (Ptr{Cvoid},Ref{UInt64},Ref{UInt64},Ref{UInt64},Ref{UInt64}),
+            handle,born,ended,kernel,user)!=0 || error("GetProcessTimes")
+        return (kernel[]+user[])*1e-7
+    end
+    ticks = ccall(:clock,Clong,())
+    ticks>=0 || error("process CPU clock unavailable")
+    return ticks/1e6
+end
+
 function _bdd_profiled_run(card,path,plan,observe;restart=nothing)
     intervals = Dict{String,Any}[]
     bytes = Ref{Int64}(0)
-    stamp() = (time_ns(),Base.gc_time_ns(),(Base.gc_bytes(bytes);bytes[]))
+    stamp() = (time_ns(),Base.gc_time_ns(),(Base.gc_bytes(bytes);bytes[]),_bdd_cpu_seconds())
     previous = stamp()
     function progress(row)
         if row.stage===:field
             now = stamp()
             push!(intervals,Dict("step"=>row.step,"mode"=>String(row.mode),
                 "seconds"=>(now[1]-previous[1])/1e9,"gc_seconds"=>(now[2]-previous[2])/1e9,
-                "allocated_bytes"=>now[3]-previous[3]))
+                "allocated_bytes"=>now[3]-previous[3],"cpu_seconds"=>now[4]-previous[4],
+                "process_peak_rss_bytes"=>Sys.maxrss()))
         end
         observe(row)
         previous = stamp()
     end
     observer = plan["free_evidence"] ?
         _BDDEvidence(progress,path*"_free",Int[],Dict{String,Any}()) : progress
+    cpu = _bdd_cpu_seconds()
     run = @timed _run_equilibrium(card,path;expected=plan,observe=observer,restart)
     observer isa _BDDEvidence && _bdd_publish_capture(observer,path,run.value)
     b = run.value["matsubara"]["continuation"]
     length(intervals)==length(get(b,"history",[])) ||
         throw(ArgumentError("missing BDD field observations"))
     return Dict("seconds"=>run.time,"gc_seconds"=>run.gctime,"allocated_bytes"=>run.bytes,
+        "cpu_seconds"=>_bdd_cpu_seconds()-cpu,"process_peak_rss_bytes"=>Sys.maxrss(),
         "field_intervals"=>intervals),run.value
 end
 
@@ -80,6 +98,9 @@ function _bdd_pair(card,directory,check,observe,primary;evidence=false,budget=no
     disk = big(env["required_disk_bytes"])*copies+extra
     disk<=env["available_disk_bytes"] || throw(ArgumentError("insufficient disk for BDD pair"))
     plan["pair_disk_bytes"] = Int(disk)
+    plan["pair_storage"] = Dict("primary_bytes"=>fresh ? env["required_disk_bytes"] : 0,
+        "replay_bytes"=>env["required_disk_bytes"],"evidence_bytes"=>Int(extra),
+        "memory_bytes"=>env["required_memory_bytes"],"concurrent_runs"=>1)
     plan["free_evidence"] = evidence
     plan["evidence_disk_bytes"] = Int(extra)
     isnothing(frozen) || _bdd_match_frozen(frozen,plan)

@@ -2,7 +2,7 @@
 _equilibrium_threads(budget) = isnothing(budget) ? Threads.nthreads(:default) : budget.cpus
 
 function _equilibrium_admission(input,destination; la_storage=nothing,la_guard_storage=nothing,
-        contour_grid=nothing,budget=nothing)
+        contour_grid=nothing,budget=nothing,quadrature_plan=nothing)
     (;cfg,nz,ne) = input
     r,np,nk,nb = big.((cfg["rank"],cfg["periods"],cfg["rings"],cfg["modes"]))
     modes = nb*np
@@ -54,6 +54,10 @@ function _equilibrium_admission(input,destination; la_storage=nothing,la_guard_s
     field = isnothing(matsubara) ? _equilibrium_field_storage(input,la_storage) :
         _bdd_field_storage(input,contour_grid,threads)
     isnothing(matsubara) || (memory += matsubara.memory)
+    if !isnothing(quadrature_plan)
+        memory += quadrature_plan.required_bytes
+        disk += 2big(quadrature_plan.required_bytes)
+    end
     memory += field.memory
     disk += field.disk
     max(memory,disk) <= typemax(Int) || throw(ArgumentError("equilibrium storage exceeds address space"))
@@ -112,7 +116,11 @@ function _equilibrium_la_admission!(input,point,destination;budget=nothing)
         LinkedCore.la_guard_storage(axes...,min(workers,n.N_E)) : nothing
     contour_grid = get(input.cfg,"matsubara_contour",false) ?
         LinkedCore.linked_contour_grid(stride,scaled_value(p.ħωᴸᴼ,s,:energy),kT) : nothing
-    environment = _equilibrium_admission(input,destination;la_storage,la_guard_storage,contour_grid,budget)
+    quadrature_plan = _bdd_quadrature_plan(input.cfg,point,a,workers)
+    environment = _equilibrium_admission(input,destination;la_storage,la_guard_storage,contour_grid,budget,quadrature_plan)
+    if !isnothing(quadrature_plan)
+        environment["quadrature_memory_bytes"] = quadrature_plan.required_bytes
+    end
     witness["acoustic"] = _equilibrium_plain((;model="inelastic",elastic=false,
         a...,workers,shifts,step,cutoff,kT,temperature_K=witness["lattice_K"]))
     return environment

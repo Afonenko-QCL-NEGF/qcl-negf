@@ -49,7 +49,9 @@ function _bdd_field_storage(input,grid,threads=Threads.nthreads(:default))
     # самоэнергия расширенной оси и центральный интеграл каждого кольца.
     disk = 13mat+24nz+2history+16r^2*k*(n+2guard+1)
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD field exceeds address space"))
-    return (;memory=Int(memory),disk=Int(disk))
+    return (;memory=Int(memory),disk=Int(disk),single_matrix=Int(mat),factor=Int(factor),
+        thread_contacts=Int(contacts),work=Int(work),vertex=Int(vertex),window=Int(window),
+        history=Int(history),extension=Int(extended),extended_contacts=Int(extended_contacts))
 end
 
 function _bdd_save_state!(files,directory,prefix,state)
@@ -69,24 +71,31 @@ struct _BDDEvidence{F}
 end
 (s::_BDDEvidence)(row) = s.progress(row)
 
-function _bdd_capture!(s::_BDDEvidence,step,used,final)
+function _bdd_capture!(s::_BDDEvidence,step,state,final)
     if isempty(s.steps)
         mkdir(s.directory)
     else
         step==last(s.steps)+1 || error("non-contiguous free steps")
     end
     push!(s.steps,step)
-    final || _bdd_save_state!(s.files,s.directory,"free_$step",used)
+    if !final
+        _bdd_save_state!(s.files,s.directory,"free_$step",state.used)
+        _bdd_save_state!(s.files,s.directory,"free_$(step)_fresh",state.fresh)
+    end
+    for key in (:G,:Y,:L,:P)
+        name = "bdd_free_$(step)_$key"
+        s.files[name] = _equilibrium_binary(s.directory,name,getproperty(state.data,key))
+    end
     return nothing
 end
 
 function _bdd_publish_capture(s::_BDDEvidence,path,report)
     history = get(report["matsubara"]["continuation"],"history",[])
     expected = [row["step"] for row in history if row["mode"]=="free"]
-    expected==s.steps && length(s.files)==5max(0,length(expected)-1) ||
+    expected==s.steps && length(s.files)==10max(0,length(expected)-1)+4length(expected) ||
         error("incomplete free-state export")
     isempty(expected) && return
-    data = Dict("schema"=>"qcl-bdd-free/v1","steps"=>expected,"files"=>s.files,
+    data = Dict("schema"=>"qcl-bdd-free/v2","steps"=>expected,"files"=>s.files,
         "input_sha256"=>report["input_sha256"],
         "summary_sha256"=>_linked_file_digest(joinpath(path,"summary.toml")))
     _equilibrium_publish(s.directory,data,"index.toml")
@@ -100,8 +109,9 @@ function _bdd_capture_disk(plan)
         sizeof(T)*prod(big.(shape))
     end
     count = min(cfg["free_steps"],cfg["field_steps"])
-    # Заголовок описи и запас на каждую строку и округление пяти файлов.
-    return big(4096)+max(0,count-1)*(raw+6*4096)
+    # В последней паре used/fresh уже есть в основном каталоге.
+    green = 4sizeof(ComplexF64)*prod(big,shapes["bdd_prepared_n"][2])
+    return big(4096)+2max(0,count-1)*(raw+6*4096)+count*(green+5*4096)
 end
 
 function _bdd_lower!(files,directory,lower)
@@ -170,7 +180,7 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         observe(q)
     end
     capture = observe isa _BDDEvidence ?
-        (;free_state=(step,used,final)->_bdd_capture!(observe,step,used,final)) : (;)
+        (;free_record=(step,state,final)->_bdd_capture!(observe,step,state,final)) : (;)
     z = LinkedCore.linked_matsubara_field(thermal.problem,chain,out;
         thermal.thermal_energy,thermal.phonon_energy,stride,steps=cfg["field_steps"],
         seed=cfg["seed_meV"]/(1e3*thermal.energy_eV),max_dress=cfg["max_dress"],
@@ -186,6 +196,14 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         _bdd_save_state!(files,directory,"fresh",state.fresh)
         merge!(b,_equilibrium_plain((;state.charge,state.gauss,state.currents)))
         b["flux_rule"] = "complex-energy-v1"
+        if !b["checkpoint"] && z.status===:budget
+            # Измерение отказа возможно даже до первого свободного шага.
+            # Этот вход не является началом штатного рестарта.
+            seal = _bdd_seal(report;diagnostic=true)
+            path = joinpath(directory,"bdd_diagnostic.toml")
+            write(path,seal)==sizeof(seal) || error("incomplete diagnostic BDD input")
+            b["diagnostic_sha256"] = bytes2hex(sha256(seal))
+        end
         if z.status in (:stationary,:unbalanced)
             b["mass"] = _bdd_mass!(files,directory,z.mass)
         end
@@ -205,7 +223,7 @@ end
 
 # Состав входа определяется из текущей физической сетки. Имена в отчёте
 # не участвуют в выборе файлов для открытия или копирования.
-function _bdd_inputs(report)
+function _bdd_inputs(report;diagnostic=false)
     cfg,p = report["configuration"],report["passport"]
     nz,r,k = sum(cfg["cells"]),cfg["rank"],cfg["rings"]
     count = cfg["matsubara_grid"]=="standard" ? 106 : 160
@@ -223,12 +241,13 @@ function _bdd_inputs(report)
         set["contour_$(i)_$(key)"] = (ComplexF64,shape)
     end
     for name in _BDD_STATE_KEYS
-        set["bdd_prepared_$(name)"] = name===:U ? (Float64,(nz,)) : (ComplexF64,shape)
+        prefix = diagnostic ? "used" : "prepared"
+        set["bdd_$(prefix)_$(name)"] = name===:U ? (Float64,(nz,)) : (ComplexF64,shape)
     end
     return set
 end
 
-function _bdd_seal(report)
+function _bdd_seal(report;diagnostic=false)
     m = report["matsubara"]
     b = m["continuation"]
     data = Dict(k=>b[k] for k in
@@ -236,7 +255,8 @@ function _bdd_seal(report)
     for (name,_) in _BDD_CONTINUATION_RULES
         data[name] = b[name]
     end
-    data["files"] = Dict(name=>report["mode_files"][name] for name in keys(_bdd_inputs(report)))
+    data["files"] = Dict(name=>report["mode_files"][name] for name in keys(_bdd_inputs(report;diagnostic)))
+    diagnostic && (data["scope"]="measurement_only")
     data["thermal"] = Dict(k=>m[k] for k in keys(m) if k!="continuation")
     for k in ("bdd_layout","bdd_applied","identities")
         data[k] = report[k]
@@ -246,7 +266,7 @@ function _bdd_seal(report)
     return sprint(io->TOML.print(io,data;sorted=true))
 end
 
-function _bdd_checkpoint(directory,report)
+function _bdd_checkpoint(directory,report;measurement=false)
     cfg = report["configuration"]
     _is_matsubara(cfg) && haskey(cfg,"field_steps") && directory isa AbstractString ||
         throw(ArgumentError("restart requires a BDD field card and a checkpoint directory"))
@@ -269,7 +289,10 @@ function _bdd_checkpoint(directory,report)
     end
     m = get(t,"matsubara",nothing)
     b = isnothing(m) ? nothing : get(m,"continuation",nothing)
-    !isnothing(b) && get(b,"checkpoint",false)===true && b["closure"]=="paired_cauchy" &&
+    diagnostic = measurement && !isnothing(b) && get(b,"checkpoint",nothing)===false &&
+        get(b,"status",nothing)=="budget" && get(t,"process",nothing)=="completed" &&
+        haskey(b,"diagnostic_sha256")
+    !isnothing(b) && (diagnostic || get(b,"checkpoint",false)===true) && b["closure"]=="paired_cauchy" &&
         _bdd_rules_match(b) &&
         m["status"]=="converged" && m["contour"]["passed"]===true &&
         t["construction_converged"]===true && t["physical_validation"]=="pending" &&
@@ -277,7 +300,7 @@ function _bdd_checkpoint(directory,report)
         b["lower"]["passed"]===true && b["lower"]["free_count"]>=8 &&
         t["mode_endian"]==(Base.ENDIAN_BOM == 0x04030201 ? "little" : "big") ||
         throw(ArgumentError("incomplete or incompatible BDD checkpoint"))
-    spec = _bdd_inputs(report)
+    spec = _bdd_inputs(report;diagnostic)
     for (name,(T,shape)) in spec
         v = get(t["mode_files"],name,nothing)
         path = joinpath(root,name*".bin")
@@ -285,27 +308,29 @@ function _bdd_checkpoint(directory,report)
             isfile(path) && !islink(path) && filesize(path)==sizeof(T)*prod(big,shape) &&
             _linked_file_digest(path)==v["sha256"] || throw(ArgumentError("invalid BDD restart $name"))
     end
-    seal = joinpath(root,"bdd_checkpoint.toml")
-    isfile(seal) && !islink(seal) && _linked_file_digest(seal)==b["checkpoint_sha256"] &&
-        read(seal,String)==_bdd_seal(t) || throw(ArgumentError("altered BDD checkpoint"))
+    kind = diagnostic ? "diagnostic" : "checkpoint"
+    seal = joinpath(root,"bdd_$(kind).toml")
+    isfile(seal) && !islink(seal) && _linked_file_digest(seal)==b[kind*"_sha256"] &&
+        read(seal,String)==_bdd_seal(t;diagnostic) || throw(ArgumentError("altered BDD checkpoint"))
     report["restart_sha256"] = bytes2hex(sha256(raw))
-    return (;root,t,spec)
+    return (;root,t,spec,diagnostic)
 end
 
 function _bdd_restore!(report,point,chain,thermal,directory,restart)
     (;root,t,spec) = restart
     files = report["mode_files"] = Dict{String,Any}()
     for name in keys(spec)
-        source,target = joinpath.((root,directory),name*".bin")
+        source = joinpath(root,name*".bin")
+        target = isnothing(directory) ? source : joinpath(directory,name*".bin")
         isfile(source) && !islink(source) || throw(ArgumentError("lost BDD restart $name"))
-        cp(source,target)
+        isnothing(directory) || cp(source,target)
         files[name] = t["mode_files"][name]
         !islink(target) && _linked_file_digest(target)==files[name]["sha256"] ||
             throw(ArgumentError("changed BDD restart $name"))
     end
     function array(name)
         T,shape = spec[name]
-        data = read!(joinpath(directory,name*".bin"),Array{T}(undef,shape))
+        data = read!(joinpath(something(directory,root),name*".bin"),Array{T}(undef,shape))
         all(isfinite,data) || throw(ArgumentError("nonfinite BDD restart $name"))
         return data
     end
@@ -334,7 +359,7 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
     out = (;status=:converged,potential=b["potential"],mu=b["mu"],omega=m["omega"],
         moment=array("matsubara_moment"),G=array("matsubara_G"),used=array("matsubara_used"),
         contour=(;passed=true,rules=(line(1),line(2))))
-    prepared = NamedTuple{_BDD_STATE_KEYS}(Tuple(array("bdd_prepared_$(k)") for k in _BDD_STATE_KEYS))
+    prepared = restart.diagnostic ? nothing : NamedTuple{_BDD_STATE_KEYS}(Tuple(array("bdd_prepared_$(k)") for k in _BDD_STATE_KEYS))
     lower = (;used=array("bdd_lower"),passed=true,free_count=b["lower"]["free_count"],
         history=b["lower"]["history"])
     return out,(;rule=rule(b["rule"]),shift=b["shift"],out.mu,out.potential,lower,prepared)

@@ -74,6 +74,56 @@ end
     end
 end
 
+@testset "Вложенное разбиение и независимые квадратуры пяти каналов" begin
+    mktempdir() do directory
+        card = small_card(directory)
+        original = TOML.parsefile(card)
+        cfg = deepcopy(original)
+        path = joinpath(directory,"pair")
+        function save()
+            open(io->TOML.print(io,cfg),card,"w")
+            Runner.run_equilibrium_pair(card,path;check=true)
+        end
+        a = save()
+        refinement = cfg["bdd_refinement"] = Dict("max_cells"=>22,
+            "interface_levels"=>1,"donor_levels"=>1)
+        b = save()
+        @test b["dimensions"]["cells"]==14
+        cells = b["bdd_layout"]["settings"]["cells"]
+        @test cells["requested"]==original["cells"]
+        @test cells["applied"]==b["configuration"]["cells"]==b["passport"]["cells"]
+        @test sum(cells["applied"])==length(b["bdd_layout"]["refinement"]["parent"])
+        @test all(x->minimum(abs,b["passport"]["faces_nm"].-x)<=b["passport"]["tolerance_nm"],
+            a["passport"]["faces_nm"])
+        @test a["identities"]["model"]==b["identities"]["model"]
+        @test a["identities"]["algorithm"]!=b["identities"]["algorithm"]
+        refinement["max_cells"] = 13
+        @test_throws ArgumentError save()
+        refinement["max_cells"] = 22
+        cfg["bdd_quadrature"] = Dict("controls"=>Dict("impurity"=>Dict("maximum"=>32)))
+        c = save()
+        @test c["bdd_layout"]["quadrature"]["controls"]["impurity"]["maximum"]==32
+        @test c["bdd_layout"]["settings"]["angles"]["applied"]=="pending"
+        @test c["environment"]["required_memory_bytes"]>b["environment"]["required_memory_bytes"]
+        cfg["bdd_quadrature"] = Dict("controls"=>Dict("la_qz"=>Dict("initial"=>32)))
+        @test_throws ArgumentError save()
+        cfg["bdd_quadrature"] = Dict("controls"=>Dict("lo_qz"=>Dict("max_depth"=>4)))
+        cfg["lo_longitudinal"] = "continuum"
+        @test_throws ArgumentError save()
+        delete!(cfg,"lo_longitudinal")
+        cfg["bdd_quadrature"] = Dict("max_depth"=>0,"atol"=>1e-17,"rtol"=>1e-16)
+        save()
+        result = Runner.run_equilibrium_pair(card,path)
+        @test result["primary"]["status"]=="blocked_quadrature"
+        @test result["comparison"]["verdict"]=="incomplete"
+        t = TOML.parsefile(joinpath(path,"primary","summary.toml"))
+        @test !t["bdd_applied"]["quadrature"]["accepted"]
+        @test length(t["bdd_applied"]["quadrature"]["failed"])==6
+        @test !haskey(t,"mu_meV") && !t["construction_converged"]
+        @test !isdir(joinpath(path,"replay"))
+    end
+end
+
 @testset "План БДД для другого слота без расчёта" begin
     mktempdir() do directory
         card = small_card(directory)

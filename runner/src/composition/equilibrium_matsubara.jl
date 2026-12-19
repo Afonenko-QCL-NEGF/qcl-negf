@@ -1,7 +1,7 @@
 # Отдельный тип нулевой точки внутри equilibrium. Разрешение на
 # продолжение в поле по одному совпадению μ и профиля не выдаётся.
 const _MATSUBARA_KEYS = ("matsubara_grid","bdd_periods","interface_count","matsubara_compress",
-    "matsubara_contour","impurity_radial")
+    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature")
 _is_matsubara(cfg) = haskey(cfg,"matsubara_grid")
 
 function _equilibrium_matsubara_options(cfg)
