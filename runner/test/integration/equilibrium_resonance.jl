@@ -4,6 +4,19 @@ using Test, TOML, LinearAlgebra
 import QCLNEGFRunner as Runner
 const LT = Runner.LinkedCore
 
+@testset "Автоматический обход области и ограничение списка до выделения" begin
+    shape = (7,7,752,4)
+    all_cells = (;ring="all",j="all")
+    block = (;ring=[2,3],j=[11,12])
+    cells = Runner._bdd_probes([block],shape)
+    @test [(c.k,c.j) for c in cells]==[(2,11),(2,12),(3,11),(3,12)]
+    @test length(Runner._bdd_probes([all_cells],shape))==3008
+    @test_throws ArgumentError Runner._bdd_probes([all_cells],shape;max_cells=3007)
+    @test_throws ArgumentError Runner._bdd_probes([block,(;ring=3,j=12)],shape)
+    @test_throws ArgumentError Runner._bdd_probes([(;ring=2,j=[2,1])],shape)
+    @test_throws ArgumentError Runner._bdd_probes([(;ring=2,j=[1,753])],shape)
+end
+
 # Знак меняется у аддитивных величин. Спектр обеих проб положителен
 # и нормирован на своё кольцо. Проверяется только арифметика отчёта.
 function sample(y,sign)

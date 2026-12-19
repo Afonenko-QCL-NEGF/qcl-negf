@@ -104,6 +104,26 @@ QCLNEGFRunner.resolve_linked_study
 QCLNEGFRunner.run_equilibrium
 ```
 
+## Подготовка и повторная проверка БДД
+
+Для оценки ресурсов одной заявки используйте `plan_equilibrium_pair`.
+Сохраните план и передайте его через `frozen` при выполнении пары.
+С параметром `evidence=true` в обеих операциях можно проверить в Analysis
+каждый свободный шаг исходного расчёта и рестарта.
+
+Функция `profile_equilibrium` повторяет свободный участок готовой
+первичной траектории. Для одного измерения на сохранённых матрицах
+используйте `replay_equilibrium_state`. Совпадение траекторий и выполнение
+физических критериев проверяются отдельно.
+
+```@docs
+QCLNEGFRunner.plan_equilibrium_pair
+QCLNEGFRunner.run_equilibrium_pair
+QCLNEGFRunner.profile_equilibrium
+QCLNEGFRunner.compare_equilibrium_pair
+QCLNEGFRunner.replay_equilibrium_state
+```
+
 ## Адаптер численного решателя
 
 `QCLNEGF.solve_production` принимает функцию обратного вызова для передачи

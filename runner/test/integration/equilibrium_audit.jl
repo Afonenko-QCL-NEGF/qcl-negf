@@ -18,7 +18,8 @@ import QCLNEGFRunner as R
     @test_throws ArgumentError parse_control(:step)
     @test_throws ArgumentError parse_control(:tails;max_nodes=32,frequencies=[1,1])
     @test_throws ArgumentError parse_control(:tails;max_nodes=32,lower=[-10,2])
-    @test_throws ArgumentError parse_control(:tails;max_nodes=32,upper=[[true,2]])
+    # Литерал [true,2] в Julia становится Int[1,2] ещё до разбора.
+    @test_throws ArgumentError parse_control(:tails;max_nodes=32,upper=[Any[true,2]])
     @test_throws ArgumentError parse_control(:tails;max_nodes=32,frequencies=2)
     plan["environment"]["additional_safe_bytes"] -= 1
     @test_throws ArgumentError parse_control(:basis)

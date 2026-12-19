@@ -1,26 +1,42 @@
 # Разные оси дают два измерения одного интеграла. Складывать их нельзя.
 # Сумма спектра нормирована на одно кольцо, бюджет строится по каждому k.
-function _bdd_probes(probes,shape)
+function _bdd_probe_range(value,n)
+    if value isa Int && 1<=value<=n
+        return value:value
+    elseif value=="all"
+        return 1:n
+    elseif value isa AbstractVector && length(value)==2 && all(x->x isa Int,value)
+        lo,hi = value
+        1<=lo<=hi<=n && return lo:hi
+    end
+    throw(ArgumentError("expected a BDD index, [first,last] or all"))
+end
+
+function _bdd_probes(probes,shape;max_cells=typemax(Int))
     rows = NamedTuple[]
     seen = Set{Tuple{Symbol,Int,Int}}()
     for raw in probes
         a = Dict(Symbol(k)=>v for (k,v) in pairs(raw))
         all(k->k in (:axis,:ring,:j,:method,:order,:max_depth,:max_evaluations,:scan,
             :atol,:rtol),keys(a)) || throw(ArgumentError("unknown probe setting"))
-        k,j = get(a,:ring,0),get(a,:j,0)
+        rings = _bdd_probe_range(get(a,:ring,0),shape[4])
+        indices = _bdd_probe_range(get(a,:j,0),shape[3])
+        length(rows)+big(length(rings))*length(indices)<=max_cells ||
+            throw(ArgumentError("insufficient space for BDD probe list"))
         axis,method = Symbol(get(a,:axis,"k2")),Symbol(get(a,:method,"auto"))
         order,scan = get(a,:order,8),get(a,:scan,4)
         max_depth,max_evaluations = get(a,:max_depth,16),get(a,:max_evaluations,4096)
         atol,rtol = Float64(get(a,:atol,1e-10)),Float64(get(a,:rtol,1e-8))
-        all(x->x isa Int,(k,j,order,scan,max_depth,max_evaluations)) &&
-            1<=k<=shape[4] && 1<=j<=shape[3] && axis in (:energy,:k2) &&
+        all(x->x isa Int,(order,scan,max_depth,max_evaluations)) && axis in (:energy,:k2) &&
             method in (:direct,:auto) && 2<=order<=32 && 1<=scan<=1024 &&
             0<=max_depth<=64 && max_evaluations>=0 && isfinite(atol) && atol>0 &&
-            0<=rtol<1 && !((axis,k,j) in seen) ||
-            throw(ArgumentError("invalid or duplicate BDD cell probe"))
-        push!(seen,(axis,k,j))
+            0<=rtol<1 || throw(ArgumentError("invalid BDD cell probe"))
         options = (;axis,method,order,scan,max_depth,max_evaluations,atol,rtol)
-        push!(rows,(;k,j,options))
+        for k in rings, j in indices
+            (axis,k,j) in seen && throw(ArgumentError("duplicate BDD cell probe"))
+            push!(seen,(axis,k,j))
+            push!(rows,(;k,j,options))
+        end
     end
     return rows
 end

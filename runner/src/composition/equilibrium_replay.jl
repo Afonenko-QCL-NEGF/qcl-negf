@@ -75,11 +75,19 @@ function _bdd_replay_request!(report,mode,state,step,profile,operator,probes)
     n = shape[3]
     # Для нуля сохраняются шесть наборов G,L,P,A и профили по кольцам.
     disk = mode===:feedback ? 6big(nz)*(nk*(40n+48)+24) : 14big(16)*prod(big,shape)+16nz
-    controls = _bdd_probes(probes,shape)
+    if !isnothing(operator)
+        replacement = only(values(operator))
+        replacement isa Array{Float64} || throw(ArgumentError("expected real replacement matrix"))
+        disk += sizeof(replacement)
+    end
+    node_bytes = 4096+128big(shape[1])^2+64big(nz)
+    available = min(env["available_disk_bytes"]-disk,
+        env["additional_safe_bytes"]-env["required_memory_bytes"])
+    controls = _bdd_probes(probes,shape;max_cells=available÷node_bytes)
     # Дополнительные объекты видны планировщику до запуска квадратуры.
     if !isempty(controls)
         nodes = sum(q->big(q.options.max_evaluations),controls)
-        cost = (nodes+length(controls))*(4096+128big(shape[1])^2+64big(nz))
+        cost = (nodes+length(controls))*node_bytes
         memory = cost+big(env["required_memory_bytes"])+256big(dim["chain_cells"])^2
         memory<=env["additional_safe_bytes"] || throw(ArgumentError("insufficient memory for cell probes"))
         report["probe_memory_bytes"] = Int(memory)
