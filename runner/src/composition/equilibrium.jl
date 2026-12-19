@@ -1,5 +1,6 @@
 include("equilibrium_matsubara.jl")
 include("equilibrium_bdd_screen.jl")
+include("equilibrium_axes.jl")
 include("equilibrium_bdd_field.jl")
 
 const _EQUILIBRIUM_SCHEMA = "qcl-negf-equilibrium/v1"
@@ -78,6 +79,9 @@ function _equilibrium_card(path)
         error isa TOML.ParserError || rethrow()
         throw(ArgumentError("invalid equilibrium TOML: $(sprint(showerror,error))"))
     end
+    requested = copy(cfg)
+    haskey(cfg,"angular_depth") && !haskey(cfg,"angular_tolerance") &&
+        throw(ArgumentError("angular_depth requires angular_tolerance"))
     integers = ("modes","periods","rank","rings","angles","qz_nodes",
         "energy_lo_min","energy_lo_max","lo_steps","max_dress","free_steps","poisson_steps")
     reals = ("donor_center_nm","kmax_nm_inv","qmax_nm_inv","phase","projection_limit",
@@ -140,7 +144,7 @@ function _equilibrium_card(path)
     options = _equilibrium_options(cfg)
     acoustic = _equilibrium_acoustic(cfg)
     _equilibrium_matsubara_options(cfg)
-    return (;cfg,nz,ne,digest,study=abspath(dirname(path),study),quadrature,options,acoustic)
+    return (;cfg,requested,nz,ne,digest,study=abspath(dirname(path),study),quadrature,options,acoustic)
 end
 
 include("equilibrium_resources.jl")
@@ -391,6 +395,7 @@ function _equilibrium_solve!(report,point,directory,start,observe,restart=nothin
     report["setup_seconds"] = time()-start
     _equilibrium_publish(directory,report)
     if !isnothing(chain)
+        _bdd_applied!(report,chain,thermal)
         return _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,restart)
     end
     electrostatics = iszero(cfg["poisson_steps"]) ? nothing : (;profiles,grids=g,scales=s)
@@ -539,6 +544,8 @@ function _run_equilibrium(card,directory;check=false,observe=identity,restart=no
         end
         if _is_matsubara(input.cfg)
             report["dimensions"] = _bdd_dimensions(input,point)
+            report["bdd_layout"] = _bdd_layout(input,point,report)
+            report["identities"] = _bdd_identities(report)
         end
         initial = isnothing(restart) ? nothing : _bdd_checkpoint(restart,report)
         isnothing(expected) || _bdd_match_plan(expected,report)

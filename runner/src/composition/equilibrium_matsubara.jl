@@ -102,6 +102,7 @@ function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,re
         observe=row->observe((;stage=:matsubara,row.step,row.action,row.mu,
             row.number,row.r_sigma,row.r_green,row.free_count)))
     report["solve_seconds"] = time()-t
+    _bdd_window!(report,thermal,out)
     scale = 1e3*thermal.energy_eV
     report["mu_meV"] = scale*out.mu
     report["mu_absolute_meV"] = scale*out.mu + 1e3*report["passport"]["Eref_eV"]

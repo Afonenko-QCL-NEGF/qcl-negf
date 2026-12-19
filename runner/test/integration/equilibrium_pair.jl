@@ -34,6 +34,46 @@ function small_card(directory)
     return card
 end
 
+@testset "Размер и мера окна определяются независимо от края карточки" begin
+    mktempdir() do directory
+        card = small_card(directory)
+        cfg = TOML.parsefile(card)
+        function plan(changes...)
+            open(io->TOML.print(io,merge(cfg,Dict(changes))),card,"w")
+            Runner.run_equilibrium(card,joinpath(directory,"unused");check=true)
+        end
+        a = plan()
+        layout = a["bdd_layout"]
+        ax = layout["axes"]
+        @test layout["schema"]=="qcl-negf-bdd-layout/v1"
+        @test ax["k"]==ax["k_prime"]
+        @test ax["k"]["weights"]==a["passport"]["radial_weights"]
+        @test ax["la"]["order"]==8 && ax["la"]["nangle"]==8
+        @test ax["energy"]["cell_weights"][1]==2ax["energy"]["grid_weights"][1]
+        expanded = plan("energy_lo_max"=>6)
+        @test expanded["bdd_layout"]["axes"]["contour"]==ax["contour"]
+        @test expanded["dimensions"]["energy_nodes"]==a["dimensions"]["energy_nodes"]+16
+        for key in ("input","algorithm")
+            @test expanded["identities"][key]!=a["identities"][key]
+        end
+        for key in ("model","implementation")
+            @test expanded["identities"][key]==a["identities"][key]
+        end
+        continuum = plan("lo_longitudinal"=>"continuum")["bdd_layout"]
+        @test continuum["settings"]["qz_nodes"]["applied"]=="unused"
+        @test !haskey(continuum["axes"]["qz"],"nodes")
+        @test plan("la_nangle"=>12)["bdd_layout"]["axes"]["la"]["nangle"]==12
+        @test plan("field_stride"=>-1)["bdd_layout"]["axes"]["shift"]==-ax["shift"]
+        @test_throws ArgumentError plan("angular_depth"=>5)
+        @test_throws ArgumentError plan("phase"=>0.5)
+        for k in ("bdd_layout","identities")
+            bad = deepcopy(a)
+            delete!(bad,k)
+            @test_throws ArgumentError Runner._bdd_match_plan(a,bad)
+        end
+    end
+end
+
 @testset "План БДД для другого слота без расчёта" begin
     mktempdir() do directory
         card = small_card(directory)

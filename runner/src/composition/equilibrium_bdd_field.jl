@@ -238,6 +238,9 @@ function _bdd_seal(report)
     end
     data["files"] = Dict(name=>report["mode_files"][name] for name in keys(_bdd_inputs(report)))
     data["thermal"] = Dict(k=>m[k] for k in keys(m) if k!="continuation")
+    for k in ("bdd_layout","bdd_applied","identities")
+        data[k] = report[k]
+    end
     data["input"] = report["input_sha256"]
     data["source"] = report["source_identity"]
     return sprint(io->TOML.print(io,data;sorted=true))
@@ -253,7 +256,7 @@ function _bdd_checkpoint(directory,report)
         throw(ArgumentError("missing BDD checkpoint"))
     raw = read(source)
     t = TOML.parse(String(copy(raw)))
-    for k in ("input_sha256","configuration","channels","source_identity","execution_options")
+    for k in ("bdd_layout","identities","input_sha256","configuration","channels","source_identity","execution_options")
         get(t,k,nothing)==report[k] || throw(ArgumentError("different restart $k"))
     end
     get(t["passport"],"impurity_radial",nothing)==get(report["passport"],"impurity_radial",nothing) ||
@@ -310,6 +313,10 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
         report[k] = t[k]
     end
     report["discrete_stationary"] = false
+    for (name,value) in report["bdd_applied"]
+        t["bdd_applied"][name]==value || throw(ArgumentError("changed operator $name"))
+    end
+    report["bdd_applied"] = deepcopy(t["bdd_applied"])
     m = report["matsubara"] = deepcopy(t["matsubara"])
     b = pop!(m,"continuation")
     array("bdd_frame")==chain.frame && array("bdd_diagonal")==chain.diagonal &&

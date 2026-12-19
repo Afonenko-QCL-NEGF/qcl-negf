@@ -9,6 +9,11 @@ function _bdd_match_plan(plan,report)
     for k in ("input_sha256","configuration","source_identity","channels","execution_options")
         get(report,k,nothing)==plan[k] || throw(ArgumentError("BDD pair changed $k"))
     end
+    if haskey(plan,"bdd_layout")
+        for k in ("bdd_layout","identities")
+            get(report,k,nothing)==plan[k] || throw(ArgumentError("BDD pair changed $k"))
+        end
+    end
     p = report["passport"]
     for k in ("faces_nm","interfaces_nm","required_faces_nm","error_nm","tolerance_nm",
             "device_sha256","study_sha256","resolved_physics","donor_cells_cm2","cells",
