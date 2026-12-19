@@ -56,7 +56,7 @@ function _bdd_replay_output!(report,root,state,result)
     end
 end
 
-function _bdd_replay_request!(report,mode,state,step,profile,operator,probes)
+function _bdd_replay_request!(report,mode,state,step,profile,operator,probes;compare_update=false)
     mode in (:step,:poisson,:dyson,:integrate,:feedback,:basis,:tails,:joint) ||
         throw(ArgumentError("unknown BDD replay operation"))
     state in (:prepared,:used,:free) && (state===:free)==!isnothing(step) &&
@@ -70,6 +70,8 @@ function _bdd_replay_request!(report,mode,state,step,profile,operator,probes)
     isnothing(operator) || (mode===:step && operator isa NamedTuple && length(operator)==1 &&
         only(keys(operator)) in (:alloy,:covariance,:probes,:interfaces)) ||
         throw(ArgumentError("operator replacement requires a single operator and mode step"))
+    compare_update isa Bool && (!compare_update || !isempty(probes)) ||
+        throw(ArgumentError("compare_update needs BDD cell probes"))
     isempty(probes) || mode===:step || throw(ArgumentError("probes need a full step"))
     _,shape = _bdd_inputs(report)["bdd_lower"]
     n = shape[3]
@@ -83,12 +85,13 @@ function _bdd_replay_request!(report,mode,state,step,profile,operator,probes)
     node_bytes = 4096+128big(shape[1])^2+64big(nz)
     available = min(env["available_disk_bytes"]-disk,
         env["additional_safe_bytes"]-env["required_memory_bytes"])
-    controls = _bdd_probes(probes,shape;max_cells=available÷node_bytes)
+    count = compare_update ? 7 : 1
+    controls = _bdd_probes(probes,shape;max_cells=available÷(count*node_bytes))
     # Дополнительные объекты видны планировщику до запуска квадратуры.
     if !isempty(controls)
         nodes = sum(q->big(q.options.max_evaluations),controls)
-        cost = (nodes+length(controls))*node_bytes
-        memory = cost+big(env["required_memory_bytes"])+256big(dim["chain_cells"])^2
+        cost = count*(nodes+length(controls))*node_bytes
+        memory = cost+big(env["required_memory_bytes"])+count*256big(dim["chain_cells"])^2
         memory<=env["additional_safe_bytes"] || throw(ArgumentError("insufficient memory for cell probes"))
         report["probe_memory_bytes"] = Int(memory)
         disk += cost
@@ -96,12 +99,13 @@ function _bdd_replay_request!(report,mode,state,step,profile,operator,probes)
     disk += 2^20
     disk<=env["available_disk_bytes"] || throw(ArgumentError("insufficient disk for BDD replay"))
     report["replay"] = _equilibrium_plain((;mode,state,step,controls,required_disk_bytes=Int(disk)))
+    compare_update && (report["replay"]["compare_update"] = true)
     return controls
 end
 
 """
     replay_equilibrium_state(card, source, directory; mode=:step, state=:prepared,
-        step=nothing, profile=nothing, operator=nothing, check=false, probes=(), control=(;))
+        step=nothing, profile=nothing, operator=nothing, check=false, probes=(), compare_update=false, control=(;))
 
 Проверить и воспроизвести сохранённый вход БДД. `source` — каталог primary
 или replay. Для `state=:free` обязателен номер `step` из индекса v2.
@@ -116,7 +120,7 @@ end
 """
 function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         directory::AbstractString;mode=:step,state=:prepared,step=nothing,profile=nothing,
-        operator=nothing,check::Bool=false,observe=identity,probes=(),control=(;),cache=nothing)
+        operator=nothing,check::Bool=false,observe=identity,probes=(),compare_update=false,control=(;),cache=nothing)
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true)
     isnothing(cache) || (mode===:step && cache isa LinkedCore.LinkedBDDReplayCache) ||
@@ -126,7 +130,7 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
     restart = _bdd_checkpoint(source,report;measurement)
     report["diagnostic_source"] = restart.diagnostic
     report["versions"] = _bdd_versions()
-    controls = _bdd_replay_request!(report,mode,state,step,profile,operator,probes)
+    controls = _bdd_replay_request!(report,mode,state,step,profile,operator,probes;compare_update)
     audit = _bdd_audit_options(mode,control,report)
     if !isnothing(audit)
         report["replay"]["control"] = _equilibrium_plain(audit)
@@ -199,7 +203,7 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
                 k = string(only(keys(operator)))
                 report["replacement"] = _equilibrium_binary(root,"replacement_"*k,only(values(operator)))
             end
-            measure = isempty(probes) ? nothing : _bdd_resonance_sink(report,point,root,controls)
+            measure = isempty(probes) ? nothing : _bdd_resonance_sink(report,point,root,controls;compare_update)
             if !isnothing(cache)
                 tolerances = (;sigma=cfg["tolerance"],poisson=cfg["poisson_tolerance"])
                 observe_cache(q) = (report["cache"] = _equilibrium_plain(q))
@@ -251,9 +255,14 @@ function _equilibrium_replay_cli(args)
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     step = haskey(opts,"--step") ? parse(Int,opts["--step"]) : nothing
     profile = haskey(opts,"--profile") ? TOML.parsefile(opts["--profile"])["profile"] : nothing
-    probes = haskey(opts,"--probes") ? TOML.parsefile(opts["--probes"])["probe"] : ()
+    spec = haskey(opts,"--probes") ? TOML.parsefile(opts["--probes"]) : Dict()
+    all(k->k in ("probe","compare_update"),keys(spec)) &&
+        (!haskey(opts,"--probes") || !isempty(get(spec,"probe",()))) ||
+        throw(ArgumentError("expected nonempty [[probe]] and optional compare_update"))
+    probes = get(spec,"probe",())
+    compare_update = get(spec,"compare_update",false)
     control = haskey(opts,"--control") ? TOML.parsefile(opts["--control"]) : (;)
-    r = replay_equilibrium_state(args[1:3]...;mode,state,step,check,profile,probes,control)
+    r = replay_equilibrium_state(args[1:3]...;mode,state,step,check,profile,probes,compare_update,control)
     TOML.print(stdout,r["replay"];sorted=true)
     return 0
 end

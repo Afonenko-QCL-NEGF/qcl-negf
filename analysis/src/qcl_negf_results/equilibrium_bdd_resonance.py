@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .equilibrium import _EPS, _require, _same, _values
+from .equilibrium import _CHANNELS, _EPS, _require, _same, _values
 from .equilibrium_annular import annular_faces
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_history import _numbers
@@ -200,7 +200,6 @@ def _budget(c):
 
 
 def _cell(c, t, faces):
-    _require(c["channel"] == "total", "probe mixed channels")
     _measure(c, t, faces)
     if "value" not in c:
         _budget(c)
@@ -235,7 +234,7 @@ def _active(group, cells, keys, limits, dim):
     terms = [(c, p) for c in cells for p in c["parts"]]
     terms.sort(key=lambda t: _score(t[1]["error"], limits), reverse=True)
     for item, (c, p) in zip(group["influential"], terms[:8], strict=True):
-        label = dict(axis=c["options"]["axis"], channel="total", ring=c["k"], j=c["j"],
+        label = dict(axis=c["options"]["axis"], channel=c["channel"], ring=c["k"], j=c["j"],
                      index=c["index"], lo=p["lo"], hi=p["hi"])
         _require(identical({k: item[k] for k in label}, label) and "signed" in item
                  and ("shift" in item) == ("shift" in c),
@@ -283,14 +282,16 @@ def _group(g, cells, keys, dim):
     failure = None
     if missing:
         c = cells[missing-1]
-        failure = dict(ring=c["k"], channel="total", j=c["j"], index=c["index"], reason=c["reason"])
+        failure = dict(ring=c["k"], channel=c["channel"], j=c["j"], index=c["index"], reason=c["reason"])
     _require(identical(g.get("failure"), failure), "probe first failure")
     usable = [c for c in cells if "value" in c]
     partial = len(usable) < len(cells)
     _require(("partial" in g) == (partial and bool(usable)), "probe partial result")
     summary = dict(axis=g["axis"], count=len(cells), measured=len(usable), failure=failure)
     if "k" in g:
-        summary["k"] = g["k"]
+        summary.update(k=g["k"], channel=g["channel"])
+    else:
+        summary["channels"] = g["channels"]
     if partial:
         _require(not {"value", "error", "numerical_error", "remainder"} & g.keys()
                  and g["influential"] == [], "probe incomplete total")
@@ -313,7 +314,8 @@ def _group(g, cells, keys, dim):
             summary[field] = total
         limits = _limits(value, a, r)
         _active(ref, usable, keys, limits, dim)
-        active = [{k: p[k] for k in ("ring", "j", "index", "lo", "hi", "error")} for p in ref["influential"]]
+        active = [{k: p[k] for k in ("ring", "channel", "j", "index", "lo", "hi", "error")}
+                  for p in ref["influential"]]
         summary.update(remainder=ref["remainder"], influential=active)
         if missing is None:
             reason = "tolerance" if _score(summary["error"], limits) <= 1 else "total"
@@ -322,41 +324,109 @@ def _group(g, cells, keys, dim):
     return dict(summary, accepted=accepted, reason=reason)
 
 
+def _report(t, report, faces, *, injections=False):
+    channels = _CHANNELS if injections else ["total"]
+    scope = "separate_contributions" if injections else "combined_sources_only"
+    _require(report["scope"] == _SCOPE and report["channel_scope"] == scope
+             and report["spectrum_scope"] == "per_ring", "probe scope")
+    requests = ((opt, ch) for opt in t["replay"]["controls"] for ch in channels)
+    cells, seen = [], set()
+    for c, (opt, ch) in zip(report["cells"], requests, strict=True):
+        key = (*_request(c, opt, t), ch)
+        _require(c["channel"] == ch and key not in seen, "probe channel order or duplicate")
+        seen.add(key)
+        cells.append(_cell(c, t, faces))
+    result = dict(scope=_SCOPE, verified=True, cells=len(cells), accepted=True,
+                  channel_scope=scope, spectrum_scope="per_ring")
+    for name, keys in (("by_axis_and_ring", _ALL), ("by_axis", _ADDITIVE)):
+        groups = {}
+        for c in cells:
+            axis = c["options"]["axis"]
+            tag = (axis, c["k"], c["channel"]) if keys == _ALL else (axis,)
+            groups.setdefault(tag, []).append(c)
+        result[name] = []
+        for g, tag in zip(report[name], sorted(groups), strict=True):
+            identity = (dict(axis=tag[0], k=tag[1], channel=tag[2]) if keys == _ALL
+                        else dict(axis=tag[0], channels=sorted(channels)))
+            labels = {k: g[k] for k in ("axis", "k", "channel", "channels") if k in g}
+            _require(identical(labels, identity), "probe group identity")
+            out = _group(g, groups[tag], keys, t["dimensions"])
+            result[name].append(out)
+            result["accepted"] &= out["accepted"]
+    for c in cells:
+        _signed(c)
+    _require(report["accepted"] is result["accepted"], "probe total decision")
+    return result, cells
+
+
+def _change(entry, old, updated, parts, dim):
+    label = dict(axis=old["options"]["axis"], k=old["k"], j=old["j"])
+    _numbers(entry, ("source_error",))
+    _require(entry.keys() <= {*label, "source_error", "original", "measurement_change", "solution_change"}
+             and identical({k: entry[k] for k in label}, label) and 0 <= entry["source_error"] <= 1.e-10,
+             "probe comparison input")
+    original = _components(entry["original"], _ALL, dim)
+    _same(original["number"], math.fsum(original["profile"]), "probe original number",
+          atol=128*_EPS*_norm("profile", original["profile"]))
+    result = dict(label, index=old["index"], source_error=entry["source_error"])
+    before, after = old.get("value"), updated.get("value")
+    for name, low, high in (("measurement_change", original, before), ("solution_change", before, after)):
+        _require((name in entry) == (low is not None and high is not None), "probe availability "+name)
+        if name not in entry:
+            continue
+        saved = _components(entry[name], _ALL, dim)
+        delta = {k: high[k]-low[k] for k in _ALL}
+        for k in _ALL:
+            _same(saved[k], delta[k], "probe "+name+" "+k)
+        result[name] = dict(number=delta["number"], power=delta["power"], current=delta["current"].tolist(),
+                            profile_L1=_norm("profile", delta["profile"]),
+                            spectrum_Frobenius=_norm("spectrum", delta["spectrum"]))
+    # На каждом кольце L_c + P_c аддитивны при общей G. Правила на
+    # разных инжекциях выбираются независимо. Разрыв не меняет решение.
+    if after is not None and all("value" in p for p in parts):
+        result["injection_gap"] = {k: _norm(k, after[k]-sum(p["value"][k] for p in parts)) for k in _ALL}
+        result["injection_error_sum"] = {k: math.fsum(p["error"][k] for p in [updated, *parts]) for k in _ALL}
+    return result
+
+
+def _comparison(t, comparison, faces, used, cells):
+    _require(t["channels"] == _CHANNELS and comparison["scope"] == "one_full_update"
+             and all("comparison" not in comparison[k] for k in ("updated", "injections")),
+             "probe comparison scope")
+    updated, fresh = _report(t, comparison["updated"], faces)
+    injections, channels = _report(t, comparison["injections"], faces, injections=True)
+    accepted = used["accepted"] and updated["accepted"] and injections["accepted"]
+    _require(comparison["accepted"] is accepted, "probe comparison decision")
+    n = len(_CHANNELS)
+    changes = [_change(row, a, b, channels[i*n:(i+1)*n], t["dimensions"])
+               for i, (row, a, b) in enumerate(zip(comparison["changes"], cells, fresh, strict=True))]
+    return dict(scope="one_full_update", accepted=accepted, updated=updated,
+                injections=injections, changes=changes)
+
+
 def verify_resonances(t) -> dict:
     """Сверить веса, суммы и решение по выбранным ячейкам, без новой квадратуры."""
     try:
-        report, replay, dim = t["resonances"], t["replay"], t["dimensions"]
+        report, replay = t["resonances"], t["replay"]
         raw = report["cells"]
-        _require(replay["mode"] == "step" and raw and report["scope"] == _SCOPE, "probe scope")
-        tags = [_request(c, opt, t) for c, opt in zip(raw, replay["controls"], strict=True)]
-        _require(len(set(tags)) == len(tags), "duplicate probe")
+        compare = replay.get("compare_update", False)
+        _require(replay["mode"] == "step" and raw and report["scope"] == _SCOPE
+                 and compare is ("comparison" in report), "probe request scope")
         if set(report) == {"scope", "cells", "accepted", "by_axis_and_ring"}:
-            _require(all("measure" not in c and "channel" not in c for c in raw), "probe legacy schema")
+            tags = {_request(c, opt, t) for c, opt in zip(raw, replay["controls"], strict=True)}
+            _require(len(tags) == len(raw) and all("measure" not in c and "channel" not in c for c in raw),
+                     "probe legacy schema")
             return dict(verified=False, scope="legacy_probe_metadata_only", cells=len(raw))
-        _require(report["channel_scope"] == "combined_sources_only" and report["spectrum_scope"] == "per_ring",
-                 "probe spectrum or channel scope")
         grid = t["bdd_layout"]["axes"]["k"]
         faces = annular_faces(grid["nodes"], grid["weights"])
-        cells = [_cell(c, t, faces) for c in raw]
-        result = dict(scope=_SCOPE, verified=True, cells=len(raw), accepted=True, physical_validation="pending",
-                      channel_scope=report["channel_scope"], spectrum_scope=report["spectrum_scope"],
-                      limitations=["no_node_values", "no_pole_search_replay", "only_ranked_signed_intervals",
-                                   "no_change_of_solution", "no_separate_channels"])
-        for name, keys, depth in (("by_axis_and_ring", _ALL, 2), ("by_axis", _ADDITIVE, 1)):
-            groups = {}
-            for tag, c in zip(tags, cells, strict=True):
-                groups.setdefault(tag[:depth], []).append(c)
-            result[name] = []
-            for group, tag in zip(report[name], sorted(groups), strict=True):
-                identity = (dict(axis=tag[0], k=tag[1], channel="total") if depth == 2
-                            else dict(axis=tag[0], channels=["total"]))
-                _require(identical({k: group[k] for k in identity}, identity), "probe group identity")
-                out = _group(group, groups[tag], keys, dim)
-                result[name].append(out)
-                result["accepted"] &= out["accepted"]
-        for c in cells:
-            _signed(c)
-        _require(report["accepted"] is result["accepted"], "probe total decision")
+        result, cells = _report(t, report, faces)
+        result.update(physical_validation="pending", limitations=[
+            "no_node_values", "no_pole_search_replay", "only_ranked_signed_intervals"])
+        if compare:
+            result["comparison"] = _comparison(t, report["comparison"], faces, result, cells)
+            result["limitations"].append("reported_central_value_and_source_error")
+        else:
+            result["limitations"].extend(("no_change_of_solution", "no_separate_channels"))
         return result
     except (AttributeError, ArithmeticError, IndexError, KeyError, TypeError) as error:
         raise ValueError(f"malformed resonance report: {error}") from error

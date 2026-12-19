@@ -235,3 +235,153 @@ def test_old_report_metadata_only():
         del c["measure"], c["channel"]
     result = verify_resonances(t)
     assert not result["verified"] and "accepted" not in result
+
+
+_CHANNELS = ["LO", "acoustic", "impurity", "IFR", "alloy"]
+
+
+def _comparison_case(*, missing=False, scale=5.):
+    t = _case(missing=missing)
+    t["channels"] = list(_CHANNELS)
+    t["replay"]["compare_update"] = True
+    used = t["resonances"]
+    for entry in [*t["replay"]["controls"], *used["cells"]]:
+        entry["options"]["atol"] = 1.
+    for g in [*used["by_axis_and_ring"], *used["by_axis"]]:
+        g["atol"] = 1.
+    if not missing:
+        used["accepted"] = True
+        used["by_axis"][0].update(accepted=True, reason="tolerance")
+    updated, injections = deepcopy(used), deepcopy(used)
+    injections.update(cells=[], by_axis_and_ring=[], channel_scope="separate_contributions")
+    changes = []
+    for i, x in enumerate((1., -1.)):
+        def response(factor):
+            v = _values(x*factor)
+            v["spectrum"][0][0]["re"] = factor
+            return v
+
+        change = dict(k=i+1, j=3, axis="energy", original=response(.25), source_error=1.e-14)
+        if "value" in used["cells"][i]:
+            updated["cells"][i]["value"] = response(scale)
+            updated["by_axis_and_ring"][i]["value"] = response(scale)
+            change.update(measurement_change=response(.75), solution_change=response(scale-1.))
+        changes.append(change)
+        for channel in _CHANNELS:
+            injections["cells"].append(dict(deepcopy(used["cells"][i]), channel=channel))
+        for channel in sorted(_CHANNELS):
+            group = dict(deepcopy(used["by_axis_and_ring"][i]), channel=channel)
+            for active in group["influential"]:
+                active["channel"] = channel
+            if "failure" in group:
+                group["failure"]["channel"] = channel
+            injections["by_axis_and_ring"].append(group)
+    both = injections["by_axis"][0]
+    both.update(count=10, channels=sorted(_CHANNELS))
+    active = [dict(_active(1, .06, False), channel=ch) for ch in _CHANNELS]
+    if missing:
+        updated["by_axis"][0]["partial"]["value"] = _values(scale, False)
+        both["failure"]["channel"] = "LO"
+        both["first_failure"] = 6
+        both["partial"].update(count=5, influential=active, value=_values(5., False),
+                               error=_errors(.305, False), numerical_error=_errors(.005, False))
+    else:
+        active.extend(dict(_active(2, -.05, False), channel=ch) for ch in _CHANNELS[:3])
+        both.update(influential=active, remainder=_errors(.102, False), error=_errors(.56, False),
+                    numerical_error=_errors(.01, False))
+    used["comparison"] = dict(scope="one_full_update", accepted=not missing, updated=updated,
+                              injections=injections, changes=changes)
+    return t
+
+
+def test_five_channels_and_full_update():
+    t = _comparison_case(scale=5.02)
+    before = deepcopy(t)
+    result = verify_resonances(t)
+    assert t == before and json.loads(json.dumps(result, allow_nan=False)) == result
+    comparison = result["comparison"]
+    assert comparison["accepted"] and comparison["injections"]["cells"] == 10
+    assert len(comparison["injections"]["by_axis_and_ring"]) == 10
+    combined, = comparison["injections"]["by_axis"]
+    assert combined["error"]["number"] == pytest.approx(.56)
+    assert combined["channels"] == sorted(_CHANNELS) and "spectrum" not in combined["error"]
+    assert [a["channel"] for a in combined["influential"][:5]] == _CHANNELS
+    a, b = comparison["changes"]
+    assert a["measurement_change"]["number"] == .75 and b["measurement_change"]["number"] == -.75
+    assert b["solution_change"]["current"][0] == pytest.approx(-4.02)
+    assert a["injection_gap"]["spectrum"] == pytest.approx(.02)
+    assert a["injection_error_sum"]["spectrum"] == pytest.approx(.366)
+
+
+def test_partial_comparison():
+    t = _comparison_case(missing=True)
+    comp = verify_resonances(t)["comparison"]
+    assert not comp["accepted"]
+    g, = comp["injections"]["by_axis"]
+    assert g["measured"] == 5 and g["failure"]["channel"] == "LO" and not g["accepted"]
+    change = comp["changes"][1]
+    assert not {"solution_change", "measurement_change", "injection_gap"} & change.keys()
+    t["resonances"]["comparison"]["changes"][1]["solution_change"] = _values(0.)
+    with pytest.raises(ValueError, match="availability"):
+        verify_resonances(t)
+
+
+def test_only_combined_injections_fail():
+    t = _comparison_case()
+    comp = t["resonances"]["comparison"]
+    for opt in t["replay"]["controls"]:
+        opt["options"]["atol"] = .2
+    for report in (t["resonances"], comp["updated"], comp["injections"]):
+        for cell in report["cells"]:
+            cell["options"]["atol"] = .2
+        for g in [*report["by_axis"], *report["by_axis_and_ring"]]:
+            g["atol"] = .2
+    comp["accepted"] = comp["injections"]["accepted"] = False
+    comp["injections"]["by_axis"][0].update(accepted=False, reason="total")
+    result = verify_resonances(t)
+    assert result["accepted"] and result["comparison"]["updated"]["accepted"]
+    assert not result["comparison"]["accepted"]
+
+
+@pytest.mark.parametrize("bad", [
+    "selector", "accepted", "scope", "channels", "order", "channel_scope", "ring", "axis", "j", "source",
+    "original", "measurement", "solution", "missing", "injection_error", "mixed_spectrum",
+])
+def test_bad_update(bad):
+    t = _comparison_case()
+    comp = t["resonances"]["comparison"]
+    inj, change = comp["injections"], comp["changes"][0]
+    if bad == "selector":
+        t["replay"]["compare_update"] = False
+    elif bad == "accepted":
+        comp["accepted"] = False
+    elif bad == "scope":
+        comp["scope"] = "same_state"
+    elif bad == "channels":
+        t["channels"].reverse()
+    elif bad == "order":
+        inj["cells"][0], inj["cells"][1] = inj["cells"][1], inj["cells"][0]
+    elif bad == "channel_scope":
+        inj["channel_scope"] = "combined_sources_only"
+    elif bad == "ring":
+        inj["by_axis_and_ring"][0]["channel"] = "total"
+    elif bad == "axis":
+        change["axis"] = "k2"
+    elif bad == "j":
+        change["j"] = -1
+    elif bad == "source":
+        change["source_error"] = 1.01e-10
+    elif bad == "original":
+        change["original"]["power"] *= -1
+    elif bad == "measurement":
+        change["measurement_change"]["profile"][1] *= -1
+    elif bad == "solution":
+        change["solution_change"]["spectrum"][0][0]["im"] = .01
+    elif bad == "missing":
+        change.pop("solution_change")
+    elif bad == "injection_error":
+        inj["by_axis"][0]["error"]["current"] = 0.
+    else:
+        inj["by_axis"][0]["value"]["spectrum"] = []
+    with pytest.raises(ValueError):
+        verify_resonances(t)

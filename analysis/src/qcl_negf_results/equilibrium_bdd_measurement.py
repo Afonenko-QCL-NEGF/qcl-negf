@@ -200,6 +200,9 @@ def _verify(card, source, root):
              "BDD measurement step fields")
     _require(bool(op.get("controls", [])) == ("resonances" in t),
              "BDD measurement probe list")
+    if "compare_update" in op:
+        _require(mode == "step" and op["compare_update"] is True and op.get("controls"),
+                 "BDD measurement update comparison")
     free = source.with_name(source.name+"_free") if op["state"] == "free" else None
     original = verify_equilibrium(card, source, free=free)
     table = t.get("mode_files", {})

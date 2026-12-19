@@ -150,25 +150,54 @@ function _bdd_probe_budgets(rows)
         scope=:selected_cells_at_fixed_sources)
 end
 
-function _bdd_resonance_sink(report,point,root,probes)
+function _bdd_probe_report(ctx,rows,probes)
+    out = _equilibrium_plain(_bdd_number(_bdd_probe_budgets(rows)))
+    entries = Dict{String,Any}[]
+    for row in rows
+        q,channel = row.integral,row.channel
+        k,j = q.k,q.j
+        options = probes[(q.axis,k,j)]
+        # Фактическое разбиение и веса нужны также при исчерпании бюджета.
+        panels = [(;p.lo,p.hi,p.depth,p.nodes,p.weights,p.error,p.numerical_error) for p in q.panels]
+        rule = isnothing(q.candidate) ? nothing : (;q.candidate.nodes,q.candidate.weights)
+        measure = _bdd_probe_measure(ctx,q)
+        push!(entries,_equilibrium_plain(_bdd_number((;k,j,options,q.index,q.energy,q.lo,q.hi,
+            q.method,q.rule,q.fallback,q.unresolved,q.poles,q.hints,q.peaks,q.reason,
+            q.accepted,q.evaluations,q.value,q.error,q.numerical_error,q.signed,q.shift,
+            panels,measure,channel,rule_candidate=rule))))
+    end
+    out["cells"] = entries
+    return out
+end
+
+function _bdd_resonance_sink(report,point,root,probes;compare_update=false)
     function sink(ctx,state,lo)
-        rows = NamedTuple[]
-        entries = Dict{String,Any}[]
+        rows,updated,injections,changes = ntuple(_->NamedTuple[],4)
+        requests = Dict((a.options.axis,a.k,a.j)=>a.options for a in probes)
         for (;k,j,options) in probes
-            q = LinkedCore.linked_annular_resolution(ctx,state.used,k,j;κ=point.g.κ,options...)
-            # Фактическое разбиение и веса нужны также при исчерпании бюджета.
-            panels = [(;p.lo,p.hi,p.depth,p.nodes,p.weights,p.error,p.numerical_error) for p in q.panels]
-            rule = isnothing(q.candidate) ? nothing : (;q.candidate.nodes,q.candidate.weights)
-            measure = _bdd_probe_measure(ctx,q)
-            push!(entries,_equilibrium_plain(_bdd_number((;k,j,options,q.index,q.energy,q.lo,q.hi,
-                q.method,q.rule,q.fallback,q.unresolved,q.poles,q.hints,q.peaks,q.reason,
-                q.accepted,q.evaluations,q.value,q.error,q.numerical_error,q.signed,q.shift,
-                panels,measure,channel=:total,rule_candidate=rule))))
+            q = if compare_update
+                a = LinkedCore.linked_annular_update(ctx,state,lo,k,j;κ=point.g.κ,options...)
+                push!(changes,a.changes)
+                push!(updated,(;ring=k,channel=:total,integral=a.updated))
+                for (channel,integral) in zip(LinkedCore.COLLISION_CHANNELS,a.injections)
+                    push!(injections,(;ring=k,channel,integral))
+                end
+                a.used
+            else
+                LinkedCore.linked_annular_resolution(ctx,state.used,k,j;κ=point.g.κ,options...)
+            end
             push!(rows,(;ring=k,channel=:total,integral=q))
         end
-        budgets = _bdd_probe_budgets(rows)
-        report["resonances"] = _equilibrium_plain(_bdd_number(budgets))
-        report["resonances"]["cells"] = entries
+        out = _bdd_probe_report(ctx,rows,requests)
+        if compare_update
+            after = _bdd_probe_report(ctx,updated,requests)
+            parts = _bdd_probe_report(ctx,injections,requests)
+            ok = out["accepted"] && after["accepted"] && parts["accepted"]
+            out["comparison"] = Dict("scope"=>"one_full_update","accepted"=>ok,
+                "updated"=>after,"injections"=>parts,
+                "changes"=>_equilibrium_plain(_bdd_number(changes)))
+        end
+        report["resonances"] = out
         return nothing
     end
 end

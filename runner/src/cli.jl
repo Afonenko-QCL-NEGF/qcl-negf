@@ -172,9 +172,9 @@ usage: qcl-negf COMMAND
     linked-study CARD OUTPUT [--case ID] [--input PATH] [--historical-recipe TOML] [--check true]
     linked-freeze CARD OUTPUT
     equilibrium CARD OUTPUT [--check true] [--restart RESULT]
-    equilibrium-replay CARD RESULT OUTPUT [--mode step] [--state prepared] [--check true]
-    equilibrium-pair CARD OUTPUT [--check true]
-    equilibrium-profile CARD PRIMARY OUTPUT [--check true]
+    equilibrium-replay CARD RESULT OUTPUT [--mode step] [--state prepared] [--step N] [--probes FILE] [--control FILE] [--check true]
+    equilibrium-pair CARD OUTPUT [--check true] [--evidence true]
+    equilibrium-profile CARD PRIMARY OUTPUT [--check true] [--evidence true]
     equilibrium-compare OUTPUT [--primary PRIMARY]
     analyze RESULTS [OUTPUT]"""
 
