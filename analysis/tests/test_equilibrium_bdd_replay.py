@@ -1,5 +1,6 @@
 """Одна полная подстановка, оба знака поля и нарушение каждого вида данных."""
 import copy
+from decimal import Decimal
 import json
 
 import numpy as np
@@ -9,7 +10,7 @@ from test_equilibrium_contour import _case
 from qcl_negf_results.equilibrium import _gauss_flux
 from qcl_negf_results.equilibrium_bdd_chain import field_chain
 from qcl_negf_results.equilibrium_bdd_direct import field_fresh
-from qcl_negf_results.equilibrium_bdd_replay import _matrices, replay_field
+from qcl_negf_results.equilibrium_bdd_replay import _kinetic_relative, _matrices, replay_field
 from qcl_negf_results.equilibrium_matsubara import _poisson
 
 
@@ -137,11 +138,28 @@ def test_preparation_without_free_check(tmp_path):
     assert len(result["check"]["minimum_psd"]) == 7
 
 
-def test_shape_preserving_error_in_tiny_rate(exported):
+def test_kinetic_norm_on_mixed_scales():
+    # Одна энергия не должна определять масштаб другой. Эталон делит
+    # до округления нормы субнормального блока к ближайшему Float64.
+    steps = np.array([0., 1e-310, 1e-275, 1e-180, 1e-15, 1., 1e170])
+    a = np.array([[1., .25j], [-.25j, 2.]])[:, :, None]*steps
+    b = np.array([[1., -.25j], [.25j, .95]])[:, :, None]*steps
+
+    def norm(x):
+        return sum(Decimal(float(v))**2 for part in (x.real, x.imag) for v in part.flat).sqrt()
+
+    floor = Decimal(float(np.finfo(float).tiny))
+    expected = [float(norm(x-y)/max(norm(x), norm(y), floor))
+                for x, y in zip(a.T, b.T, strict=True)]
+    np.testing.assert_allclose(_kinetic_relative(a, b), expected, rtol=2e-15)
+
+
+@pytest.mark.parametrize("scale", [1e-70, 1e-180, 1e-275])
+def test_shape_preserving_error_in_tiny_rate(exported, scale):
     t, _, measure, files = exported
     b = t["matsubara"]
     fresh = {key: files["bdd_fresh_"+key].copy() for key in "rnph"}
-    fresh["n"][:, :, -1] *= 1e-70
+    fresh["n"][:, :, -1] *= scale
     direct = {key: value.transpose(3, 2, 0, 1).copy() for key, value in fresh.items()}
     # Масштаб блока изменён. Нормированный минимум PSD при этом сохраняется.
     fresh["n"][:, :, -1] *= 2.

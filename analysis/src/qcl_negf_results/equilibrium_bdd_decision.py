@@ -8,6 +8,7 @@ import numpy as np
 from .equilibrium import _require, _same, _values
 from .equilibrium_bdd_chain import _minimum
 from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_free import verify_free_field, verify_free_metrics, verify_free_record
 from .equilibrium_bdd_history import AMPS, POWER
 from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER
@@ -217,17 +218,7 @@ def first_free_failure(chain):
 def free_metrics(chain):
     """Проверяем каждый шаг. Условная сумма на узлах вынесена отдельно от полного спектра."""
     evidence, first = _free_reading(chain)
-    if "schema" in chain:
-        _require(chain["schema"] == "qcl-bdd-free/v2"
-                 and chain["checked_links"] == len(chain["rows"])-1 and chain["matrix_limit"] == _MATRIX
-                 and identical(first, chain["first_failure"]), "BDD free replay evidence")
-        for row in chain["rows"]:
-            _require(set(row["green_errors"]) == set("GYLP"), "BDD free Green functions")
-            for entry in row["green_errors"].values():
-                _require(0 <= entry["error"] <= _MATRIX and type(entry["energy"]) is int
-                         and 0 <= entry["energy"] < row["checked_blocks"]//chain["rings"]
-                         and type(entry["ring"]) is int and 0 <= entry["ring"] < chain["rings"],
-                         "BDD free Green error")
+    verify_free_metrics(chain, first)
     return evidence
 
 
@@ -253,6 +244,7 @@ def decide_field(field):
     if chain := field.get("free_chain"):
         _require(chain["rows"][-1]["step"] == field["steps"], "BDD free final step")
         evidence.update(free_metrics(chain))
+        verify_free_field(field)
         if len(chain["rows"]) == chain["target"]:
             missing.discard("field_intermediate_matrices")
     failed, uncertain = classify_metrics(evidence)
@@ -270,6 +262,7 @@ def _verified(data):
         _require("physical_decision" not in data, "BDD unbound physical decision")
         return None
     _require(isinstance(field, dict) and record["reading_sha256"] == _hash(field), "BDD changed reading")
+    verify_free_record(field, record)
     decision = decide_field(field)
     _require(identical(decision, data.get("physical_decision")), "BDD changed physical decision")
     return decision

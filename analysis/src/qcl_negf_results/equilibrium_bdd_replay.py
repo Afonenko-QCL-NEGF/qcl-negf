@@ -16,6 +16,7 @@ _NUMBER = 1e-10
 _CURRENT = 1e-6  # А/см²
 _POWER = 1e-9  # Вт/см²
 _MATRIX = 1e-10
+_RATE = 1e-8  # По норме самого блока кинетики, включая пустой хвост.
 _CHARGE = ("number", "thermal", "correction", "direct_number", "direct_difference")
 _AMPS = ("spread", "seam_L1", "continuity_L1", "collision_used", "collision_fresh")
 
@@ -131,6 +132,19 @@ def _checked_peak(values, limit, label, name, ring):
     return float(np.max(values))
 
 
+def _kinetic_relative(saved, direct):
+    """По энергии делим на максимум обеих норм и минимального нормального Float64."""
+    # Если сначала возвести 1e-180 в квадрат, оно уже неотличимо от нуля.
+    # Масштабируем оба блока одной степенью двойки. Наибольшая компонента
+    # или нижняя граница знаменателя попадает в [1,2), и единица в
+    # _relative действует только при исходном масштабе меньше tiny.
+    peak = np.full(saved.shape[2], np.finfo(float).tiny)
+    for part in (saved.real, saved.imag, direct.real, direct.imag):
+        np.maximum(peak, np.max(abs(part), axis=(0, 1)), out=peak)
+    scale = np.ldexp(1., 1-np.frexp(peak)[1])
+    return _relative(saved*scale, direct*scale)
+
+
 def _matrices(used, fresh, direct, wk, field, kt):
     """Взвешенные нормы и максимум по блокам. В памяти только одно кольцо."""
     rule = field["rule"]
@@ -152,10 +166,7 @@ def _matrices(used, fresh, direct, wk, field, kt):
             peak = _checked_peak(_relative(stored, value), _MATRIX, "fresh matrices", name, k)
             error[name] = max(error[name], peak)
             if name in rates:
-                # На хвостах норма всего блока может быть намного меньше единицы.
-                delta, old, new = (np.linalg.norm(v, axis=(0, 1)) for v in (stored-value, stored, value))
-                scale = np.maximum(np.maximum(old, new), np.finfo(float).tiny)
-                peak = _checked_peak(delta/scale, 1e-8, "kinetic tails", name, k)
+                peak = _checked_peak(_kinetic_relative(stored, value), _RATE, "kinetic tails", name, k)
                 rates[name] = max(rates[name], peak)
         minima = np.minimum(minima, [_minimum(direct[name][k]) for name in rates])
 

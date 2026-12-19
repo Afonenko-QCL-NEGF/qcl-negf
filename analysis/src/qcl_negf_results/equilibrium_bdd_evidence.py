@@ -9,6 +9,7 @@ from .equilibrium import _measure, _require, _values
 from .equilibrium_bdd_checkpoint import _repeated, identical
 from .equilibrium_bdd_decision import MISSING_BY_CONTRACT, _REFINEMENTS, free_metrics, spectral_metrics
 from .equilibrium_bdd_field import field_options
+from .equilibrium_bdd_free import verify_free_pair
 from .equilibrium_bdd_history import AMPS, POWER, field_history
 from .equilibrium_bdd_record import _digest, _hash
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER
@@ -278,6 +279,7 @@ def audit_attempts(attempts, assessments, summaries, evidence):
                 if row["role"] in ("original", "restart") and "free_chain" in row:
                     role = "primary" if row["role"] == "original" else "restart"
                     replayed[role] = _replayed(row, report["physical_decision"])
+            verify_free_pair(report, summaries)
         for role in ("primary", "restart"):
             digest = item[role+"_sha256"]
             if digest in summaries:
