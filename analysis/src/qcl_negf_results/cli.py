@@ -55,6 +55,12 @@ def main() -> None:
                                              "не подтверждает физический допуск точки.")
     review.add_argument("reports", type=Path, nargs="+", metavar="REPORT",
                         help="отчёт JSON, пакет матриц, дополнительные измерения или связанная summary.toml")
+    charge = commands.add_parser("audit-bdd-charge", help="сверить заряд и передачу профиля в Пуассон в нуле БДД")
+    charge.add_argument("results", type=Path, metavar="PAIR", help="каталог пары primary и replay")
+    charge.add_argument("report", type=Path, metavar="REPORT", help="каталог с report.toml и массивами шагов")
+    charge.add_argument("--restart", type=Path, help="каталог измерения для replay")
+    charge.add_argument("--anchor", type=Path, help="архив freecell19b, расширенные диагонали опоры")
+    charge.add_argument("--restart-anchor", type=Path, help="архив freecell19b, диагонали опоры повтора")
     integrals = commands.add_parser("compare-integrals", help="compare two quadratures on one fixed state")
     integrals.add_argument("first", type=Path)
     integrals.add_argument("second", type=Path)
@@ -78,6 +84,10 @@ def main() -> None:
         elif args.command == "review-bdd":
             from .equilibrium_bdd_batch import review_bdd
             value = review_bdd(args.reports)
+        elif args.command == "audit-bdd-charge":
+            from .equilibrium_bdd_charge import audit_bdd_charge
+            value = audit_bdd_charge(args.results, args.report, restart=args.restart,
+                                     anchor=args.anchor, restart_anchor=args.restart_anchor)
         elif args.command == "compare-integrals":
             from .resolution import compare_integrals, read_integrals
             value = compare_integrals(read_integrals(args.first), read_integrals(args.second))
