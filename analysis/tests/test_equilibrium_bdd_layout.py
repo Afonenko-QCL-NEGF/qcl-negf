@@ -58,6 +58,35 @@ def test_spatial_axes_and_effective_limits_v2(exported, tmp_path):
             verify_layout(altered, given, measure, files)
 
 
+def test_v3_applied_thermal_limits_and_seed(exported, tmp_path):
+    _, t, given, measure, files = _case(exported, tmp_path)
+    cfg, layout = t["configuration"], t["bdd_layout"]
+    cfg.update(tolerance=1e-8, poisson_tolerance=1e-5)
+    given.update(tolerance=1e-8, poisson_tolerance=1e-5)
+    t["identities"] = identities(t)
+    layout.update(centres_L0=[.5, 1.5, 2.5], widths_L0=[1., 1., 1.])
+    _extended_settings(layout, cfg, given, t["passport"])
+    settings = layout["settings"]
+    assert settings["poisson_tolerance"]["applied"] == 1e-5 and settings["seed_meV"]["stage"] == "thermal"
+    assert verify_layout(t, given, measure, files)["schema"] == "qcl-negf-bdd-layout/v2"
+    _extended_settings(layout, cfg, given, t["passport"], schema="qcl-negf-bdd-layout/v3")
+    assert verify_layout(t, given, measure, files)["schema"] == "qcl-negf-bdd-layout/v3"
+    assert settings["seed_meV"]["stage"] == "lower" and settings["eta_meV"]["reason"] == "required_zero"
+    assert settings["poisson_tolerance"]["unit"] == "E0"
+    for key, limit in (("tolerance", 1e-12), ("poisson_tolerance", 1e-7)):
+        assert settings[key]["derived"] == settings[key]["applied"] == limit
+        assert settings[key]["requested"] == cfg[key] and settings[key]["reason"] == "solver_limit"
+    for key, field, value in (("tolerance", "applied", 1e-8), ("poisson_tolerance", "applied", 1e-5),
+                              ("eta_meV", "applied", .01), ("seed_meV", "stage", "thermal")):
+        altered = deepcopy(t)
+        altered["bdd_layout"]["settings"][key][field] = value
+        with pytest.raises(ValueError, match=key):
+            verify_layout(altered, given, measure, files)
+    thermal = {k: v for k, v in cfg.items() if not k.startswith("field_")}
+    _extended_settings(layout, thermal, given, t["passport"], schema="qcl-negf-bdd-layout/v3")
+    assert settings["seed_meV"]["applied"] == "unused" and settings["seed_meV"]["reason"] == "field_disabled"
+
+
 def test_plan_and_restart(exported, tmp_path, monkeypatch, capsys):
     root, t, given, measure, files = _case(exported, tmp_path)
     card = root/"input.toml"
@@ -174,6 +203,66 @@ def test_adaptive_plan_and_history(exported, tmp_path):
     first["passed"] = True
     with pytest.raises(ValueError, match="quadrature error"):
         _history(q, plan, rules, "static", ["ifr"])
+
+
+@pytest.mark.parametrize("schema", ["qcl-negf-bdd-layout/v2", "qcl-negf-bdd-layout/v3"])
+def test_matsubara_action_includes_virtual_moments(schema):
+    from qcl_negf_results.equilibrium_bdd_layout import _expect
+    from qcl_negf_results.equilibrium_bdd_quadrature import _operator_passed
+
+    layout = dict(schema=schema, axes=dict(energy=dict(phonon_energy=.3), imaginary=dict(indices=[0, 1, 2])))
+    plan = dict(rank=2, stride=3, groups=2, step=.1)
+    moment = dict(full=1., kept=.75, discarded=.25, relative=.25, closure=1e-12)
+    action = dict(relative=dict.fromkeys(("LO", "acoustic", "impurity", "IFR", "alloy"), 0.),
+                  interface_projection=0., acoustic_balance=0., frame_rank=2, lo_stride=3, lo_reciprocal=True,
+                  shifts=[0., .1, .3], frequencies=[0, 1, 2], ifr_moment=moment.copy(), alloy_moment=moment.copy())
+
+    def passed():
+        return _operator_passed(dict(matsubara=action), plan, layout, _expect)
+
+    assert passed()
+    for key in ("ifr_moment", "alloy_moment"):
+        action[key]["closure"] = 1.01e-12
+        assert not passed()
+        action[key]["closure"] = -1.
+        with pytest.raises(ValueError, match=key):
+            passed()
+        action[key] = dict(moment, relative=.5)
+        with pytest.raises(ValueError, match=key):
+            passed()
+        action[key] = moment.copy()
+    for key in ("frequencies", "shifts"):
+        action[key][0] = 1
+        with pytest.raises(ValueError, match=key):
+            passed()
+        action[key][0] = 0
+
+
+def test_proxy_orders_and_lo_continuum_tail():
+    from qcl_negf_results.equilibrium_bdd_quadrature import _comparisons
+
+    plan = dict(options=dict(impurity_radial="node"), nk=2, controls=dict(impurity=dict(maximum=32)))
+    orders = dict(impurity=24, lo_qz=9)
+    test = dict(absolute=.1, relative=.1, ratio=.2, weighted_sum=.3, incoming=1, outgoing=2, group=0, passed=True)
+    other = dict(test, ratio=.5)
+    q = dict(impurity=dict(comparison_order=32, order_check=test, alternate=other),
+             errors=dict(impurity=other), lo_continuum_difference=dict(test, ratio=3., passed=False))
+    _comparisons(q, plan, orders)
+    q["errors"]["impurity"] = test
+    with pytest.raises(ValueError, match="error selection"):
+        _comparisons(q, plan, orders)
+    plan["options"]["impurity_radial"] = "cell_pair"
+    orders["impurity"] = 32
+    del q["impurity"]["alternate"]
+    with pytest.raises(ValueError, match="impurity comparison"):
+        _comparisons(q, plan, orders)
+    q["impurity"]["comparison_order"] = 24
+    _comparisons(q, plan, orders)
+    del q["lo_continuum_difference"]
+    with pytest.raises(ValueError, match="LO continuum"):
+        _comparisons(q, plan, orders)
+    orders["lo_qz"] = 0
+    _comparisons(q, plan, orders)
 
 
 def test_diagnostic_seal_is_measurement_only(exported, tmp_path):

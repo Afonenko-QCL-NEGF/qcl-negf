@@ -15,7 +15,7 @@ include("../support/equilibrium_pair.jl")
         a = plan()
         layout = a["bdd_layout"]
         ax = layout["axes"]
-        @test layout["schema"]=="qcl-negf-bdd-layout/v2"
+        @test layout["schema"]=="qcl-negf-bdd-layout/v3"
         @test ax["k"]==ax["k_prime"]
         @test ax["k"]["weights"]==a["passport"]["radial_weights"]
         @test ax["la"]["order"]==8 && ax["la"]["nangle"]==8
@@ -27,6 +27,24 @@ include("../support/equilibrium_pair.jl")
         @test s["field_steps"]["applied"]==cfg["field_steps"]
         @test s["poisson_tolerance"]["source"]=="default"
         @test plan("poisson_tolerance"=>2e-8)["bdd_layout"]["settings"]["poisson_tolerance"]["applied"]==2e-8
+        @test s["poisson_tolerance"]["unit"]=="E0"
+        @test s["tolerance"]["reason"]=="direct"
+        @test plan("tolerance"=>1e-14)["bdd_layout"]["settings"]["tolerance"]["applied"]==1e-14
+        for (key,requested,cap) in (("tolerance",1e-8,1e-12),("poisson_tolerance",1e-5,1e-7))
+            limited = plan(key=>requested)["bdd_layout"]["settings"][key]
+            @test limited["requested"]==requested
+            @test limited["derived"]==limited["applied"]==cap
+            @test limited["source"]=="card" && limited["reason"]=="solver_limit"
+        end
+        @test s["eta_meV"]["reason"]=="required_zero" && s["eta_meV"]["applied"]==0.
+        @test_throws ArgumentError plan("eta_meV"=>0.1)
+        @test s["seed_meV"]["stage"]=="lower" && s["seed_meV"]["reason"]=="lower_initialization"
+        @test plan("seed_meV"=>0.25)["bdd_layout"]["settings"]["seed_meV"]["applied"]==0.25
+        thermal = filter(kv->!startswith(first(kv),"field_"),cfg)
+        open(io->TOML.print(io,thermal),card,"w")
+        idle = Runner.run_equilibrium(card,joinpath(directory,"unused");check=true)
+        seed = idle["bdd_layout"]["settings"]["seed_meV"]
+        @test seed["applied"]=="unused" && seed["reason"]=="field_disabled"
         @test ax["energy"]["cell_weights"][1]==2ax["energy"]["grid_weights"][1]
         expanded = plan("energy_lo_max"=>6)
         @test expanded["bdd_layout"]["axes"]["contour"]==ax["contour"]

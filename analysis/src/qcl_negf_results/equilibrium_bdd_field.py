@@ -148,8 +148,8 @@ def field_shapes(t, cfg, measure):
     n, pad, s, _, _, mu, _ = contour_mesh(t, measure)
     shift = s*cfg["field_stride"]
     _require(0 < abs(shift) < n, "BDD field window")
-    _storage(t["environment"], cfg, n, pad, nz, shift, f,
-             detailed=t.get("bdd_layout", {}).get("schema") == "qcl-negf-bdd-layout/v2")
+    detailed = t.get("bdd_layout", {}).get("schema") in ("qcl-negf-bdd-layout/v2", "qcl-negf-bdd-layout/v3")
+    _storage(t["environment"], cfg, n, pad, nz, shift, f, detailed=detailed)
     axes = (cfg["rank"], cfg["rank"], n, cfg["rings"])
     real, complex_shapes = {}, {}
     keys = _BASE.copy()

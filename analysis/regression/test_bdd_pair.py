@@ -21,6 +21,7 @@ def test_real_bdd_restart(tmp_path, rule):
     card, root = tmp_path / "field.toml", tmp_path / "result"
     verify_bdd_plan(card, root / "check.toml")
     pair = tomllib.loads((root / "pair.toml").read_text())
+    assert pair["versions"]["tree_verified"]
     assert pair["comparison"]["verdict"] == "matched"
     assert pair["comparison"]["free_steps_compared"] == 8
     report = assess_bdd(card, root / "primary", restart=root / "replay",

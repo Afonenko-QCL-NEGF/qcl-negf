@@ -12,6 +12,7 @@ from .equilibrium_bdd_checkpoint import _digest, identical
 
 _STATIC = ("lo_angle", "lo_qz", "impurity", "ifr")
 _ACOUSTIC = ("la_angle", "la_qz")
+_DETAILED = ("qcl-negf-bdd-layout/v2", "qcl-negf-bdd-layout/v3")
 
 
 def _tolerance(settings):
@@ -131,7 +132,7 @@ def _axes(q, t, orders, expect):
     p, layout = t["passport"], t["bdd_layout"]["axes"]
     axes = q["axes"]
     expected = dict(radial=layout["k"]["nodes"], weights=layout["k"]["weights"], measure="k_dk_over_2pi")
-    if t["bdd_layout"].get("schema") == "qcl-negf-bdd-layout/v2" or "alloy" in axes:
+    if t["bdd_layout"].get("schema") in _DETAILED or "alloy" in axes:
         expected["alloy"] = dict(method="local_width", weights=np.diff(p["faces_nm"])/(1e9*p["L0_m"]),
                                  control="full_matrix")
     for key in ("lo_angle", "ifr"):
@@ -168,6 +169,59 @@ def _axes(q, t, orders, expect):
     expect(axes, expected, "quadrature.axes")
 
 
+def _comparisons(q, plan, orders):
+    """Отличие LO от всей прямой не входит в ошибку конечного окна."""
+    finite = orders["lo_qz"] > 0
+    _require(("lo_continuum_difference" in q) == finite, "BDD LO continuum comparison")
+    if finite:
+        _error(q["lo_continuum_difference"], plan, "lo_qz")
+    test = q["impurity"]
+    paired = plan["options"]["impurity_radial"] == "cell_pair"
+    order = orders["impurity"]
+    other = _next("impurity", order, plan["controls"]["impurity"])
+    if paired and other == order:
+        other = max(16, order-8)
+    _require(identical(test["comparison_order"], other) and ("alternate" in test) is not paired,
+             "BDD impurity comparison")
+    worst = test["order_check"]
+    _error(worst, plan, "impurity")
+    if not paired:
+        alternate = test["alternate"]
+        _error(alternate, plan, "impurity")
+        if alternate["ratio"] > worst["ratio"]:
+            worst = alternate
+    _require(identical(worst, q["errors"]["impurity"]), "BDD impurity error selection")
+
+
+def _moment_closure(action, name):
+    """Переданы нормы матриц. Сумма норм не заменяет норму их суммы."""
+    row = action[name]
+    fields = {"full", "kept", "discarded", "relative", "closure"}
+    _require(row.keys() == fields and all(type(v) in (float, int) and math.isfinite(v) and v >= 0
+                                           for v in row.values()), "BDD "+name)
+    _same(row["relative"], row["discarded"]/max(row["full"], np.finfo(float).tiny), "BDD "+name+" relative")
+    return row["closure"]
+
+
+def _operator_passed(q, plan, layout, expect):
+    action = q["matsubara"]
+    ratios = list(action["relative"].values())
+    _require(set(action["relative"]) == {"LO", "acoustic", "impurity", "IFR", "alloy"}
+             and all(type(x) in (int, float) and math.isfinite(x) and x >= 0 for x in
+                     (*ratios, action["interface_projection"], action["acoustic_balance"]))
+             and identical(action["frame_rank"], plan["rank"]) and identical(action["lo_stride"], plan["stride"])
+             and action["lo_reciprocal"] is True, "BDD quadrature action")
+    ok = max(ratios) <= 1e-10 and action["interface_projection"] <= 1e-12 and action["acoustic_balance"] <= 1e-12
+    if layout.get("schema") in _DETAILED:
+        axes = layout["axes"]
+        shifts = np.r_[plan["step"]*np.arange(plan["groups"]), axes["energy"]["phonon_energy"]]
+        expect(action["shifts"], shifts, "quadrature.matsubara.shifts")
+        expect(action["frequencies"], axes["imaginary"]["indices"], "quadrature.matsubara.frequencies")
+        closure = max(_moment_closure(action, key) for key in ("ifr_moment", "alloy_moment"))
+        ok = ok and closure <= 1e-12
+    return ok
+
+
 def verify_quadrature(t, *, planned, expect):
     plan = t["bdd_layout"]["quadrature"]
     rules, unchecked = _plan(t, plan, expect)
@@ -188,16 +242,11 @@ def verify_quadrature(t, *, planned, expect):
     errors = errors | checks
     _require(identical(errors, q["errors"]), "BDD quadrature errors")
     failed = [k for k in (*_STATIC, *_ACOUSTIC) if not errors[k]["passed"]]
-    action = q["matsubara"]
-    ratios = list(action["relative"].values())
-    _require(set(action["relative"]) == {"LO", "acoustic", "impurity", "IFR", "alloy"}
-             and all(math.isfinite(x) and x >= 0 for x in (*ratios, action["interface_projection"],
-                                                         action["acoustic_balance"]))
-             and action["frame_rank"] == plan["rank"] and action["lo_stride"] == plan["stride"]
-             and action["lo_reciprocal"] is True, "BDD quadrature action")
-    ok = max(ratios) <= 1e-10 and action["interface_projection"] <= 1e-12 and action["acoustic_balance"] <= 1e-12
+    if t["bdd_layout"].get("schema") in _DETAILED:
+        _comparisons(q, plan, orders)
+    ok = _operator_passed(q, plan, t["bdd_layout"], expect)
     reason = "operator" if not ok else "budget" if failed else "tolerance"
-    _require(action["passed"] is ok and q["failed"] == failed and q["reason"] == reason
+    _require(q["matsubara"]["passed"] is ok and q["failed"] == failed and q["reason"] == reason
              and q["accepted"] is (reason == "tolerance"), "BDD quadrature verdict")
     expect(q["applied"], orders, "quadrature.applied")
     if not stopped:

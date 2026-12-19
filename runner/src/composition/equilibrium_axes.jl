@@ -1,6 +1,6 @@
 # План хранит правило для μ, а отчёт — фактические узлы. Не подставляем
 # оценку μ из предыдущего запуска при проверке новой карточки.
-const _BDD_LAYOUT_SCHEMA = "qcl-negf-bdd-layout/v2"
+const _BDD_LAYOUT_SCHEMA = "qcl-negf-bdd-layout/v3"
 
 function _bdd_digest(record)
     text = sprint(io->TOML.print(io,record;sorted=true))
@@ -59,11 +59,23 @@ function _bdd_layout(input,point,report)
         row(name,get(cfg,name,value),value,value,unit,stage,"resolved";
             source=haskey(input.requested,name) ? "card" : "default")
     end
-    for (name,unit,stage) in (("tolerance","relative","thermal"),
-            ("poisson_tolerance","relative","Poisson"),("projection_limit","relative","projection"),
+    limits = LinkedCore.linked_matsubara_tolerances(cfg["tolerance"],cfg["poisson_tolerance"])
+    for (name,value,unit,stage) in (("tolerance",limits.tolerance,"relative","thermal"),
+            ("poisson_tolerance",limits.poisson_tolerance,"E0","Poisson"))
+        row(name,cfg[name],value,value,unit,stage,cfg[name]>value ? "solver_limit" : "direct";
+            source=haskey(input.requested,name) ? "card" : "default")
+    end
+    # На мнимой оси начальные Σ равны нулю. Затравка нужна только
+    # для подготовки нижней линии при продолжении в поле.
+    field = haskey(cfg,"field_steps")
+    seed = cfg["seed_meV"]
+    row("seed_meV",seed,seed,field ? seed : "unused","meV","lower",
+        field ? "lower_initialization" : "field_disabled")
+    row("eta_meV",cfg["eta_meV"],0.,0.,"meV","thermal","required_zero")
+    for (name,unit,stage) in (("projection_limit","relative","projection"),
             ("max_dress","steps","thermal"),("free_steps","steps","verification"),
             ("poisson_steps","steps","Poisson"),("field_steps","steps","field"),
-            ("seed_meV","meV","thermal"),("eta_meV","meV","thermal"),("phase","step","energy"))
+            ("phase","step","energy"))
         haskey(cfg,name) || continue
         row(name,cfg[name],cfg[name],cfg[name],unit,stage,"direct";
             source=haskey(input.requested,name) ? "card" : "default")
@@ -86,7 +98,7 @@ function _bdd_layout(input,point,report)
     end
     return _equilibrium_plain((;schema=_BDD_LAYOUT_SCHEMA,axes,channels,settings=rows,
         quadrature,refinement=get(p,"refinement",nothing),
-        contour_enabled=active,field_enabled=haskey(cfg,"field_steps"),
+        contour_enabled=active,field_enabled=field,
         centres_L0=point.g.x,widths_L0=point.g.wˣ,
         faces_nm=p["faces_nm"],interfaces_nm=p["interfaces_nm"],
         required_faces_nm=p["required_faces_nm"],tolerance_nm=p["tolerance_nm"],

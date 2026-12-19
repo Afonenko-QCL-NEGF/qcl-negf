@@ -1,4 +1,4 @@
-"""Сверка планов БДД v1 и v2 и построенных окон по карточке и паспорту."""
+"""Сверка планов БДД v1…v3 и построенных окон по карточке и паспорту."""
 from __future__ import annotations
 
 import hashlib
@@ -16,7 +16,8 @@ from .equilibrium_contour import _grid, contour_dimensions
 from .equilibrium_matsubara import _GRIDS, _control_indices, _mesh
 
 _SCHEMA = "qcl-negf-bdd-layout/v1"
-_CURRENT_SCHEMA = "qcl-negf-bdd-layout/v2"
+_V2_SCHEMA = "qcl-negf-bdd-layout/v2"
+_CURRENT_SCHEMA = "qcl-negf-bdd-layout/v3"
 
 
 def _expect(value, reference, path):
@@ -137,7 +138,7 @@ def _settings(cfg, given, axes):
     return settings
 
 
-def _extended_settings(layout, cfg, given, p):
+def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
     s, axes = layout["settings"], layout["axes"]
     for key, value, unit, stage in (
             ("kmax_nm_inv", math.sqrt(4*math.pi*sum(axes["k"]["weights"]))/(p["L0_m"]*1e9), "1/nm", "radial"),
@@ -162,7 +163,19 @@ def _extended_settings(layout, cfg, given, p):
         s["la_phase_limit"].update(applied="pending", reason="adaptive_verification")
         if axes["impurity"]["method"] == "node":
             layout["channels"]["impurity"]["angular"] = "gauss_squared"
-    layout["schema"] = _CURRENT_SCHEMA
+    # В v2 хранятся входные допуски. Начиная с v3 сверяем пределы
+    # по тем же условиям, что и при разборе истории Мацубары.
+    if schema == _CURRENT_SCHEMA:
+        for key, limit in (("tolerance", 1e-12), ("poisson_tolerance", 1e-7)):
+            applied = min(cfg[key], limit)
+            s[key].update(derived=applied, applied=applied, reason="solver_limit" if cfg[key] > limit else "direct")
+        s["poisson_tolerance"]["unit"] = "E0"
+        field = "field_steps" in cfg
+        s["seed_meV"].update(stage="lower", applied=cfg["seed_meV"] if field else "unused",
+                             reason="lower_initialization" if field else "field_disabled")
+        _require(cfg["eta_meV"] == 0, "BDD zero eta")
+        s["eta_meV"].update(derived=0., applied=0., reason="required_zero")
+    layout["schema"] = schema
 
 
 def _layout(cfg, given, p, measure, dim):
@@ -209,7 +222,7 @@ def verify_layout(t, given, measure, files=None):
     source_identity(t)
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
-    _require(saved["schema"] in (_SCHEMA, _CURRENT_SCHEMA), "bdd_layout.schema")
+    _require(saved["schema"] in (_SCHEMA, _V2_SCHEMA, _CURRENT_SCHEMA), "bdd_layout.schema")
     _require(len(saved["axes"]["angular"]["nodes"]) == cfg["angles"] > 0, "bdd_layout.axes.angular.nodes")
     if p["lo_longitudinal"] == "axis":
         _require(len(saved["axes"]["qz"]["nodes"]) == cfg["qz_nodes"] >= 3, "bdd_layout.axes.qz.nodes")
@@ -224,9 +237,9 @@ def verify_layout(t, given, measure, files=None):
              and 0 < cfg["modes"] <= dim["retained_modes"] <= dim["rank"] <= nz
              and all(cfg[k] >= 3 and cfg[k] % 2 for k in ("periods", "bdd_periods")), "BDD dimensions")
     layout = _layout(cfg, given, p, measure, dim)
-    if saved["schema"] == _CURRENT_SCHEMA:
+    if saved["schema"] in (_V2_SCHEMA, _CURRENT_SCHEMA):
         _require("centres_L0" in saved and "widths_L0" in saved, "bdd_layout.spatial_axes")
-        _extended_settings(layout, cfg, given, p)
+        _extended_settings(layout, cfg, given, p, schema=saved["schema"])
     if "bdd_refinement" in cfg:
         layout["refinement"] = p["refinement"]
     # У первых выгрузок v1 переданы только грани в нм. Остальные содержат
@@ -284,7 +297,7 @@ def verify_bdd_plan(card, check):
             _require(hashlib.file_digest(stream, "sha256").hexdigest() == p["study_sha256"], "study SHA-256")
         layout = verify_layout(t, given, _measure(cfg, p, planned=True))
         out = dict(kind="bdd_plan", physical_validation="pending", bdd_layout=layout)
-        if layout["schema"] == _CURRENT_SCHEMA:
+        if layout["schema"] in (_V2_SCHEMA, _CURRENT_SCHEMA):
             from .equilibrium_bdd_storage import verify_plan_storage
 
             out["storage"] = verify_plan_storage(t, layout)

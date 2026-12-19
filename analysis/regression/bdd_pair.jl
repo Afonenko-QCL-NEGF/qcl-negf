@@ -1,4 +1,4 @@
-using TOML, YAML
+using Pkg, TOML, YAML
 import QCLNEGFRunner as Runner
 
 include("../../runner/test/support/equilibrium_pair.jl")
