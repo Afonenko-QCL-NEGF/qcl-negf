@@ -9,7 +9,8 @@ import tomllib
 
 from .equilibrium import _require
 from .equilibrium_bdd_assess import assess_bdd
-from .equilibrium_bdd_decision import MISSING_BY_CONTRACT, classify_metrics
+from .equilibrium_bdd_decision import MISSING_BY_CONTRACT, _REFINEMENTS, classify_metrics
+from .equilibrium_bdd_evidence import audit_attempts, validate_metrics
 from .equilibrium_bdd_free_zero import repeated_zero, verify_free_zero
 from .equilibrium_bdd_record import _digest
 from .resolution import read_observations
@@ -47,12 +48,15 @@ def _cases(path, batch):
     _require(set(batch) == {"schema", "cases"} and isinstance(batch["cases"], list)
              and batch["cases"], "BDD batch cases")
     for case in batch["cases"]:
-        _require(not case.keys() - {"card", "original", "restart", "controls"}, "BDD batch keys")
+        _require(not case.keys() - {"card", "original", "restart", "controls", "free", "restart_free"},
+                 "BDD batch keys")
         controls = case.get("controls", [])
         _require(isinstance(controls, list) and all(isinstance(c, list) and len(c) == 2 for c in controls),
                  "BDD batch controls")
         yield assess_bdd(resolve(case["card"]), resolve(case["original"]),
                          restart=resolve(case["restart"]) if "restart" in case else None,
+                         free=resolve(case["free"]) if "free" in case else None,
+                         restart_free=resolve(case["restart_free"]) if "restart_free" in case else None,
                          controls=[(resolve(card), resolve(root)) for card, root in controls])
 
 
@@ -125,6 +129,7 @@ def _decision(report):
              and decision["scope"] == "submitted_discretization", "BDD diagnostic scope")
     # Сравнение без привязанного чтения может сообщать только unknown.
     metrics = decision.get("metrics", {})
+    validate_metrics(metrics)
     confirmed, near = classify_metrics(metrics)
     _require(decision["verdict"] == ("rejected" if confirmed else "unknown")
              and confirmed == decision.get("confirmed", []) and near == decision.get("near_limit", []),
@@ -138,7 +143,8 @@ def _decision(report):
     observed = decision.get("observed_refinements", [])
     missing = decision.get("missing_refinements", required)
     if required is not None:
-        _require(set(observed) <= set(required) and set(required) - set(observed) == set(missing),
+        _require(required == list(_REFINEMENTS) and set(observed) <= set(required)
+                 and set(required) - set(observed) == set(missing),
                  "BDD missing refinements")
     consistency = decision.get("refinement_consistency")
     uncertainty = dict(missing=decision["missing"], near_limit=decision.get("near_limit"),
@@ -247,13 +253,24 @@ def _sensitivity(data, by_hash):
 def review_bdd(paths, *, allow_matrices=True):
     """Объединить отчёты по SHA первичной сводки. Только явные cases запускают чтение матриц."""
     rows, assessments, comparisons = {}, {}, []
+    summaries, evidence = {}, {}
     sensitivity = None
     for path in map(Path, paths):
         try:
+            if path.suffix == ".toml":
+                raw = path.read_bytes()
+                digest = hashlib.sha256(raw).hexdigest()
+                _require(digest not in summaries, "BDD duplicate summary")
+                summaries[digest] = tomllib.loads(raw.decode())
+                continue
             data = read_observations(path)
             json.dumps(data, allow_nan=False)
             schema = data.get("schema")
-            if schema == "qcl-weekend-pass1/v1":
+            if schema == "qcl-bdd-evidence/v1":
+                key = _digest(data["summary_sha256"])
+                _require(key not in evidence, "BDD duplicate evidence")
+                evidence[key] = data
+            elif schema == "qcl-weekend-pass1/v1":
                 _require(data["physical_assessment"] == "not_performed"
                          and data["attempts"] == len(data["results"])
                          and data["statuses"] == Counter(r["status"] for r in data["results"]), "BDD pass1 totals")
@@ -276,7 +293,7 @@ def review_bdd(paths, *, allow_matrices=True):
                 comparisons.append(_comparison(data))
             else:
                 raise ValueError("unknown BDD evidence format")
-        except (ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as error:
             raise ValueError(f"{path}: {error}") from error
     attempts = list(rows.values())
     by_hash = {}
@@ -292,7 +309,10 @@ def review_bdd(paths, *, allow_matrices=True):
                 by_hash[key] = item
             _attach(by_hash[key], report, source)
         fields, result = _sensitivity(sensitivity, by_hash) if sensitivity else ({}, None)
-    except (KeyError, TypeError, IndexError, AttributeError) as error:
+        for item in attempts:
+            item.setdefault("uncertainty", dict(missing=["independent_read"], continuum_error_bounds=None))
+        audit_attempts(attempts, assessments, summaries, evidence)
+    except (KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as error:
         raise ValueError(f"invalid BDD evidence: {error}") from error
     _require(attempts or comparisons or fields, "no BDD evidence")
     counts = dict(attempts=len(attempts), assessed=len(assessments), verified_files=0, numerical_pairs=0,
@@ -303,14 +323,15 @@ def review_bdd(paths, *, allow_matrices=True):
     for item in attempts:
         item.setdefault("physical", "unknown")
         item.setdefault("first_violation", None)
-        item.setdefault("uncertainty", dict(missing=["independent_read"], continuum_error_bounds=None))
         counts[item["physical"]] += 1
         counts["verified_files"] += item["files"] == "verified"
         counts["restart_conflicts"] += bool(item.get("restart_conflicts"))
         if item["files"] in ("verified", "not_reported"):
             for key in ("numerical", "balanced"):
                 counts[key+"_pairs"] += all(s is not None and s[key] == s["target"] for s in item["steps"].values())
-    acceptance = dict(supported=False, scope="submitted_discretization", missing_by_contract=list(MISSING_BY_CONTRACT))
+    missing = [k for k in MISSING_BY_CONTRACT if not attempts or any(
+        a["evidence"]["checks"][k]["status"] != "replayed" for a in attempts)]
+    acceptance = dict(supported=False, scope="submitted_discretization", missing_by_contract=missing)
     return dict(schema="qcl-bdd-review/v1", diagnostic_only=True, physical_validation="pending",
                 acceptance=acceptance, accepted=0, total=len(fields) or None, fields=fields, counts=counts, attempts=attempts,
                 sensitivity=result, comparisons=comparisons)

@@ -185,14 +185,20 @@ def _minimum(a):
     return float(np.min(d[:, 0]/scale))
 
 
-def _check(g, used, fresh, step):
+def _check(g, used, fresh, step, rings=None):
     l, p, a = g["L"], g["P"], g["G"]
     jump = 1j*(a-_adj(a))
     error = _relative(np.moveaxis(jump, 0, 2), np.moveaxis(l+p, 0, 2))
     total = step/(2*np.pi)*jump.sum(0)
     spectrum = np.linalg.norm(total-np.eye(len(total)))/math.sqrt(len(total))
     sources = (used["n"], used["p"], fresh["n"], fresh["p"])
-    return float(error.max()), spectrum, [_minimum(x) for x in (*sources, l, p, l+p)]
+    minima = [_minimum(x) for x in (*sources, l, p, l+p)]
+    if rings is not None:
+        # По узлам проверяем PSD через L+P и отдельно невязку скачка.
+        # Нормировка вычитания G−G† на самом пустом хвосте теряет точность.
+        rings.append(dict(real=total.real.tolist(), imag=total.imag.tolist(),
+                          minimum_psd=minima))
+    return float(error.max()), spectrum, minima
 
 
 def _collision(g, used, fresh):
@@ -279,7 +285,8 @@ def _geometry(b, cfg, measure, files, used):
     return q, ends, radius, z, y, zero, live
 
 
-def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, zero_probe=None):
+def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, zero_probe=None,
+                rings=None):
     """После сверки паспорта и БДД. Входные оси Julia, на выходе кольцо, энергия, рама.
 
     G, L, P, Y и их тепловые опоры G0, Y0 включают обе дополнительные полосы.
@@ -348,7 +355,7 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
                                                    moments=source, spectral=spectral)
         err = max(err, low_err, high_err)
         resolved = {key: val[centre] for key, val in g.items()}
-        gap, spectra[k], mins = _check(resolved, a, c, step)
+        gap, spectra[k], mins = _check(resolved, a, c, step, rings)
         ident = max(ident, gap)
         minimum = np.minimum(minimum, mins)
         residual += wk[k]*diff

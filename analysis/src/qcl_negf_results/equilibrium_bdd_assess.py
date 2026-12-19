@@ -5,6 +5,7 @@ from pathlib import Path
 
 from . import equilibrium
 from .commits import safe_path
+from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_sensitivity import compare_verified_bdd
 
 
@@ -25,14 +26,22 @@ def _requests(card, original, restart, controls):
     return requests
 
 
-def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, controls=()):
+def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, controls=(),
+               free: Path | None = None, restart_free: Path | None = None):
     """Здесь restart указывает на выгрузку повтора. Для verify_equilibrium это его источник."""
     requests = _requests(card, original, restart, controls)
+    if restart_free is not None and restart is None:
+        raise ValueError("assess-bdd --restart-free requires --restart")
+    sources = {"original": free, "restart": restart_free}
+    for folder in sources.values():
+        if folder is not None and not safe_path(folder, "index.toml").is_file():
+            raise ValueError(f"assess-bdd missing index.toml: {folder}")
     cache, readings, tests = {}, [], []
     for role, path, root, origin in requests:
         key = root.resolve()
         if key not in cache:
-            report = equilibrium.verify_equilibrium(path, root, restart=origin)
+            extra = dict(free=sources[role]) if sources.get(role) is not None else {}
+            report = equilibrium.verify_equilibrium(path, root, restart=origin, **extra)
             if (report.get("kind") != "matsubara" or "continuation" not in report
                     or "physical_decision" not in report):
                 raise ValueError(f"assess-bdd requires a BDD field result: {root}")
@@ -50,6 +59,8 @@ def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, contr
                    summary_sha256=report["summary_sha256"], input_sha256=report["input_sha256"],
                    free_target=report["free_target"], numerical_free_count=field["numerical_free_count"],
                    free_count=field["free_count"], first_imbalance=field.get("first_imbalance"))
+        if "free_chain" in field:
+            row.update(free_chain=field["free_chain"], free_chain_sha256=_hash(field["free_chain"]))
         if first != len(readings):
             row["reused_from"] = first
         if not record or "comparison_record" not in base:

@@ -33,6 +33,7 @@ def main() -> None:
     equilibrium.add_argument("results", type=Path)
     equilibrium.add_argument("--restart", type=Path, metavar="ORIGINAL",
                              help="compare a BDD field restart with its original checkpoint directory")
+    equilibrium.add_argument("--free", type=Path, help="каталог промежуточных матриц свободных шагов БДД")
     comparison = commands.add_parser("compare-field-trajectories",
                                      help="compare two verified field trajectories against a direct reference")
     for arg in ("direct_card", "direct_result", "trial_card", "trial_result"):
@@ -45,12 +46,15 @@ def main() -> None:
     assessment.add_argument("original", type=Path, metavar="ORIGINAL")
     assessment.add_argument("--restart", type=Path, metavar="OUT",
                             help="result of restarting ORIGINAL (the replay directory)")
+    assessment.add_argument("--free", type=Path, help="каталог промежуточных матриц исходной точки")
+    assessment.add_argument("--restart-free", type=Path, help="каталог промежуточных матриц повтора")
     assessment.add_argument("--control", type=Path, action="append", nargs=2, default=[],
                             metavar=("OTHER.toml", "OTHER_OUT"), help="additional control, may be repeated")
     review = commands.add_parser("review-bdd", help="сводка диагностики БДД по архиву и карточкам",
                                  description="Возможны отказ или неопределённость. Текущий формат БДД "
                                              "не подтверждает физический допуск точки.")
-    review.add_argument("reports", type=Path, nargs="+", metavar="REPORT.json")
+    review.add_argument("reports", type=Path, nargs="+", metavar="REPORT",
+                        help="отчёт JSON, пакет матриц, дополнительные измерения или связанная summary.toml")
     integrals = commands.add_parser("compare-integrals", help="compare two quadratures on one fixed state")
     integrals.add_argument("first", type=Path)
     integrals.add_argument("second", type=Path)
@@ -60,7 +64,7 @@ def main() -> None:
     try:
         if args.command == "verify-equilibrium":
             from .equilibrium import verify_equilibrium
-            value = verify_equilibrium(args.card, args.results, restart=args.restart)
+            value = verify_equilibrium(args.card, args.results, restart=args.restart, free=args.free)
         elif args.command == "compare-field-trajectories":
             from .field_comparison import compare_field_trajectories
             value = compare_field_trajectories(args.direct_card, args.direct_result, args.trial_card, args.trial_result)
@@ -69,7 +73,8 @@ def main() -> None:
             value = compare_reports(args.reference, *args.trial)
         elif args.command == "assess-bdd":
             from .equilibrium_bdd_assess import assess_bdd
-            value = assess_bdd(args.card, args.original, restart=args.restart, controls=args.control)
+            value = assess_bdd(args.card, args.original, restart=args.restart, controls=args.control,
+                               free=args.free, restart_free=args.restart_free)
         elif args.command == "review-bdd":
             from .equilibrium_bdd_batch import review_bdd
             value = review_bdd(args.reports)

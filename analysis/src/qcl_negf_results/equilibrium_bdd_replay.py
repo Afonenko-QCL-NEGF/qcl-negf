@@ -88,21 +88,27 @@ def _observables(field, row, report, channels):
     """Профиль до суммы по кольцам, токи, шов, обе коллизии и их моменты."""
     charge = report["charge"]
     short = {key: charge[key] for key in _CHARGE}
-    err_n = _comparison(field["charge"], charge, _NUMBER, summed=("profile", "by_ring"))
+    err_n = (_comparison(field["charge"], charge, _NUMBER, summed=("profile", "by_ring"))
+             if field is not None else 0.)
     measured = {key: charge[key] for key in ("number", "direct_number", "direct_difference")}
     err_n = max(err_n, _comparison(row, measured, _NUMBER))
-    saved, seen = field["currents"], report["currents"]
+    seen = report["currents"]
     # Julia печатает матрицы как список столбцов, в том же порядке, что field_chain.
     amperes = {key: seen[key] for key in ("current", "direct", "seam", "collision")}
-    err_j = _comparison(saved, amperes, _CURRENT, summed=("seam", "collision"))
-    err_j = max(err_j, _gap(row["current"], seen["current"][0], "current", _CURRENT))
-    err_w = _gap(saved["flux"], seen["flux"], "flux", _POWER)
-    if "flux_rule" in field:
+    err_j = _gap(row["current"], seen["current"][0], "current", _CURRENT)
+    err_w = _gap(row["flux"], seen["flux"][0], "flux", _POWER) if "flux" in row else 0.
+    sources = [row]
+    if field is not None:
+        saved = field["currents"]
+        err_j = max(err_j, _comparison(saved, amperes, _CURRENT, summed=("seam", "collision")))
+        err_w = max(err_w, _gap(saved["flux"], seen["flux"], "flux", _POWER))
+        sources.append(saved["balance"])
+    if "flux" in row or (field is not None and "flux_rule" in field):
         audit = report["flux_audit"]
         _require(audit["complex_energy"] and audit["complex_weight_error_W_cm2"] <= _POWER
                  and audit["local_error_W_cm2"] <= _POWER, "BDD complex flux identity")
     balance = seen["balance"]
-    for source in (saved["balance"], row):
+    for source in sources:
         for key, value in balance.items():
             if key in _AMPS:
                 err_j = max(err_j, _gap(source[key], value, key, _CURRENT))
@@ -161,10 +167,29 @@ def _matrices(used, fresh, direct, wk, field, kt):
     return error, rates, peaks, minima
 
 
-def _replay(t, cfg, measure, files):
+def _changes(previous, green, pad, weights):
+    """Между двумя соседними подстановками, без смешивания и без крайних дополнений."""
+    current = {key: green[key][:, pad:-pad] for key in ("G", "Y", "L", "P")}
+    changes = {}
+    if previous:
+        changes["r_green"] = max(float(_relative(a.transpose(1, 2, 0),
+                                                  b.transpose(1, 2, 0)).max())
+                                 for name in ("G", "Y")
+                                 for a, b in zip(current[name], previous[name], strict=True))
+        for key, name in (("r_l", "L"), ("r_u", "P")):
+            parts = np.zeros(3)
+            for w, a, b in zip(weights, current[name], previous[name], strict=True):
+                parts += w*np.array([np.vdot(v, v).real for v in (a-b, a, b)])
+            changes[key] = math.sqrt(parts[0]/max(parts[1], parts[2], np.finfo(float).tiny))
+    previous.update(current)
+    return changes
+
+
+def _replay(t, cfg, measure, files, *, row=None, previous=None):
     p, b = t["passport"], t["matsubara"]
     field = b["continuation"]
-    row, rule = field["history"][-1], field["rule"]
+    last = row is None
+    row, rule = field["history"][-1] if last else row, field["rule"]
     for key in ("first", "length", "pad", "step", "phase", "y", "cut", "tau"):
         _same(rule[key], b["contour"]["rules"][0][key], "BDD contour "+key)
     scale = p["E0_eV"]*1e3
@@ -176,11 +201,15 @@ def _replay(t, cfg, measure, files):
         return {key: files[f"bdd_{name}_{key}"] for key in "rnphU"}
 
     used, fresh = state("used"), state("fresh")
-    green, report = field_chain(t, cfg, measure, files, lower=files["bdd_lower"], used=used, fresh=fresh)
+    rings = [] if previous is not None else None
+    green, report = field_chain(t, cfg, measure, files, lower=files["bdd_lower"], used=used, fresh=fresh,
+                                rings=rings)
     actual = field_fresh(t, cfg, measure, files, **green)
-    if "vertex" not in field:
+    changes = _changes(previous, green, rule["pad"], measure[3]) if previous is not None else {}
+    if not last or "vertex" not in field:
         del green
     error, rates, residuals, minima = _matrices(used, fresh, actual, measure[3], field, b["kT"])
+    residuals.update(changes)
     check = report["check"]
     _gap(check["minimum_psd"][2:4], minima, "fresh minimum_psd", _MATRIX)
     if "check" in row:
@@ -190,8 +219,9 @@ def _replay(t, cfg, measure, files):
     for key, value in boundary.items():
         limit = _CURRENT if key == "removed_current" else _MATRIX
         _gap(row["boundary"][key], value, "boundary "+key, limit)
-    charge, errors = _observables(field, row, report, channels)
-    gauss, error["U"] = _poisson_step(p, used["U"], fresh["U"], report["charge"]["profile"], field, row)
+    full = field if last else None
+    charge, errors = _observables(full, row, report, channels)
+    gauss, error["U"] = _poisson_step(p, used["U"], fresh["U"], report["charge"]["profile"], full, row)
     currents = report["currents"]
     result = dict(checked_blocks=cfg["rings"]*rule["length"], voltage_mV=voltage,
                   inverse=report["inverse"], **residuals, jump_error=jump, fresh_error=error,
@@ -199,7 +229,9 @@ def _replay(t, cfg, measure, files):
                   balance=currents["balance"], flux_audit=report["flux_audit"],
                   check=check, boundary=boundary, channels=channels,
                   errors=dict(**errors, residual=err_r))
-    if "vertex" in field:
+    if rings is not None:
+        result["spectral_rings"] = rings
+    if last and "vertex" in field:
         from .equilibrium_bdd_vertex import replay_vertex
 
         # Первый конец тоже рассчитывается из собственной новой Σ.

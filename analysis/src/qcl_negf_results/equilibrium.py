@@ -394,10 +394,10 @@ def _matrices(root, t, measure):
             "spectral_error_by_ring": dict(zip(("A", "L_plus_U", "retarded_jump"), np.asarray(errors).T.tolist()))}
 
 
-def verify_equilibrium(card: Path, root: Path, *, restart: Path | None = None) -> dict:
+def verify_equilibrium(card: Path, root: Path, *, restart: Path | None = None, free: Path | None = None) -> dict:
     """Check all free-step summaries and the last exported matrix step if requested."""
     try:
-        return _verify_equilibrium(card, root, restart=restart)
+        return _verify_equilibrium(card, root, restart=restart, free=free)
     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as error:
         raise ValueError(f"malformed equilibrium record: {error}") from error
 
@@ -602,7 +602,7 @@ def _la_guard(cfg, t):
     return True
 
 
-def _verify_equilibrium(card, root, *, restart=None):
+def _verify_equilibrium(card, root, *, restart=None, free=None):
     from .equilibrium_field import field_defaults, verify_equilibrium_field
 
     data = card.read_bytes()
@@ -611,6 +611,8 @@ def _verify_equilibrium(card, root, *, restart=None):
            **field_defaults(given), **given}
     _require(restart is None or {"matsubara_grid", "field_steps"} <= cfg.keys(),
              "restart needs a BDD field card")
+    _require(free is None or {"matsubara_grid", "field_steps"} <= cfg.keys(),
+             "free evidence needs a BDD field card")
     summary = safe_path(root, "summary.toml").read_bytes()
     t = tomllib.loads(summary.decode("utf-8"))
     summary_sha256 = hashlib.sha256(summary).hexdigest()
@@ -645,7 +647,7 @@ def _verify_equilibrium(card, root, *, restart=None):
                  and all(type(t["execution_options"][k]) is type(v) for k, v in expected.items())
                  and cfg["mix"] == .5 and type(cfg["poisson_mix"]) in (int, float)
                  and cfg["poisson_mix"] == 1, "Matsubara execution options")
-        return verify_matsubara(root, t, cfg, _measure(cfg, p), restart=restart,
+        return verify_matsubara(root, t, cfg, _measure(cfg, p), restart=restart, free=free,
                                 summary_sha256=summary_sha256)
     methods = _execution(cfg, t)
     _require(t["channels"] == _CHANNELS and t["axis_convention"] == "r_sigma_R_L_U and kms_current_A_cm2 are channel-major"

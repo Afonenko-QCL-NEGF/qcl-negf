@@ -652,7 +652,7 @@ def _read(root, t, cfg, p, measure, count):
     return files
 
 
-def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None):
+def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=None):
     from .equilibrium_matsubara_sources import verify_matsubara_scattering
 
     p, b = t["passport"], t["matsubara"]
@@ -782,6 +782,10 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None):
         if "vertex" in field:
             retained.add("matsubara_used")
         files = {k: v for k, v in files.items() if k.startswith("bdd_") or k in retained}
+        if free is not None:
+            from .equilibrium_bdd_free import replay_free
+
+            field["replay"], field["free_chain"] = replay_free(free, t, cfg, measure, files, summary_sha256)
         if field["checkpoint"]:
             from .equilibrium_bdd_replay import replay_prepared
 
@@ -821,7 +825,8 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None):
             open_checks.append("restart_source")
         if "replay" in field:
             open_checks.remove("real_axis")
-            open_checks.append("field_intermediate_matrices")
+            if len(field.get("free_chain", {}).get("rows", [])) < cfg["free_steps"]:
+                open_checks.append("field_intermediate_matrices")
             if result["discrete_stationary"]:
                 open_checks.remove("field")
             if field["status"] == "unbalanced":
@@ -836,9 +841,9 @@ def _verify(root, t, cfg, measure, *, restart=None, summary_sha256=None):
     return result
 
 
-def verify_matsubara(root, t, cfg, measure, *, restart=None, summary_sha256=None):
+def verify_matsubara(root, t, cfg, measure, *, restart=None, summary_sha256=None, free=None):
     """Проверить выгрузку после проверки общей карточки, паспорта, граней сетки и меры."""
     try:
-        return _verify(root, t, cfg, measure, restart=restart, summary_sha256=summary_sha256)
+        return _verify(root, t, cfg, measure, restart=restart, summary_sha256=summary_sha256, free=free)
     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as error:
         raise ValueError(f"malformed Matsubara record: {error}") from error

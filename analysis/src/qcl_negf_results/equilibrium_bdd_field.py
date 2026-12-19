@@ -293,7 +293,8 @@ def field_replay(t, cfg, measure, files, result):
             if not (z["anchor_agrees"] and z["integral_agrees"] and result.get("repeated_zero_agrees", True)):
                 z.update(status="unknown", passed=False, diagnostic_only=True)
     if f["status"] in _ACTIVE:
-        result["replay"] = replay_field(t, cfg, measure, files)
+        if "free_chain" not in result:
+            result["replay"] = replay_field(t, cfg, measure, files)
         if "mass" in f:
             from .equilibrium_bdd_record import mass_input_sha256
 
@@ -306,6 +307,9 @@ def field_replay(t, cfg, measure, files, result):
         row = f["history"][-1]
         if row["mode"] == "free":
             result["last_free_step"] = last_free_step(row, result["replay"])
+            if "free_chain" in result:
+                _require(result["last_free_step"]["agrees"], "BDD free final decision")
+                result["last_free_step"]["from_history"] = []
             if "vertex_window" in f:
                 _require(result["last_free_step"]["numerical_passed"], "BDD window numerical replay")
     return result

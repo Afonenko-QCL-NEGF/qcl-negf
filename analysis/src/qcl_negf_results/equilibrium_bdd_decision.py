@@ -3,18 +3,22 @@ from __future__ import annotations
 
 import math
 
-from .equilibrium import _require
+import numpy as np
+
+from .equilibrium import _require, _same, _values
+from .equilibrium_bdd_chain import _minimum
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_history import AMPS, POWER
 from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER
+from .resolution import LIMITS
 
 # Обязательные независимые проверки из research/archive/thursday.md, «Приёмка».
 # Сейчас формат BDD задаёт η = 0. При ненулевой η нужен контроль самого регулятора.
 _REFINEMENTS = ("energy_step", "k", "kmax", "z", "angles", "q_z", "energy_window",
                 "periods", "modes", "rank", "locality", "quadrature")
 
-# Эти проверки не закрываются даже при наличии рестарта и всех пар уточнений.
+# Прежние пары и рестарт без дополнительных измерений не закрывают эти проверки.
 MISSING_BY_CONTRACT = ("field_intermediate_matrices", "spectral_matrix_per_ring", "external_poles",
                        "tail_mass_and_occupation", "independent_shifted_orders", "integral_error_bounds",
                        "refinement_error_bounds")
@@ -81,12 +85,7 @@ def _zero(f, evidence, missing):
             _check(evidence, "zero_"+name, value, 1e-10, guard, "N0", i)
 
 
-def _last(f, evidence, missing):
-    last, r = f.get("last_free_step", {}), f.get("replay", {})
-    if not r or not last.get("agrees"):
-        missing.add("independent_field_replay")
-        return
-    step = f["steps"]
+def _step(r, step, evidence, missing):
     for key in ("r_sigma", "r_upper", "r_n", "r_p", "r_width", "r_excess"):
         _check(evidence, key, r[key], 1e-8, _MATRIX, "relative", step)
     if "check" in r:
@@ -109,6 +108,16 @@ def _last(f, evidence, missing):
             _check(evidence, key, abs(balance[key]), .05, _CURRENT, "A/cm2", step)
     for key in POWER:
         _check(evidence, key, abs(balance[key]), 5e-5, _POWER, "W/cm2", step)
+
+
+def _last(f, evidence, missing):
+    last, r = f.get("last_free_step", {}), f.get("replay", {})
+    if not r or not last.get("agrees"):
+        missing.add("independent_field_replay")
+        return
+    step = f["steps"]
+    _step(r, step, evidence, missing)
+    balance = r["balance"]
     # Размах тока BDD без обоих концов взаимодействия сюда не входит.
     j, p = f.get("vertex", {}), f.get("vertex_power", {})
     if j.get("independent_replay"):
@@ -145,6 +154,47 @@ def classify_metrics(evidence):
     return failed, uncertain
 
 
+def spectral_metrics(chain):
+    """Из полной суммы A каждого кольца, включая недиагональные элементы."""
+    shape = (chain["rank"],)*2
+    errors, minima = [], []
+    for row in chain["rows"]:
+        rings = row["spectral_rings"]
+        _require(len(rings) == chain["rings"] > 0 and shape[0] > 0, "BDD spectral ring count")
+        sums, eigenvalues = [], []
+        for ring in rings:
+            a = _values(ring["real"], shape)+1j*_values(ring["imag"], shape)
+            _same(a, a.conj().T, "BDD spectral Hermitian matrix", rtol=0., atol=_MATRIX)
+            sums.append(float(np.linalg.norm(a-np.eye(len(a)))/math.sqrt(len(a))))
+            eigenvalues.append(_minimum(a[None]))
+        _same(sums, row["check"]["spectral_error_by_ring"], "BDD spectral sum", rtol=0., atol=_MATRIX)
+        psd = _values([r["minimum_psd"] for r in rings], (len(rings), 7))
+        _require(np.max(abs(psd)) <= 1, "BDD spectral PSD")
+        _same(np.min(psd, 0), row["check"]["minimum_psd"], "BDD spectral minima")
+        minima.append(min(float(psd.min()), min(eigenvalues)))
+        errors.append(sums)
+    return dict(scope="sampled_energy_window", defect_by_step_ring=errors,
+                maximum=max(map(max, errors)), limit=LIMITS["spectral_defect"], minimum_psd=minima,
+                psd_limit=1e-10, unit="relative")
+
+
+def free_metrics(chain):
+    """Проверяем каждый шаг. Условная сумма на узлах вынесена отдельно от полного спектра."""
+    rows, target = chain["rows"], chain["target"]
+    _require(type(target) is int and target >= 8 and 0 < len(rows) <= target, "BDD free length")
+    start = rows[0]["step"]
+    evidence, missing = {}, set()
+    psd = spectral_metrics(chain)["minimum_psd"]
+    for step, r in enumerate(rows, start):
+        _require(type(r["step"]) is int and r["step"] == step and step > 1, "BDD free order")
+        _step(r, step, evidence, missing)
+        _check(evidence, "psd", max(0., -psd[step-start]), 1e-10, _MATRIX, "relative", step)
+        for key in ("r_green", "r_l", "r_u"):
+            _check(evidence, key, r[key], 1e-8, _MATRIX, "relative", step)
+    _require(not missing, "BDD incomplete free measurements")
+    return evidence
+
+
 def decide_field(field):
     """После field_replay. Превышение подтверждаем только по повторно вычисленной величине."""
     evidence, missing = {}, set()
@@ -164,6 +214,11 @@ def decide_field(field):
     # Обязательные данные, которых нет в данном контракте. Максимум ошибки
     # суммы A на узлах не ограничивает заполнение за границами окна.
     missing.update(MISSING_BY_CONTRACT, ("second_start", "restart"))
+    if chain := field.get("free_chain"):
+        _require(chain["rows"][-1]["step"] == field["steps"], "BDD free final step")
+        evidence.update(free_metrics(chain))
+        if len(chain["rows"]) == chain["target"]:
+            missing.discard("field_intermediate_matrices")
     failed, uncertain = classify_metrics(evidence)
     # Замечания истории и проверка физического допуска хранятся отдельно.
     # До появления численных свидетельств выше положительный исход недоступен.
