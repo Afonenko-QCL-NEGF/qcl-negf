@@ -16,6 +16,8 @@ all:
           ansible_user: qcladmin
           qcl_data_device: /dev/disk/by-id/REPLACE_WITH_OWNED_DATA_DISK
           qcl_initialize_data: false
+          # Только для пула с одним владельцем очереди. Без переменной правило не меняется.
+          # qcl_single_submitter: true
     cachyos_workers:
       hosts:
         localhost:

@@ -230,6 +230,23 @@
         group: root
         mode: '0644'
       notify: Проверить и перезапустить condor
+    - name: Задать окно подбора для выделенного пула с одной учётной записью
+      ansible.builtin.copy:
+        dest: /etc/condor/config.d/30-qcl-match-window.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          # QCL: let the schedd reach both OS queues in one round.
+          MAX_CONCURRENT_UPLOADS_PER_USER = $(MAX_CONCURRENT_UPLOADS:100)
+      when: qcl_single_submitter | default(false) | bool
+      notify: Перечитать настройки schedd
+    - name: Вернуть общее правило для нескольких пользователей
+      ansible.builtin.file:
+        path: /etc/condor/config.d/30-qcl-match-window.conf
+        state: absent
+      when: qcl_single_submitter is defined and not (qcl_single_submitter | bool)
+      notify: Перечитать настройки schedd
     - name: Создать отсутствующий daemon token
       ansible.builtin.command:
         argv: [condor_token_create, -identity, 'condor@qcl', -key, POOL, -file, /etc/condor/tokens.d/daemon]
@@ -275,3 +292,8 @@
         name: condor
         daemon_reload: true
         state: restarted
+      register: qcl_condor_restart
+    - name: Перечитать настройки schedd
+      ansible.builtin.command:
+        argv: [condor_reconfig, -schedd]
+      when: not (qcl_condor_restart.changed | default(false))

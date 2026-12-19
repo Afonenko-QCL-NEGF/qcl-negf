@@ -93,6 +93,38 @@ class Placement(unittest.TestCase):
             self.snapshot, now=self.stamp + age, reserve_mib=500, reserve_disk_mib=2
         )["plan"]
 
+    def test_rss_expression_in_history_and_running_job(self):
+        expression = "/Expr(((ResidentSetSize + 1023) / 1024))/"
+        past = self.snapshot["history"][1]
+        past.update(MemoryUsage=expression, ResidentSetSize=2000 * 1024)
+        self.assertIn("2", [v["name"] for v in self.plan()["selected"]])
+        past["ResidentSetSize"] += 1
+        self.assertEqual(self.plan()["deferred"][0]["reason"], "budget_exceeded")
+        live = self.snapshot["ads"][0]
+        live.update(
+            JobStatus=2,
+            RemoteHost="slot1@worker",
+            MemoryUsage=expression,
+            ResidentSetSize=2000 * 1024 + 1,
+        )
+        result = monitor.report(self.snapshot, now=self.stamp)
+        self.assertIn("running_over_budget:1.0", result["flags"])
+        self.assertEqual(result["hosts"]["worker"]["jobs"][0]["MemoryUsage"], 2001)
+        self.assertEqual(live["MemoryUsage"], expression)
+
+    def test_unresolved_memory_blocks_allocation(self):
+        past = self.snapshot["history"][0]
+        for value in ("/Expr(((ResidentSetSize + 1023) / 1024))/", "/Expr(other)/",
+                      -1, True, 2**4096, float("nan"), float("inf")):
+            with self.subTest(value=value), patch.dict(past, MemoryUsage=value):
+                result = monitor.report(
+                    self.snapshot, now=self.stamp, reserve_mib=500, reserve_disk_mib=2
+                )
+                self.assertIn("unknown_memory:5.0", result["plan"]["blocked"])
+                self.assertFalse(result["plan"]["selected"])
+                for row in result["recommendations"]:
+                    self.assertIsNone(row["additional_upper_bound"])
+
     def test_share_one_budget_between_groups(self):
         plan = self.plan()
         self.assertTrue(plan["dry_run"])

@@ -83,6 +83,22 @@ def cohort(row):
     return row["worker"], row["group"], row["rev"], row["cpus"]
 
 
+def memory_mib(ad, flags):
+    """HTCondor JSON can preserve the standard RSS expression instead of its value."""
+    if "MemoryUsage" not in ad:
+        return None
+    value = ad["MemoryUsage"]
+    if type(value) in (int, float) and 0 <= value < 2**63:
+        return value
+    # Do not evaluate arbitrary ClassAd expressions from the queue or archive.
+    if value == "/Expr(((ResidentSetSize + 1023) / 1024))/":
+        rss = ad.get("ResidentSetSize")
+        if type(rss) is int and 0 <= rss < 2**63:
+            return (rss + 1023) // 1024
+    flags.append("unknown_memory:" + job_id(ad))
+    return None
+
+
 def feedback(snapshot, rows, flags):
     samples = defaultdict(list)
     for ad in snapshot["history"]:
@@ -99,6 +115,9 @@ def feedback(snapshot, rows, flags):
             and ad.get("NumJobStarts") == 1
             and wall > 0
         ):
+            memory = memory_mib(ad, flags)
+            if memory is None and "MemoryUsage" in ad:
+                continue
             samples[cohort(row)].append(
                 (
                     job,
@@ -106,7 +125,7 @@ def feedback(snapshot, rows, flags):
                     (ad["RemoteUserCpu"] + ad["RemoteSysCpu"]) / wall
                     if "RemoteUserCpu" in ad and "RemoteSysCpu" in ad
                     else None,
-                    ad.get("MemoryUsage", 0),
+                    memory or 0,
                     ad.get("DiskUsage", 0),
                 )
             )
@@ -294,13 +313,15 @@ def report(
             continue
         node = hosts[host]
         entry = {"job_id": job, "name": ad.get("QCLAttempt"), "cpus": ad["RequestCpus"]}
+        memory = memory_mib(ad, flags)
+        if memory is not None:
+            entry["MemoryUsage"] = memory
         for key in (
             "stage",
             "step",
             "previous_step",
             "heartbeat",
             "cpu_s",
-            "MemoryUsage",
             "DiskUsage",
         ):
             if key in ad:
@@ -317,9 +338,9 @@ def report(
             and not -5 <= now - ad["LastJobStatusUpdate"] <= stale_after
         ):
             flags.append("stale_job_ad:" + job)
-        if ad.get("MemoryUsage", 0) > ad.get("RequestMemory", float("inf")) or ad.get(
-            "DiskUsage", 0
-        ) > ad.get("RequestDisk", float("inf")):
+        if entry.get("MemoryUsage", 0) > ad.get(
+            "RequestMemory", float("inf")
+        ) or ad.get("DiskUsage", 0) > ad.get("RequestDisk", float("inf")):
             flags.append("running_over_budget:" + job)
         if row:
             forecast.append(estimate(row, ad, stamp, samples))
@@ -373,7 +394,8 @@ def report(
             reserve_mib,
             not -5 <= age <= stale_after
             or snapshot.get("partial_queue")
-            or snapshot.get("flags"),
+            or snapshot.get("flags")
+            or any(flag.startswith("unknown_memory:") for flag in flags),
         ),
     }
 
