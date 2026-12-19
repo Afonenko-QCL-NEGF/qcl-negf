@@ -334,7 +334,7 @@ uv run --project analysis --locked qcl-negf-results verify-equilibrium CARD.toml
 
 ### Частоты Мацубары
 
-Для новой схемы `qcl-negf-bdd-layout/v1` до запуска сверьте
+Для новой схемы `qcl-negf-bdd-layout/v2` до запуска сверьте
 карточку и записанный Runner план.
 
 ```bash

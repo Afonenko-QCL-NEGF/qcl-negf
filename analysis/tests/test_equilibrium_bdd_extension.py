@@ -242,3 +242,20 @@ def test_small_pad_reserves_twelve_extra_arguments():
     env["field_storage"]["memory"] -= 1
     with pytest.raises(ValueError, match="field storage"):
         _storage(env, cfg, 60, 3, 50, 20, f)
+
+
+def test_detailed_field_storage():
+    # Малая БДД, две нити, r=7. Сверяем размер каждого блока, даже если
+    # он меньше максимума и его подмена не повлияла бы на общий итог.
+    cfg = dict(field_steps=2, max_dress=210, rings=2, rank=7, bdd_periods=3, matsubara_grid="standard")
+    field = dict(window_rule="vertex-window-v1", zero_rule="free-zero-v1", mass_rule="extended-line-v1")
+    parts = dict(memory=452962648, disk=17438920, single_matrix=1179136, factor=2695168,
+                 thread_contacts=2042496, work=92725248, vertex=79160480, window=7125048,
+                 history=389376, extension=70874752, extended_contacts=2291328)
+    env = dict(julia_threads=2, field_storage=parts, required_memory_bytes=parts["memory"],
+               required_disk_bytes=parts["disk"])
+    _storage(env, cfg, 752, 16, 7, 2, field, detailed=True)
+    for k in parts:
+        with pytest.raises(ValueError, match="field storage"):
+            _storage(dict(env, field_storage={**parts, k: parts[k]-1}), cfg, 752, 16, 7, 2,
+                     field, detailed=True)

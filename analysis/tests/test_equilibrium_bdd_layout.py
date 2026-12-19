@@ -8,7 +8,7 @@ import test_equilibrium_bdd_export as sample
 from test_equilibrium_bdd_assess import _cli, _program
 
 from qcl_negf_results.equilibrium_bdd_identity import _digest, identities
-from qcl_negf_results.equilibrium_bdd_layout import _layout, _window, verify_layout
+from qcl_negf_results.equilibrium_bdd_layout import _extended_settings, _layout, _window, verify_layout
 from qcl_negf_results.equilibrium_bdd_mesh import refined_faces
 
 exported = sample.exported
@@ -35,6 +35,27 @@ def _case(exported, tmp_path):
     t["matsubara"]["continuation"]["checkpoint_sha256"] = sample._sha(raw)
     (root/"summary.toml").write_bytes(sample._toml(t))
     return root, sample._read(root), given, measure, dict(matsubara_moment=moment)
+
+
+def test_spatial_axes_and_effective_limits_v2(exported, tmp_path):
+    _, t, given, measure, files = _case(exported, tmp_path)
+    layout, p = t["bdd_layout"], t["passport"]
+    _extended_settings(layout, t["configuration"], given, p)
+    with pytest.raises(ValueError, match="spatial_axes"):
+        verify_layout(t, given, measure, files)
+    z = np.asarray(p["faces_nm"])/(p["L0_m"]*1e9)
+    layout.update(centres_L0=((z[1:]+z[:-1])/2).tolist(), widths_L0=np.diff(z).tolist())
+    assert verify_layout(t, given, measure, files)["schema"] == "qcl-negf-bdd-layout/v2"
+    for key in ("centres_L0", "widths_L0"):
+        altered = deepcopy(t)
+        altered["bdd_layout"][key][0] += .01
+        with pytest.raises(ValueError, match=key):
+            verify_layout(altered, given, measure, files)
+    for key in ("kmax_nm_inv", "la_cutoff_meV", "donor_center_nm", "field_steps", "poisson_tolerance"):
+        altered = deepcopy(t)
+        altered["bdd_layout"]["settings"][key]["applied"] = -1
+        with pytest.raises(ValueError, match=key):
+            verify_layout(altered, given, measure, files)
 
 
 def test_plan_and_restart(exported, tmp_path, monkeypatch, capsys):

@@ -1,4 +1,4 @@
-"""Сверка плана осей БДД v1 и построенных окон по карточке и физическому паспорту."""
+"""Сверка планов БДД v1 и v2 и построенных окон по карточке и паспорту."""
 from __future__ import annotations
 
 import hashlib
@@ -16,6 +16,7 @@ from .equilibrium_contour import _grid, contour_dimensions
 from .equilibrium_matsubara import _GRIDS, _control_indices, _mesh
 
 _SCHEMA = "qcl-negf-bdd-layout/v1"
+_CURRENT_SCHEMA = "qcl-negf-bdd-layout/v2"
 
 
 def _expect(value, reference, path):
@@ -136,6 +137,34 @@ def _settings(cfg, given, axes):
     return settings
 
 
+def _extended_settings(layout, cfg, given, p):
+    s, axes = layout["settings"], layout["axes"]
+    for key, value, unit, stage in (
+            ("kmax_nm_inv", math.sqrt(4*math.pi*sum(axes["k"]["weights"]))/(p["L0_m"]*1e9), "1/nm", "radial"),
+            ("donor_center_nm", p["donor_centroid_nm"], "nm", "geometry"),
+            ("la_cutoff_meV", axes["la"]["cap"]*p["E0_eV"]*1e3, "meV", "LA"),
+            ("la_phase_limit", axes["la"]["phase_limit"], "rad", "LA"),
+            ("la_vertex", axes["la"]["vertex"], "model", "LA"),
+            ("matsubara_grid", axes["imaginary"]["grid"], "grid", "thermal"),
+            ("impurity_radial", axes["impurity"]["method"], "rule", "impurity"),
+            ("lo_longitudinal", axes["qz"]["method"], "rule", "LO")):
+        s[key] = dict(requested=cfg.get(key, value), derived=value, applied=value, unit=unit,
+                      source="card" if key in given else "default", stage=stage, reason="resolved")
+    for key, unit, stage in (("tolerance", "relative", "thermal"), ("poisson_tolerance", "relative", "Poisson"),
+                             ("projection_limit", "relative", "projection"), ("max_dress", "steps", "thermal"),
+                             ("free_steps", "steps", "verification"), ("poisson_steps", "steps", "Poisson"),
+                             ("field_steps", "steps", "field"), ("seed_meV", "meV", "thermal"),
+                             ("eta_meV", "meV", "thermal"), ("phase", "step", "energy")):
+        if key in cfg:
+            s[key] = dict(requested=cfg[key], derived=cfg[key], applied=cfg[key], unit=unit,
+                          source="card" if key in given else "default", stage=stage, reason="direct")
+    if "bdd_quadrature" in cfg:
+        s["la_phase_limit"].update(applied="pending", reason="adaptive_verification")
+        if axes["impurity"]["method"] == "node":
+            layout["channels"]["impurity"]["angular"] = "gauss_squared"
+    layout["schema"] = _CURRENT_SCHEMA
+
+
 def _layout(cfg, given, p, measure, dim):
     axes = _axes(cfg, p, measure)
     method, radial = axes["impurity"]["method"], p["radial_method"]
@@ -180,7 +209,7 @@ def verify_layout(t, given, measure, files=None):
     source_identity(t)
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
-    _require(saved["schema"] == _SCHEMA, "bdd_layout.schema")
+    _require(saved["schema"] in (_SCHEMA, _CURRENT_SCHEMA), "bdd_layout.schema")
     _require(len(saved["axes"]["angular"]["nodes"]) == cfg["angles"] > 0, "bdd_layout.axes.angular.nodes")
     if p["lo_longitudinal"] == "axis":
         _require(len(saved["axes"]["qz"]["nodes"]) == cfg["qz_nodes"] >= 3, "bdd_layout.axes.qz.nodes")
@@ -195,6 +224,9 @@ def verify_layout(t, given, measure, files=None):
              and 0 < cfg["modes"] <= dim["retained_modes"] <= dim["rank"] <= nz
              and all(cfg[k] >= 3 and cfg[k] % 2 for k in ("periods", "bdd_periods")), "BDD dimensions")
     layout = _layout(cfg, given, p, measure, dim)
+    if saved["schema"] == _CURRENT_SCHEMA:
+        _require("centres_L0" in saved and "widths_L0" in saved, "bdd_layout.spatial_axes")
+        _extended_settings(layout, cfg, given, p)
     if "bdd_refinement" in cfg:
         layout["refinement"] = p["refinement"]
     # У первых выгрузок v1 переданы только грани в нм. Остальные содержат
@@ -206,7 +238,7 @@ def verify_layout(t, given, measure, files=None):
     _require(adaptive == ("quadrature" in saved), "BDD quadrature plan presence")
     _expect({k: v for k, v in saved.items() if k != "quadrature"}, layout, "bdd_layout")
     axes = layout["axes"]
-    out = dict(schema=_SCHEMA, identities=t["identities"], dimensions=dim, planned=planned,
+    out = dict(schema=saved["schema"], identities=t["identities"], dimensions=dim, planned=planned,
                working_nodes=layout["settings"]["working_nodes"]["applied"],
                pad=layout["settings"]["pad"]["applied"], shift=axes["shift"])
     if adaptive:

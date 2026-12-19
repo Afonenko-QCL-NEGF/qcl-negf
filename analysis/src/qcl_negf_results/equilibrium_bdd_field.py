@@ -82,7 +82,7 @@ def field_options(t, cfg):
     provenance(t)
 
 
-def _storage(env, cfg, n, pad, nz, shift, field):
+def _storage(env, cfg, n, pad, nz, shift, field, *, detailed=False):
     """Пересчитываем добавку поля к ресурсам, включая подготовленное состояние."""
     k, r = cfg["rings"], cfg["rank"]
     reach = abs(shift)*(cfg["bdd_periods"]//2)
@@ -105,21 +105,27 @@ def _storage(env, cfg, n, pad, nz, shift, field):
     # Добавка под вершины появилась одновременно с комплексным весом.
     # До публикации currents версию различает лишь сама заявка.
     options = (memory, memory+vertex)
+    parts = {}
+    window = 4*matrices+8*nz+16*12*r*k*full+8*24*k*full
     if "window_rule" in field:
         _require(field["window_rule"] == "vertex-window-v1", "BDD vertex window rule")
-        window = 4*matrices+8*nz+16*12*r*k*full+8*24*k*full
         options = (memory+vertex+window,)
     elif "currents" in field:
         options = (memory+vertex if _complex_flux(field) else memory,)
     if "mass_rule" in field:
         guard = mass_guard(reach, pad)
         span = full+2*guard
-        contacts = 16*(span+2*reach)*(r+2)**2*min(k, threads)
-        extra = 16*(span+full)*k*(2*pairs+24*r*r+8*nz)+contacts+2*history+256*2**20
-        options = (max(options[0], extra),)
+        extended = 16*(span+2*reach)*(r+2)**2*min(k, threads)
+        extension = 16*(span+full)*k*(2*pairs+24*r*r+8*nz)+extended
+        options = (max(options[0], extension+2*history+256*2**20),)
         disk += 16*r*r*k*(n+2*guard+1)
-    _require(any(identical(env["field_storage"], dict(memory=value, disk=disk))
-                 and value <= env["required_memory_bytes"] for value in options)
+        if detailed or "single_matrix" in env["field_storage"]:
+            parts = dict(single_matrix=matrices, factor=factor, thread_contacts=contacts,
+                         work=work, vertex=vertex, window=window,
+                         history=history, extension=extension, extended_contacts=extended)
+    _require((not detailed or (parts and "window_rule" in field and "zero_rule" in field))
+             and any(identical(env["field_storage"], dict(memory=value, disk=disk, **parts))
+                     and value <= env["required_memory_bytes"] for value in options)
              and disk <= env["required_disk_bytes"],
              "BDD field storage")
 
@@ -142,7 +148,8 @@ def field_shapes(t, cfg, measure):
     n, pad, s, _, _, mu, _ = contour_mesh(t, measure)
     shift = s*cfg["field_stride"]
     _require(0 < abs(shift) < n, "BDD field window")
-    _storage(t["environment"], cfg, n, pad, nz, shift, f)
+    _storage(t["environment"], cfg, n, pad, nz, shift, f,
+             detailed=t.get("bdd_layout", {}).get("schema") == "qcl-negf-bdd-layout/v2")
     axes = (cfg["rank"], cfg["rank"], n, cfg["rings"])
     real, complex_shapes = {}, {}
     keys = _BASE.copy()
