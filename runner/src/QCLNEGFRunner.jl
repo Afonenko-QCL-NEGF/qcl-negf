@@ -583,7 +583,9 @@ include("composition/linked_cold_input.jl")
 include("composition/linked_study.jl")
 include("composition/equilibrium_field.jl")
 include("composition/equilibrium.jl")
-export run_equilibrium
+include("composition/equilibrium_comparison.jl")
+include("composition/equilibrium_pair.jl")
+export run_equilibrium, run_equilibrium_pair, profile_equilibrium, compare_equilibrium_pair
 include("infrastructure/scientific/author_inputs.jl")
 export scientific_variant_grid
 export resolve_linked_study, run_linked_study, freeze_linked_input

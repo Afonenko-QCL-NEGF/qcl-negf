@@ -1,0 +1,110 @@
+module EquilibriumPairTests
+using Test, TOML, YAML
+import QCLNEGFRunner as Runner
+
+function small_card(directory)
+    source = normpath(joinpath(@__DIR__,"..","..","examples","config","reference-2019-70k.yaml"))
+    study = joinpath(directory,"point.yaml")
+    card = joinpath(directory,"field.toml")
+    definition = Dict(
+        "schema"=>"qcl-negf-study-v2","kind"=>"study","id"=>"thermal-test",
+        "purpose"=>"diagnostic","operation"=>"stationary",
+        "configuration"=>Dict("sources"=>[source],"overrides"=>Dict(
+            "physical"=>Dict("alloy_potential"=>"0.6 eV","primitive_cell_volume"=>"0.045 nm^3",
+                "lo_phonon_energy"=>"35 meV"),
+            "physical_models"=>Dict("screening"=>"density_temperature",
+                "screening_temperature_K"=>140.,"screening_mass_ratio"=>0.067),
+            "scattering"=>Dict("alloy_disorder"=>true))),
+        "axes"=>Dict("temperatures"=>Dict("values"=>[140],"unit"=>"K"),
+            "lo_thermostat"=>"lattice","voltages"=>Dict("values"=>[0],"unit"=>"mV")))
+    YAML.write_file(study,definition)
+    cfg = Dict{String,Any}(
+        "schema"=>"qcl-negf-equilibrium/v1","study"=>"point.yaml",
+        "donor_center_nm"=>23.0,"roughness"=>"exponential",
+        "cells"=>[1,1,1,1,2,1],"periods"=>3,"modes"=>2,"rank"=>7,
+        "rings"=>2,"angles"=>8,"qz_nodes"=>9,"kmax_nm_inv"=>0.2,"qmax_nm_inv"=>1.0,
+        "energy_lo_min"=>-2,"energy_lo_max"=>4,"lo_steps"=>8,"phase"=>0.,
+        "seed_meV"=>0.5,"eta_meV"=>0.0,"mix"=>0.5,"projection_limit"=>0.001,
+        "max_dress"=>1,"tolerance"=>1e-12,"free_steps"=>8,"poisson_steps"=>8,
+        "dump_modes"=>true,"poisson_mix"=>1., "acoustic_model"=>"inelastic",
+        "la_cutoff_meV"=>5.0,"la_order"=>8,"la_nangle"=>8,
+        "matsubara_grid"=>"standard","matsubara_contour"=>true,
+        "bdd_periods"=>3,"interface_count"=>0,"field_stride"=>1,"field_steps"=>12)
+    open(io->TOML.print(io,cfg),card,"w")
+    return card
+end
+
+@testset "Пара БДД останавливается до рестарта при непройденном нуле" begin
+    mktempdir() do directory
+        card = small_card(directory)
+        out = joinpath(directory,"result")
+        args = ["equilibrium-pair",card,out]
+        redirect_stderr(devnull) do
+            @test Runner.main([args;"--check";"false"])==2
+            @test Runner.main([args;"--restart";out])==2
+            @test Runner.main(["equilibrium-profile",card,out])==2
+        end
+        redirect_stdout(devnull) do
+            @test Runner.main([args;"--check";"true"])==0
+            @test !ispath(out)
+            @test Runner.main(args)==1
+        end
+        plan = TOML.parsefile(joinpath(out,"check.toml"))
+        @test plan["pair_disk_bytes"]==2plan["environment"]["required_disk_bytes"]
+        @test plan["versions"]["core_revision"]==TOML.parsefile(
+            joinpath(pkgdir(Runner),"Project.toml"))["sources"]["QCLNEGF"]["rev"]
+        bad = deepcopy(plan)
+        bad["passport"]["faces_nm"][2] += 1e-4
+        @test_throws ArgumentError Runner._bdd_match_plan(plan,bad)
+        report = TOML.parsefile(joinpath(out,"pair.toml"))
+        @test report["process"]=="completed" && report["physical_validation"]=="pending"
+        @test report["comparison"]["verdict"]=="incomplete"
+        @test report["primary"]["thermal_calls"]["direct"]==1
+        @test report["primary"]["status"]=="blocked_zero"
+        @test report["profile"]["primary"]["allocated_bytes"]>0
+        @test isempty(report["profile"]["primary"]["field_intervals"])
+        @test !ispath(joinpath(out,"replay"))
+        @test_throws ArgumentError Runner.run_equilibrium_pair(card,out)
+        @test_throws ArgumentError Runner.profile_equilibrium(card,joinpath(out,"primary"),
+            joinpath(directory,"profile");check=true)
+        @test !ispath(joinpath(directory,"profile"))
+    end
+end
+
+@testset "Наблюдаемые и решения о допуске каждого шага" begin
+    row = Dict{String,Any}(k=>0. for k in ("r_sigma","r_n","r_p","r_excess","r_width","r_upper",
+        "r_green","r_l","r_u","before","amount","r_P","mean","delta_U","current","flux",
+        Runner._BDD_BALANCE_AMPS...,Runner._BDD_BALANCE_POWER...))
+    row["number"] = 1.
+    row["check"] = Dict("r_K_n"=>0.,"r_K_p"=>0.,"r_identity"=>0.,"minimum_psd"=>zeros(7))
+    row["mode"],row["step"],row["free_count"] = "prepare",1,0
+    a = Dict{String,Any}("history"=>[row],"resume"=>false,"checkpoint_sha256"=>"same",
+        "shift"=>1,"rule"=>Dict("step"=>.1),"status"=>"stationary",
+        "screen"=>Dict("failed"=>[],"missing"=>[],"verdict"=>"unknown"),
+        "mass"=>Dict("status"=>"conditional"),
+        "vertex_window"=>Dict("status"=>"direct","passed"=>true,"direct_count"=>8),
+        "charge"=>Dict("profile"=>[.4,.6]),"currents"=>Dict("current"=>[1.],"flux"=>[2.]),
+        "vertex"=>Dict("current"=>[1.]),"vertex_power"=>Dict("flux"=>[2.]))
+    for i in 1:8
+        push!(a["history"],merge(row,Dict("step"=>i+1,"mode"=>"free","free_count"=>i)))
+    end
+    b = deepcopy(a)
+    b["resume"] = true
+    b["history"][1]["mode"] = "replay"
+    b["history"][1]["r_green"] = 1.
+    compare() = Runner._bdd_comparison(a,b)
+    @test compare()["verdict"]=="matched"
+    @test compare()["free_steps_compared"]==8
+    b["history"][3]["number"] += 1e-11
+    @test compare()["verdict"]=="matched"
+    b["history"][3]["number"] += 2e-10
+    @test "free.2" in compare()["issues"]
+    b["history"][3]["number"] = 1.
+    b["vertex_power"]["flux"][1] += 2e-9
+    @test compare()["issues"]==["power_W_cm2"]
+    b["history"][4]["free_count"] = 0
+    @test_throws ArgumentError compare()
+    b["checkpoint_sha256"] = "changed"
+    @test_throws ArgumentError compare()
+end
+end

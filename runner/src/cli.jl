@@ -155,6 +155,9 @@ const _CLI_COMMANDS = Dict{String,Function}(
     "linked-study" => _linked_study_cli,
     "linked-freeze" => _linked_freeze_cli,
     "equilibrium" => _equilibrium_cli,
+    "equilibrium-pair" => _equilibrium_pair_cli,
+    "equilibrium-profile" => _equilibrium_profile_cli,
+    "equilibrium-compare" => _equilibrium_compare_cli,
     "analyze" => _analyze_cli,
 )
 
@@ -167,7 +170,10 @@ usage: qcl-negf COMMAND
     run-linked INPUT OUTPUT [OPTIONS]
     linked-study CARD OUTPUT [--case ID] [--input PATH] [--historical-recipe TOML] [--check true]
     linked-freeze CARD OUTPUT
-    equilibrium CARD OUTPUT [--check true]
+    equilibrium CARD OUTPUT [--check true] [--restart RESULT]
+    equilibrium-pair CARD OUTPUT [--check true]
+    equilibrium-profile CARD PRIMARY OUTPUT [--check true]
+    equilibrium-compare OUTPUT [--primary PRIMARY]
     analyze RESULTS [OUTPUT]"""
 
 """Выполнить команду `qcl-negf` и вернуть код выхода процесса."""

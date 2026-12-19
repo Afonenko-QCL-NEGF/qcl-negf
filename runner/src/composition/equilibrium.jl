@@ -373,12 +373,12 @@ _equilibrium_plain(x::Tuple) = collect(map(_equilibrium_plain,x))
 _equilibrium_plain(x::Symbol) = String(x)
 _equilibrium_plain(x) = x
 
-function _equilibrium_publish(directory,result)
+function _equilibrium_publish(directory,result,filename="summary.toml")
     path,io = mktemp(directory)
     try
         TOML.print(io,result;sorted=true)
         close(io)
-        _atomic_replace_file(path,joinpath(directory,"summary.toml"))
+        _atomic_replace_file(path,joinpath(directory,filename))
     finally
         isopen(io) && close(io)
         isfile(path) && rm(path)
@@ -609,6 +609,10 @@ end
 """
 function run_equilibrium(card::AbstractString,directory::AbstractString;check::Bool=false,
         observe=identity,restart=nothing)
+    return _run_equilibrium(card,directory;check,observe,restart)
+end
+
+function _run_equilibrium(card,directory;check=false,observe=identity,restart=nothing,expected=nothing)
     return _with_execution_threads() do
         start = time()
         output = abspath(directory)
@@ -635,6 +639,7 @@ function run_equilibrium(card::AbstractString,directory::AbstractString;check::B
             report["axis_convention"] = "rank,rank,frequency,ring,channel"
         end
         initial = isnothing(restart) ? nothing : _bdd_checkpoint(restart,report)
+        isnothing(expected) || _bdd_match_plan(expected,report)
         check && return report
         mkpath(dirname(output))
         mkdir(output)
