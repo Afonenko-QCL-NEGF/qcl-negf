@@ -9,6 +9,7 @@ from test_equilibrium_bdd_export import (
 )
 
 from qcl_negf_results.equilibrium import _measure
+from qcl_negf_results.equilibrium_bdd_batch import review_zero_pair
 from qcl_negf_results.equilibrium_bdd_free_zero import _decision, _summary, verify_free_zero, zero_rule
 from qcl_negf_results.equilibrium_bdd_zero import _bridge
 
@@ -84,6 +85,10 @@ def test_public_free_zero_and_restart(published, trial):
     assert restarted["fermi_measure"]["anchor"] == probe
     out = restarted["continuation"]
     assert out["repeated_zero_agrees"] and out["free_zero"] == z
+    quick = review_zero_pair(published/"summary.toml", trial/"summary.toml")
+    assert quick["diagnostic_only"] and quick["rows"] == 6
+    assert quick["first_charge_failure"] == z["first_charge_failure"]
+    assert quick["initial"] == z["checked_integrals"][0]
     # На исходном шаге 4 подменяем только поток, обновив внешний SHA.
     source = trial/"origin"
     shutil.copytree(published, source)
@@ -93,6 +98,8 @@ def test_public_free_zero_and_restart(published, trial):
     (source/"summary.toml").write_bytes(raw)
     t["restart_sha256"] = _sha(raw)
     (trial/"summary.toml").write_bytes(_toml(t))
+    with pytest.raises(ValueError, match="restart source"):
+        review_zero_pair(published/"summary.toml", trial/"summary.toml")
     with pytest.raises(ValueError, match="zero flux"):
         _verify(trial, restart=source)
 

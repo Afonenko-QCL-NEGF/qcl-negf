@@ -302,6 +302,16 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(s["counts"]["rejected"], 1)
         self.assertEqual(s["counts"]["unknown"], 4)
         self.assertEqual(s["provenance"]["cluster"], 7259)
+        zero = s["provenance"]["zero"]
+        self.assertEqual(zero["rows"], 6)
+        self.assertEqual(
+            zero["first_charge_failure"], {"reason": "direct_number", "step": 0}
+        )
+        self.assertAlmostEqual(
+            zero["difference_N0"],
+            s["attempts"][0]["first_violation"]["value"],
+            places=14,
+        )
         self.assertEqual(
             s["attempts"][0]["first_violation"]["criterion"], "zero_number_difference"
         )

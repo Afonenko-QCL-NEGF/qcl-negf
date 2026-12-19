@@ -2,14 +2,41 @@
 from __future__ import annotations
 
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
+import tomllib
 
 from .equilibrium import _require
 from .equilibrium_bdd_assess import assess_bdd
 from .equilibrium_bdd_decision import MISSING_BY_CONTRACT, classify_metrics
+from .equilibrium_bdd_free_zero import repeated_zero, verify_free_zero
 from .equilibrium_bdd_record import _digest
 from .resolution import read_observations
+
+
+def review_zero_pair(primary, replay):
+    """Повторить интегрирование сохранённых профилей. Матрицы и опора здесь не проверяются."""
+    data = [path.read_bytes() for path in (primary, replay)]
+    hashes = [hashlib.sha256(raw).hexdigest() for raw in data]
+    source, target = (tomllib.loads(raw.decode("utf-8")) for raw in data)
+    _require(target["restart_sha256"] == hashes[0], "BDD zero restart source")
+    cfg = source["configuration"]
+    _require(cfg == target["configuration"] and source["passport"] == target["passport"]
+             and source["input_sha256"] == target["input_sha256"], "BDD zero pair input")
+    fields = [t["matsubara"]["continuation"] for t in (source, target)]
+    available = ["free_zero" in f.get("bridge", {}) for f in fields]
+    if not any(available):
+        return None
+    _require(all(available) and not fields[0]["resume"] and fields[1]["resume"], "BDD zero pair roles")
+    # repeated_zero повторно интегрирует исходную сводку и сверяет все строки повтора.
+    measured = verify_free_zero(target, cfg)
+    _require(measured["integral_agrees"] and repeated_zero(source, fields[1], cfg)["repeated_zero_agrees"],
+             "BDD zero pair disagrees")
+    first = measured["checked_integrals"][0]
+    return dict(summaries=hashes, rows=len(measured["checked_integrals"]), initial=first,
+                difference_N0=abs(first["number"]-first["direct_number"]),
+                first_charge_failure=measured["first_charge_failure"], diagnostic_only=True)
 
 
 def _cases(path, batch):
@@ -217,7 +244,7 @@ def _sensitivity(data, by_hash):
     return fields, dict(data, unlinked=sorted(records.keys() - linked.keys()))
 
 
-def review_bdd(paths):
+def review_bdd(paths, *, allow_matrices=True):
     """Объединить отчёты по SHA первичной сводки. Только явные cases запускают чтение матриц."""
     rows, assessments, comparisons = {}, {}, []
     sensitivity = None
@@ -238,6 +265,8 @@ def review_bdd(paths):
                 sensitivity = data
             elif schema == "qcl-bdd-batch/v1" or data.get("kind") == "bdd_assessment":
                 direct = schema == "qcl-bdd-batch/v1"
+                if direct and not allow_matrices:
+                    raise ValueError("Для пакета матриц нужен review --read-matrices")
                 for report in _cases(path, data) if direct else [data]:
                     original = report["readings"][0]
                     key = original["summary_sha256"] or ("unbound", original["results"])

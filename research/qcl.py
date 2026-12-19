@@ -41,6 +41,11 @@ def parser():
             )
         if name == "review":
             sub.add_argument(
+                "--read-matrices",
+                action="store_true",
+                help="Разрешить Analysis читать матрицы из явного qcl-bdd-batch/v1",
+            )
+            sub.add_argument(
                 "--verify-files",
                 action="store_true",
                 help="Проверить SHA-256 всех выходов указанной пары по квитанции",
@@ -97,6 +102,7 @@ def run(a):
             a.core,
             maintenance=action == "review",
             full=action == "review" and a.verify_files,
+            matrices=action == "review" and a.read_matrices,
         )
     else:
         result = None

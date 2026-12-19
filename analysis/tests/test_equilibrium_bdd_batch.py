@@ -25,6 +25,8 @@ def test_manifest_reads_primary_restart_and_control(exported, tmp_path, monkeypa
                 controls=[["control/input.toml", "control"]])
     batch = _write(tmp_path/"batch.json", dict(schema="qcl-bdd-batch/v1", cases=[case]))
     before = set(tmp_path.rglob("*"))
+    with pytest.raises(ValueError, match="read-matrices"):
+        review_bdd([batch], allow_matrices=False)
     report = _cli(monkeypatch, capsys, "review-bdd", batch)
     assert set(tmp_path.rglob("*")) == before
     attempt, = report["attempts"]

@@ -12,7 +12,7 @@ from .maintenance import audit
 from .memory import ROOT, read
 
 
-def component(module, expression, paths):
+def component(module, expression, paths, *, timeout=180):
     # Изолированные импорты не требуют Julia, HTCondor, uv sync или сетевого доступа.
     if module == "analysis":
         src = ROOT / "analysis/src"
@@ -40,15 +40,17 @@ def component(module, expression, paths):
         capture_output=True,
         text=True,
         check=False,
-        timeout=180,
+        timeout=timeout,
         env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
     )
     if run.returncode:
-        raise ValueError(f"{module}: {run.stderr[-550:]}")
+        message = run.stderr.strip().splitlines()
+        detail = message[-1][-550:] if message else f"код {run.returncode}"
+        raise ValueError(f"{module}: {detail}")
     return json.loads(run.stdout)
 
 
-def review(folder, spec_path, core, *, maintenance=False, full=False):
+def review(folder, spec_path, core, *, maintenance=False, full=False, matrices=False):
     spec = read(spec_path)
     if full and "pair" not in spec:
         raise ValueError("Для сверки файлов укажите pair в описи")
@@ -68,8 +70,10 @@ def review(folder, spec_path, core, *, maintenance=False, full=False):
     reports = [path(p) for p in spec["reports"]]
     result = component(
         "analysis",
-        "from qcl_negf_results.equilibrium_bdd_batch import review_bdd; result=review_bdd(paths)",
+        "from qcl_negf_results.equilibrium_bdd_batch import review_bdd; "
+        f"result=review_bdd(paths, allow_matrices={bool(matrices)})",
         reports,
+        timeout=None if matrices else 180,
     )
     summary = {
         k: result[k]
@@ -97,6 +101,7 @@ def review(folder, spec_path, core, *, maintenance=False, full=False):
             for k in (
                 "cluster",
                 "files",
+                "assessment",
                 "physical",
                 "first_violation",
                 "steps",
@@ -110,7 +115,8 @@ def review(folder, spec_path, core, *, maintenance=False, full=False):
         for a in attempts
     ]
     if "pair" in spec:
-        origin = compare_summaries(path(spec["pair"]), core, full=full)
+        pair = path(spec["pair"])
+        origin = compare_summaries(pair, core, full=full)
         matches = [
             a
             for a in attempts
@@ -121,6 +127,18 @@ def review(folder, spec_path, core, *, maintenance=False, full=False):
             raise ValueError("Исходная пара не связана с отчётом")
         if matches[0].get("receipt_sha256") not in (None, origin["receipt_sha256"]):
             raise ValueError("Квитанция не соответствует отчёту")
+        if maintenance:
+            names = ("primary/summary.toml", "replay/summary.toml")
+            zero = component(
+                "analysis",
+                "from qcl_negf_results.equilibrium_bdd_batch import review_zero_pair; "
+                "result=review_zero_pair(*paths)",
+                [pair / name for name in names],
+            )
+            if zero is not None:
+                if zero["summaries"] != [origin["hashes"][n] for n in names]:
+                    raise ValueError("Сводки изменились во время сверки нуля")
+                origin["zero"] = zero
         summary["provenance"] = dict(cluster=matches[0]["cluster"], **origin)
     if "design" in spec:
         data = component(
@@ -212,6 +230,11 @@ def lines(s):
         match = origin["same_as_checkout"]
         yield f"{origin['cluster']} · Solver {status[match['core']]}, Runner {status[match['runner']]} относительно рабочей копии."
         yield f"SHA-256 по квитанции · проверено файлов {origin['verified_outputs']} из {origin['declared_outputs']}."
+        if zero := origin.get("zero"):
+            yield (
+                f"Нуль · сверены интегралы {zero['rows']} строк каждой сводки, "
+                f"разность чисел в начале {zero['difference_N0']:.6g} N₀."
+            )
     if "plan" in s:
         p = s["plan"]
         yield (
