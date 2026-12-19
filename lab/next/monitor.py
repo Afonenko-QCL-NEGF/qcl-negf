@@ -10,8 +10,9 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from . import v843
+    from . import allocation, v843
 else:
+    import allocation
     import v843
 
 STATES = (
@@ -54,7 +55,16 @@ def binding(ad, rows):
         return None
     if not (row.get("job_id") or row.get("cluster") or ad.get("QCLPhysicsKey")):
         return None
-    if ad.get("QCLPhysicsKey") and ad["QCLPhysicsKey"] != row["key"]:
+    if ad.get("QCLPhysicsKey") and ad["QCLPhysicsKey"] != row.get("key"):
+        return None
+    if any(
+        ad.get(attr) and row.get(field) and ad[attr] != row[field]
+        for field, attr in (
+            ("physics_key", "QCLProblemKey"),
+            ("method_key", "QCLMethodKey"),
+            ("implementation_key", "QCLImplementationKey"),
+        )
+    ):
         return None
     if ad.get("RequestCpus", row["cpus"]) != row["cpus"]:
         return None
@@ -203,12 +213,15 @@ def recommend(hosts, rows, samples, reserve, stale):
     )
 
 
-def report(snapshot, *, now=None, stale_after=600, reserve_mib=None):
+def report(
+    snapshot, *, now=None, stale_after=600, reserve_mib=None, reserve_disk_mib=None
+):
     observed = datetime.fromisoformat(snapshot["as_of"])
     if observed.tzinfo is None:
         raise ValueError("Missing timezone")
     stamp = observed.timestamp()
-    age = round((now if now is not None else time.time()) - stamp)
+    now = now if now is not None else time.time()
+    age = now - stamp
     flags = list(snapshot.get("flags", []))
     if age > stale_after:
         flags.append("stale_snapshot")
@@ -222,20 +235,27 @@ def report(snapshot, *, now=None, stale_after=600, reserve_mib=None):
     if len(rows) != len(snapshot.get("design", [])):
         raise ValueError("Ambiguous design")
     samples = feedback(snapshot, rows, flags)
-    hosts = {k: dict(v, jobs=[], flags=[]) for k, v in snapshot["hosts"].items()}
+    hosts = {
+        k: dict(v, jobs=[], flags=list(v.get("flags", [])))
+        for k, v in snapshot["hosts"].items()
+    }
     ads = snapshot["ads"]
     counts = snapshot.get("counts") or Counter(ad["JobStatus"] for ad in ads)
     queue = {
         name: int(counts.get(code, counts.get(str(code), 0)))
         for code, name in enumerate(STATES)
     }
-    pending, forecast = [], []
+    pending, forecast, candidates = [], [], []
     for ad in ads:
         job, state = job_id(ad), ad["JobStatus"]
         row = binding(ad, rows)
         if not row and ad.get("QCLAttempt") in rows:
             flags.append("binding_mismatch:" + job)
-        if state == 1 and ad.get("QCLStartBefore", stamp + 1) <= stamp:
+        deadline = min(
+            ad.get("QCLStartBefore", float("inf")),
+            row.get("start_before", float("inf")) if row else float("inf"),
+        )
+        if state == 1 and deadline <= max(stamp, now):
             flags.append("window_closed:" + job)
         elif (
             state == 1
@@ -247,6 +267,11 @@ def report(snapshot, *, now=None, stale_after=600, reserve_mib=None):
             )
         ):
             pending.append(row)
+            candidates.append(
+                allocation.candidate(
+                    row, ad, estimate(row, ad, stamp, samples), samples[cohort(row)]
+                )
+            )
         if state == 5:
             flags.append("held:" + job)
         if ad.get("VacateReasonCode") == 1007:
@@ -283,12 +308,19 @@ def report(snapshot, *, now=None, stale_after=600, reserve_mib=None):
         node["jobs"].append(entry)
         if "step" not in ad:
             flags.append("step_unknown:" + job)
-        if stamp - ad.get("heartbeat", stamp) > stale_after:
+        if "heartbeat" in ad and not -5 <= now - ad["heartbeat"] <= stale_after:
             flags.append("stale_progress:" + job)
-        if stamp - ad.get("unchanged_since", stamp) > stale_after:
+        if "unchanged_since" in ad and now - ad["unchanged_since"] > stale_after:
             flags.append("step_unchanged:" + job)
-        if stamp - ad.get("LastJobStatusUpdate", stamp) > stale_after:
+        if (
+            "LastJobStatusUpdate" in ad
+            and not -5 <= now - ad["LastJobStatusUpdate"] <= stale_after
+        ):
             flags.append("stale_job_ad:" + job)
+        if ad.get("MemoryUsage", 0) > ad.get("RequestMemory", float("inf")) or ad.get(
+            "DiskUsage", 0
+        ) > ad.get("RequestDisk", float("inf")):
+            flags.append("running_over_budget:" + job)
         if row:
             forecast.append(estimate(row, ad, stamp, samples))
     for host, node in hosts.items():
@@ -318,11 +350,22 @@ def report(snapshot, *, now=None, stale_after=600, reserve_mib=None):
     forecast.sort(key=lambda f: (f["remaining_s"] is None, f["remaining_s"]))
     return {
         "as_of": snapshot["as_of"],
-        "age_s": age,
+        "age_s": round(age),
         "flags": flags,
         "hosts": hosts,
         "queue": queue,
         "forecast": forecast,
+        "plan": allocation.plan(
+            snapshot,
+            hosts,
+            candidates,
+            flags,
+            now=now,
+            age=age,
+            max_age=stale_after,
+            reserve=reserve_mib,
+            disk_reserve=reserve_disk_mib,
+        ),
         "recommendations": recommend(
             hosts,
             pending,
@@ -389,7 +432,15 @@ def compact(result):
             + (f" · {rate:.2f} возвратов/ч" if rate is not None else "")
             + (" · расход выше бюджета" if item["budget_exceeded"] else "")
         )
-    return "\n".join([*lines, ", ".join(result["flags"]) or "Нет предупреждений"])
+    plan = result["plan"]
+    if plan["blocked"]:
+        lines.append("План заблокирован · " + ", ".join(plan["blocked"]))
+    else:
+        names = ", ".join(f"{r['job_id']} → {r['worker']}" for r in plan["selected"])
+        lines.append(
+            f"План без подачи · {names or 'нет назначений'} · отложено {len(plan['deferred'])}"
+        )
+    return "\n".join(lines)
 
 
 def main():
@@ -408,10 +459,22 @@ def main():
         command.add_argument("--json", action="store_true")
         command.add_argument("--stale-after", type=int, default=600)
         command.add_argument("--reserve-mib", type=int)
+        command.add_argument("--reserve-disk-mib", type=int)
+        command.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Explicit read-only planning (always on)",
+        )
     args = parser.parse_args()
-    if args.stale_after <= 0 or (args.reserve_mib is not None and args.reserve_mib < 0):
-        parser.error("Invalid age or memory reserve")
-    options = {"stale_after": args.stale_after, "reserve_mib": args.reserve_mib}
+    if args.stale_after <= 0 or any(
+        v is not None and v < 0 for v in (args.reserve_mib, args.reserve_disk_mib)
+    ):
+        parser.error("Invalid age or resource reserve")
+    options = {
+        "stale_after": args.stale_after,
+        "reserve_mib": args.reserve_mib,
+        "reserve_disk_mib": args.reserve_disk_mib,
+    }
     try:
         if args.action == "watch":
             if __package__:

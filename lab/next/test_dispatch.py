@@ -63,7 +63,16 @@ class Dispatch(unittest.TestCase):
             'schema = "qcl-negf-equilibrium/v1"\nmode = "field"\nrings = 7\n'
         )
         command = [sys.executable, "-B", dispatch.__file__]
-        budget = "--os WINDOWS --cpus rings --memory 16384 --disk 1472".split()
+        budget = [
+            "--os",
+            "WINDOWS",
+            "--cpus",
+            "rings",
+            "--memory",
+            "16384",
+            "--disk",
+            "1472",
+        ]
         subprocess.run(
             [*command, "prepare", self.input, self.output, *budget],
             check=True,
@@ -79,10 +88,16 @@ class Dispatch(unittest.TestCase):
             "TARGET.Cpus == RequestCpus",
         ):
             self.assertIn(expected, submit)
-        limits = (
-            "--free-cpus 27 --free-memory-mib 98302 "
-            "--free-disk-kib 4545792 --usable-memory-mib 49151"
-        ).split()
+        limits = [
+            "--free-cpus",
+            "27",
+            "--free-memory-mib",
+            "98302",
+            "--free-disk-kib",
+            "4545792",
+            "--usable-memory-mib",
+            "49151",
+        ]
         args = [*command, "capacity", self.output, *limits]
         result = subprocess.check_output(args, text=True)
         report = json.loads(result)
@@ -98,7 +113,7 @@ class Dispatch(unittest.TestCase):
         )
         self.assertEqual(report["upper_bound"], 2)
         (self.output / "case.toml").write_text("rings = 27")
-        failed = subprocess.run(args, capture_output=True, text=True)
+        failed = subprocess.run(args, capture_output=True, text=True, check=False)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("Changed input", failed.stderr)
 
@@ -126,12 +141,12 @@ class Dispatch(unittest.TestCase):
 
     def test_capacity_checks_the_frozen_request_and_each_limit(self):
         run = self.build()
-        free = dict(
-            free_cpus=4,
-            free_memory_mib=2048,
-            free_disk_kib=262144,
-            usable_memory_mib=2048,
-        )
+        free = {
+            "free_cpus": 4,
+            "free_memory_mib": 2048,
+            "free_disk_kib": 262144,
+            "usable_memory_mib": 2048,
+        }
         with patch.object(dispatch, "run") as external:
             self.assertEqual(dispatch.capacity(run, **free)["upper_bound"], 2)
             for key, n in free.items():

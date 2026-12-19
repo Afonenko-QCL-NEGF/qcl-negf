@@ -1,0 +1,23 @@
+schema = "qcl-bdd-series/v1"
+family = "v843-grid"
+card = "../../examples/v843-spectrum/field-p27-50K.toml"
+evidence = false
+
+[resources]
+worker = "worker"
+os = "LINUX"
+cpus = "rings"
+memory_mib = 24576
+disk_mib = 8192
+nominal_min = 120
+
+[[variants]]
+name = "p27-reference"
+hypothesis = "chain"
+decision = "Сравнить число и ток при одинаковом входе с более длинной цепью."
+
+[[variants]]
+name = "p27-long"
+hypothesis = "chain"
+decision = "Проверить чувствительность числа и тока к длине открытой цепи."
+set = { bdd_periods = 25 }

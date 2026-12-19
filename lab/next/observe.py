@@ -23,7 +23,7 @@ ADS = (
     + ","
     + ",".join(batch.KEYS.values())
     + ",RemoteHost,LastRemoteHost,RequestCpus,RequestMemory,RequestDisk,NumShadowStarts,"
-    "LastVacateTime,VacateReasonCode,JobCurrentStartDate,LastJobStatusUpdate,QCLStartBefore"
+    "LastVacateTime,VacateReasonCode,JobCurrentStartDate,LastJobStatusUpdate,QCLStartBefore,JobPrio"
 )
 
 
@@ -152,6 +152,7 @@ def collect(args, progress, previous):
             "vm_available_mib",
             "disk_available_kib",
             "storage_ok",
+            "mapping_ok",
             "seconds",
         )
         hosts[name].update({k: probe[k] for k in fields if k in probe})
@@ -232,6 +233,9 @@ def watch_pool(args, progress):
         "disk_mib",
         "axis",
         "decision",
+        "job_priority",
+        "start_before",
+        *batch.IDENTITY,
     )
     design = [{k: row[k] for k in fields if k in row} for row in rows]
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)

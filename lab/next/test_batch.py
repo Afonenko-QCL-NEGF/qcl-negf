@@ -78,6 +78,16 @@ class Batch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Changed input"):
             batch.audit(target.parent)
 
+    def test_priority_is_an_integer_and_survives_audit(self):
+        self.spec["job_priority"] = True
+        with self.assertRaisesRegex(ValueError, "job_priority"):
+            self.build()
+        self.spec["job_priority"] = 4
+        (row,) = self.build()["rows"]
+        submission = (self.root / "prepared/first/job.submit").read_text().splitlines()
+        self.assertIn("priority = 4", submission)
+        self.assertEqual(row["job_priority"], 4)
+
     def test_repackaging_and_renaming_do_not_hide_duplicate(self):
         old = self.build()
         self.archive.write_text(json.dumps({"jobs": old["rows"]}))

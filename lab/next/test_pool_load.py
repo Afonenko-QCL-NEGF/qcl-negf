@@ -16,16 +16,41 @@ class PoolLoad(unittest.TestCase):
             def read(cpu, start, work):
                 (root / "stat").write_text("cpu " + cpu + " 90 10\n")
                 for pid, born in (("1", 1), ("2", start)):
-                    fields = [pid, "(julia)", "R", *([0] * 10), work, 0, *([0] * 6), born]
+                    fields = [
+                        pid,
+                        "(julia)",
+                        "R",
+                        *([0] * 10),
+                        work,
+                        0,
+                        *([0] * 6),
+                        born,
+                    ]
                     (root / pid / "stat").write_text(" ".join(map(str, fields)))
-                fields = ["3", "(read ) job)", "R", *([0] * 10), 0, work // 4,
-                          *([0] * 6), 7, *([0] * 18), 5]
+                fields = [
+                    "3",
+                    "(read ) job)",
+                    "R",
+                    *([0] * 10),
+                    0,
+                    work // 4,
+                    *([0] * 6),
+                    7,
+                    *([0] * 18),
+                    5,
+                ]
                 (root / "3" / "stat").write_text(" ".join(map(str, fields)))
                 return sample(root)
 
             first = read("0 0 0 0 0 0 0 0", 2, 10)
             last = read("14 0 3 65 11 1 2 4", 3, 26)
-            slot = dict(Machine="m", Cpus=2, TotalCpus=4, TotalMemory=12, Memory=6)
+            slot = {
+                "Machine": "m",
+                "Cpus": 2,
+                "TotalCpus": 4,
+                "TotalMemory": 12,
+                "Memory": 6,
+            }
             data = summarize(first, last, slot, 30, 1)
             self.assertEqual(data["reserved_cpus"], 2)
             self.assertEqual(data["vm_cpu_pct"], 20.0)

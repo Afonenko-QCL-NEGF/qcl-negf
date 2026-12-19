@@ -92,6 +92,12 @@ def read_rows(path):
                     for line in submission
                 )
                 or f"+QCLStartBefore = {row['start_before']}" not in submission
+                or [v for v in submission if v.startswith("priority = ")]
+                != (
+                    [f"priority = {row['job_priority']}"]
+                    if "job_priority" in row
+                    else []
+                )
                 or row["rev"] != row["implementation"]["core"]
                 or package_key(cfg["sha256"]) != row["key"]
                 or (cfg["cpus"], cfg["memory_bytes"], cfg["disk_bytes"], cfg["os"])
@@ -110,6 +116,28 @@ def read_rows(path):
         return rows
     data = json.loads(path.read_text())
     if isinstance(data, dict):
+        if data.get("schema") == "qcl-v843-index/v1":
+            jobs = data["jobs"]
+            if (
+                not jobs
+                or len(jobs) != data["count"]
+                or len({j["name"] for j in jobs}) != len(jobs)
+            ):
+                raise ValueError("Incomplete V843 inventory")
+            for job in jobs:
+                for key in IDENTITY:
+                    expected = (
+                        None
+                        if job["confidence"] == "unknown"
+                        else fingerprint(job[key.removesuffix("_key")])
+                    )
+                    if job[key] != expected:
+                        raise ValueError(f"Changed V843 identity: {job['name']}")
+            return jobs
+        if data.get("schema") == "qcl-bdd-plan/v1":
+            if not data["jobs"]:
+                raise ValueError("Empty BDD plan")
+            return [describe(data, path.parent, job) for job in data["jobs"]]
         if data.get("schema") == "qcl-pool/v1":
             age = time.time() - datetime.fromisoformat(data["as_of"]).timestamp()
             if data.get("partial_queue") or not -5 <= age <= 600:
@@ -140,10 +168,23 @@ def compare(rows, existing):
             keys["job_id"] = f"{row['cluster']}.0"
         if all(row.get(k) for k in IDENTITY):
             keys["declared_input"] = tuple(row[k] for k in IDENTITY)
+            impl = row.get("implementation", {})
+            if all(impl.get(k) for k in ("runner_sha256", "core", "core_tree")):
+                # V843 archives identify Runner by its sources, without a commit.
+                keys["same_source"] = (
+                    row["physics_key"],
+                    row["method_key"],
+                    fingerprint(dict(impl, runner=None)),
+                )
         for kind, value in keys.items():
             position, previous = seen.setdefault((kind, value), (index, row))
             if position == index or index < len(existing):
                 continue
+            if (
+                kind == "same_source"
+                and previous["implementation_key"] == row["implementation_key"]
+            ):
+                continue  # already reported as declared_input
             if (
                 previous.get("job_id")
                 and position < len(existing)
@@ -194,6 +235,22 @@ def audit(path, *, queue=None, archive=None):
     return report
 
 
+def source_key(source):
+    return package_key(
+        {
+            p.relative_to(source).as_posix(): dispatch.digest(p)
+            for p in source.rglob("*")
+            if p.is_file() and p != source / "portable.tar"
+        }
+    )
+
+
+def frozen_digest(job, key):
+    """Bind the declarations and transferred files before batch preparation."""
+    fields = {k: v for k, v in job.items() if k != "frozen_sha256"}
+    return fingerprint({"job": fields, "key": key})
+
+
 def describe(plan, root, job):
     source = root / job["source"]
     if source.is_symlink() or any(p.is_symlink() for p in source.rglob("*")):
@@ -222,6 +279,8 @@ def describe(plan, root, job):
     ):
         raise ValueError("Core revision mismatch")
     row = {k: dispatch.safe(job[k]) for k in ("name", "hypothesis", "worker")}
+    if row["name"].casefold() == "batch.json":
+        raise ValueError("Reserved batch name")
     row.update(
         group=dispatch.safe(plan["family"]),
         rev=job["implementation"]["core"],
@@ -236,18 +295,30 @@ def describe(plan, root, job):
     for section in ("physics", "method", "implementation"):
         row[section] = job[section]
         row[section + "_key"] = fingerprint(job[section])
-    row["key"] = package_key(
-        {
-            p.relative_to(source).as_posix(): dispatch.digest(p)
-            for p in source.rglob("*")
-            if p.is_file() and p != source / "portable.tar"
-        }
-    )
+    row["key"] = source_key(source)
+    if "job_priority" in job:
+        if type(job["job_priority"]) is not int:
+            raise ValueError("Expected integer job_priority")
+        row["job_priority"] = job["job_priority"]
+    if plan.get("schema") == "qcl-bdd-plan/v1" or "frozen_sha256" in job:
+        portable = source / "portable.tar"
+        depot_hash = dispatch.digest(portable) if portable.exists() else None
+        if depot_hash != job.get("portable_sha256"):
+            raise ValueError("Changed portable.tar, freeze the series again")
+        row["portable_sha256"] = depot_hash
+        if frozen_digest(job, row["key"]) != job.get("frozen_sha256"):
+            raise ValueError(f"Changed frozen input for {row['name']}")
+        row.update(card_sha=job["card_sha"], check_sha=job["check_sha"])
     return row
 
 
 def bind(target, row):
     cfg = dispatch.validate_inputs(target)
+    if (
+        "portable_sha256" in row
+        and cfg["sha256"].get("portable.tar") != row["portable_sha256"]
+    ):
+        raise ValueError("Changed portable.tar during preparation")
     if package_key(cfg["sha256"]) != row["key"]:
         raise ValueError("Bundle changed during preparation")
     submit = target / "job.submit"
@@ -263,6 +334,8 @@ def bind(target, row):
     text = text.replace("\nrequest_cpus", match + "\nrequest_cpus").removesuffix(
         "queue 1\n"
     )
+    if "job_priority" in row:
+        text += f"priority = {row['job_priority']}\n"
     text += "".join(f'+{attr} = "{row[k]}"\n' for k, attr in KEYS.items())
     text += f"+QCLStartBefore = {stop}\nperiodic_hold = (JobStatus == 1) && (time() >= {stop})\nqueue 1\n"
     submit.write_text(text)
