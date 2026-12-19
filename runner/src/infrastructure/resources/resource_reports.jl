@@ -177,6 +177,8 @@ function _available_disk_bytes(directory, slot; scratch = get(ENV, "_CONDOR_SCRA
     return min(remaining, available)
 end
 
+_execution_memory_margin(bytes) = max(256 * 1024^2, bytes ÷ 20)
+
 function _admit_execution_resources(;
     memory_bytes::Int = 0,
     disk_bytes::Int = 0,
@@ -199,7 +201,7 @@ function _admit_execution_resources(;
     # This gate also covers linked and operator routes without an automatic
     # solver plan. Subtract the margin once from freshly measured headroom,
     # never from a numerical allowance that already includes its own reserve.
-    margin = max(256 * 1024^2, hardware.total_memory_bytes ÷ 20)
+    margin = _execution_memory_margin(hardware.total_memory_bytes)
     safe_memory = max(0, hardware.available_memory_bytes - margin)
     memory_bytes <= safe_memory || throw(ArgumentError(
         "refusing allocation of $memory_bytes bytes with $safe_memory bytes available after $margin bytes of headroom ($(hardware.memory_source))",

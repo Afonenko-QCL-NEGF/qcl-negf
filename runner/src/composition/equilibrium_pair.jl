@@ -42,7 +42,10 @@ function _bdd_profiled_run(card,path,plan,observe;restart=nothing)
         observe(row)
         previous = stamp()
     end
-    run = @timed _run_equilibrium(card,path;expected=plan,observe=progress,restart)
+    observer = plan["free_evidence"] ?
+        _BDDEvidence(progress,path*"_free",Int[],Dict{String,Any}()) : progress
+    run = @timed _run_equilibrium(card,path;expected=plan,observe=observer,restart)
+    observer isa _BDDEvidence && _bdd_publish_capture(observer,path,run.value)
     b = run.value["matsubara"]["continuation"]
     length(intervals)==length(get(b,"history",[])) ||
         throw(ArgumentError("missing BDD field observations"))
@@ -50,12 +53,14 @@ function _bdd_profiled_run(card,path,plan,observe;restart=nothing)
         "field_intervals"=>intervals),run.value
 end
 
-function _bdd_pair(card,directory,check,observe,primary)
+function _bdd_pair(card,directory,check,observe,primary;evidence=false,budget=nothing,frozen=nothing)
+    isnothing(budget) || (check && isnothing(primary)) ||
+        throw(ArgumentError("budget is for planning a fresh pair only"))
     started = time_ns()
     root = abspath(directory)
     (ispath(root) || islink(root)) && throw(ArgumentError("BDD pair requires a new output directory"))
     fresh = isnothing(primary)
-    plan = run_equilibrium(card,root;check=true,restart=primary)
+    plan = _run_equilibrium(card,root;check=true,restart=primary,budget)
     cfg = plan["configuration"]
     _is_matsubara(cfg) && haskey(cfg,"field_steps") ||
         throw(ArgumentError("expected a Matsubara BDD field card"))
@@ -70,9 +75,14 @@ function _bdd_pair(card,directory,check,observe,primary)
     end
     versions = plan["versions"] = _bdd_versions()
     env = plan["environment"]
-    disk = big(env["required_disk_bytes"])*(fresh ? 2 : 1)
+    copies = fresh ? 2 : 1
+    extra = evidence ? _bdd_capture_disk(plan)*copies : 0
+    disk = big(env["required_disk_bytes"])*copies+extra
     disk<=env["available_disk_bytes"] || throw(ArgumentError("insufficient disk for BDD pair"))
     plan["pair_disk_bytes"] = Int(disk)
+    plan["free_evidence"] = evidence
+    plan["evidence_disk_bytes"] = Int(extra)
+    isnothing(frozen) || _bdd_match_frozen(frozen,plan)
     check && return plan
     mkpath(dirname(root))
     mkdir(root)
@@ -111,14 +121,16 @@ function _bdd_pair(card,directory,check,observe,primary)
 end
 
 """
-    run_equilibrium_pair(card, directory; check=false, observe=identity)
+    run_equilibrium_pair(card, directory; check=false, observe=identity, evidence=false)
 
 Проверить карточку поля БДД, выполнить первичный расчёт и прямой повтор
 из подготовленного состояния в новом каталоге. При отсутствии контрольной
 точки сравнение остаётся неполным. С check=true вернуть план без записи.
+При evidence=true сохранять промежуточные свободные состояния для Analysis.
 """
-run_equilibrium_pair(card::AbstractString,directory::AbstractString;check::Bool=false,observe=identity) =
-    _bdd_pair(card,directory,check,observe,nothing)
+run_equilibrium_pair(card::AbstractString,directory::AbstractString;check::Bool=false,observe=identity,
+        evidence::Bool=false,budget=nothing,frozen=nothing) =
+    _bdd_pair(card,directory,check,observe,nothing;evidence,budget,frozen)
 
 """
     profile_equilibrium(card, primary, directory; check=false, observe=identity)
@@ -127,15 +139,18 @@ run_equilibrium_pair(card::AbstractString,directory::AbstractString;check::Bool=
 с исходными. Измеряются весь запуск и интервалы между событиями Solver.
 """
 profile_equilibrium(card::AbstractString,primary::AbstractString,directory::AbstractString;
-        check::Bool=false,observe=identity) = _bdd_pair(card,directory,check,observe,abspath(primary))
+        check::Bool=false,observe=identity,evidence::Bool=false) =
+    _bdd_pair(card,directory,check,observe,abspath(primary);evidence)
 
 function _bdd_cli(arguments,n,run)
     length(arguments)>=n || throw(ArgumentError("expected $n paths and optional --check true"))
-    options = _cli_options(arguments[n+1:end],("--check",))
+    options = _cli_options(arguments[n+1:end],("--check","--evidence"))
+    evidence = haskey(options,"--evidence")
+    evidence && options["--evidence"]!="true" && throw(ArgumentError("--evidence only accepts true"))
     check = haskey(options,"--check")
     check && options["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     observe(row) = (println("QCL_STEP ",row); flush(stdout))
-    report = run(arguments[1:n]...;check,observe)
+    report = run(arguments[1:n]...;check,observe,evidence)
     if check
         TOML.print(stdout,report;sorted=true)
         return 0

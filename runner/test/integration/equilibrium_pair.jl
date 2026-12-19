@@ -1,5 +1,5 @@
 module EquilibriumPairTests
-using Test, TOML, YAML
+using Test, TOML, YAML, Pkg
 import QCLNEGFRunner as Runner
 
 function small_card(directory)
@@ -32,6 +32,53 @@ function small_card(directory)
         "bdd_periods"=>3,"interface_count"=>0,"field_stride"=>1,"field_steps"=>12)
     open(io->TOML.print(io,cfg),card,"w")
     return card
+end
+
+@testset "План БДД для другого слота без расчёта" begin
+    mktempdir() do directory
+        card = small_card(directory)
+        out = joinpath(directory,"pair")
+        budget = (;cpus=Threads.nthreads(:default),memory_bytes=8*2^30,disk_bytes=8*2^30)
+        plan(;changes...) = Runner.plan_equilibrium_pair(card;budget...,changes...)
+        original = plan()
+        @test original["dimensions"]["window_modes"]==6
+        @test original["dimensions"]["chain_cells"]==21
+        @test original["versions"]["tree_verified"]
+        @test original["environment"]["source"]=="planned_slot"
+        @test original["environment"]["required_memory_bytes"] <
+            plan(cpus=budget.cpus+2)["environment"]["required_memory_bytes"]
+        @test !original["free_evidence"] && iszero(original["evidence_disk_bytes"])
+        full = plan(evidence=true)
+        @test full["free_evidence"] && full["evidence_disk_bytes"]>0
+        @test full["pair_disk_bytes"]==original["pair_disk_bytes"]+full["evidence_disk_bytes"]
+        @test_throws ArgumentError plan(evidence=true,disk_bytes=full["pair_disk_bytes"]-1)
+        @test_throws ArgumentError plan(memory_bytes=original["environment"]["required_memory_bytes"])
+        @test_throws ArgumentError plan(cpus=0)
+        @test_throws ArgumentError Runner.run_equilibrium_pair(card,out;budget)
+        frozen = TOML.parse(sprint(io->TOML.print(io,full)))
+        check(;evidence=true) = Runner.run_equilibrium_pair(card,out;check=true,frozen,evidence)
+        @test check()["process"]=="checked"
+        @test_throws ArgumentError check(evidence=false)
+        frozen["passport"]["faces_nm"][2] += 1e-4
+        @test_throws ArgumentError check()
+        cfg = TOML.parsefile(card)
+        function change!(key,value)
+            cfg[key] = value
+            open(io->TOML.print(io,cfg),card,"w")
+        end
+        change!("periods",5)
+        expanded = plan()
+        @test expanded["dimensions"]["window_modes"]==10
+        @test expanded["dimensions"]["chain_cells"]==21
+        @test expanded["environment"]["required_memory_bytes"] >
+            original["environment"]["required_memory_bytes"]
+        change!("interface_count",1)
+        @test_throws ArgumentError plan()
+        change!("interface_count",0)
+        change!("rank",8)
+        @test_throws ArgumentError plan()
+        @test !ispath(out)
+    end
 end
 
 @testset "Пара БДД останавливается до рестарта при непройденном нуле" begin

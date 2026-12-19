@@ -39,11 +39,11 @@ function _equilibrium_matsubara_options(cfg)
     return
 end
 
-function _matsubara_storage(input,la_storage,contour_grid)
+function _matsubara_storage(input,la_storage,contour_grid,threads=Threads.nthreads(:default))
     (;cfg,nz) = input
     r,k,l = big.((cfg["rank"],cfg["rings"],cfg["bdd_periods"]))
     n = nz*l
-    w = min(k,Threads.nthreads(:default))
+    w = min(k,threads)
     count = cfg["matsubara_grid"]=="standard" ? 106 : 160
     # Основная и дополнительная оси. Пять каналов входа и выхода,
     # две последовательные G и матрицы контрольного переноса.
@@ -77,7 +77,7 @@ function _matsubara_storage(input,la_storage,contour_grid)
         dump += 6*16r^2*k*n
         history += 2*(72*1024+64nz*k)
         extra += 16full*(pairs*k+k*(8r^2+2nz)+2count) +
-            8pairs*k^2*channels + 16n*k*Threads.nthreads(:default)*(channels+1)
+            8pairs*k^2*channels + 16n*k*threads*(channels+1)
     end
     memory = bare+changes+axes+extra+4sources+4dump+2history+128big(2)^20
     return (;memory,dump,sources,history,bare,extra)

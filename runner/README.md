@@ -170,6 +170,29 @@ out=$(mktemp -d)/pair
 julia --startup-file=no --threads=2 runner/bin/qcl-negf equilibrium-pair "$card" "$out" --check true
 ```
 
+Если число CPU или память исполнителя отличаются от машины подготовки,
+используйте `plan_equilibrium_pair` из Julia с активным проектом Runner.
+Пример для [той же карточки](../examples/v843-spectrum/field-p27-50K.toml)
+не создаёт каталог расчёта
+
+```julia
+using Pkg, QCLNEGFRunner
+card = "examples/v843-spectrum/field-p27-50K.toml"
+plan = plan_equilibrium_pair(card; cpus=7, memory_bytes=24*2^30, disk_bytes=8*2^30)
+@show plan["dimensions"] plan["environment"]["required_memory_bytes"] plan["pair_disk_bytes"]
+```
+
+При `environment.source = "planned_slot"` это оценка на указанное число
+потоков с запасом на память. Реальная занятость машины и слота проверяется
+при исполнении. В `dimensions` разделены число мод в окне, ячейки открытой
+цепи и направления для гетероинтерфейсов. Проверка не строит базис,
+поэтому дефект проекции и независимость зондов станут известны при решении.
+При `evidence=true` в `pair_disk_bytes` уже входят промежуточные состояния.
+Передача сохранённого плана в `run_equilibrium_pair` через `frozen=plan`
+добавляет сверку физических входов, геометрии, версий, размеров, числа
+потоков и режима записи. [Подготовка серии](../lab/next/README.md#серия-пар-бдд-для-v843)
+использует этот интерфейс и сохраняет вход каждого варианта.
+
 Для разрешённого расчёта уберите `--check true`. Обе части используют
 штатный `equilibrium`. В `check.toml` остаётся план, в `primary` и
 `replay` — два самостоятельных результата. Первый шаг повтора воспроизводит

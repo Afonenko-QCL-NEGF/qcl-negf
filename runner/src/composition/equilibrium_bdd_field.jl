@@ -7,7 +7,7 @@ const _BDD_CONTINUATION_RULES = ("window_rule"=>"vertex-window-v1",
 
 _bdd_rules_match(b) = all(get(b,k,nothing)==v for (k,v) in _BDD_CONTINUATION_RULES)
 
-function _bdd_field_storage(input,grid)
+function _bdd_field_storage(input,grid,threads=Threads.nthreads(:default))
     (;cfg,nz) = input
     (!haskey(cfg,"field_steps") || isnothing(grid)) && return (;memory=0,disk=0)
     r,k,n,pad = big.((cfg["rank"],cfg["rings"],grid.length,grid.pad))
@@ -21,7 +21,7 @@ function _bdd_field_storage(input,grid)
     # Две полосатые матрицы, кэш торцов, рабочие массивы свёрток,
     # два вектора на каждую из десяти сохранённых подстановок.
     factor = 16*(3band+1)*n*k
-    contacts = 16*(full+2reach)*(r+2)^2*min(k,Threads.nthreads(:default))
+    contacts = 16*(full+2reach)*(r+2)^2*min(k,threads)
     work = 16full*k*(4pairs+72r^2+8nz)
     # Обе ориентации вершины сохраняют шесть полных матриц дисперсии
     # и четыре матрицы перехода к частотам Мацубары. Строки БДД
@@ -42,7 +42,7 @@ function _bdd_field_storage(input,grid)
     pad>0 || throw(ArgumentError("BDD mass check requires a phonon shift"))
     guard = cld(reach+max(2pad,12),pad)*pad
     span = full+2guard
-    extended_contacts = 16*(span+2reach)*(r+2)^2*min(k,Threads.nthreads(:default))
+    extended_contacts = 16*(span+2reach)*(r+2)^2*min(k,threads)
     extended = 16*(span+full)*k*(2pairs+24r^2+8nz)+extended_contacts
     memory = max(memory,extended+2history+256big(2)^20)
     # Σ нуля, подготовленный вход, последний вход и полный выход,
@@ -57,6 +57,51 @@ function _bdd_save_state!(files,directory,prefix,state)
         name = "bdd_$(prefix)_$(k)"
         files[name] = _equilibrium_binary(directory,name,getproperty(state,k))
     end
+end
+
+# Промежуточные входы храним отдельно от контракта рестарта. Полный
+# выход шага совпадает со следующим входом только на свободном участке.
+struct _BDDEvidence{F}
+    progress::F
+    directory::String
+    steps::Vector{Int}
+    files::Dict{String,Any}
+end
+(s::_BDDEvidence)(row) = s.progress(row)
+
+function _bdd_capture!(s::_BDDEvidence,step,used,final)
+    if isempty(s.steps)
+        mkdir(s.directory)
+    else
+        step==last(s.steps)+1 || error("non-contiguous free steps")
+    end
+    push!(s.steps,step)
+    final || _bdd_save_state!(s.files,s.directory,"free_$step",used)
+    return nothing
+end
+
+function _bdd_publish_capture(s::_BDDEvidence,path,report)
+    history = get(report["matsubara"]["continuation"],"history",[])
+    expected = [row["step"] for row in history if row["mode"]=="free"]
+    expected==s.steps && length(s.files)==5max(0,length(expected)-1) ||
+        error("incomplete free-state export")
+    isempty(expected) && return
+    data = Dict("schema"=>"qcl-bdd-free/v1","steps"=>expected,"files"=>s.files,
+        "input_sha256"=>report["input_sha256"],
+        "summary_sha256"=>_linked_file_digest(joinpath(path,"summary.toml")))
+    _equilibrium_publish(s.directory,data,"index.toml")
+end
+
+function _bdd_capture_disk(plan)
+    cfg = plan["configuration"]
+    shapes = _bdd_inputs(plan)
+    raw = sum(_BDD_STATE_KEYS) do k
+        T,shape = shapes["bdd_prepared_$k"]
+        sizeof(T)*prod(big.(shape))
+    end
+    count = min(cfg["free_steps"],cfg["field_steps"])
+    # Заголовок описи и запас на каждую строку и округление пяти файлов.
+    return big(4096)+max(0,count-1)*(raw+6*4096)
 end
 
 function _bdd_lower!(files,directory,lower)
@@ -124,12 +169,14 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         end
         observe(q)
     end
+    capture = observe isa _BDDEvidence ?
+        (;free_state=(step,used,final)->_bdd_capture!(observe,step,used,final)) : (;)
     z = LinkedCore.linked_matsubara_field(thermal.problem,chain,out;
         thermal.thermal_energy,thermal.phonon_energy,stride,steps=cfg["field_steps"],
         seed=cfg["seed_meV"]/(1e3*thermal.energy_eV),max_dress=cfg["max_dress"],
         grid=Symbol(cfg["matsubara_grid"]),free_steps=cfg["free_steps"],
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-        observe=progress,checkpoint=save,restart=initial)
+        observe=progress,checkpoint=save,restart=initial,capture...)
     b["lower"] = _bdd_lower!(files,directory,z.lower)
     merge!(b,_equilibrium_plain((;z.rule,z.shift,z.voltage,z.status,z.history,z.free_count)))
     b["voltage_mV"] = z.voltage*1e3*thermal.energy_eV
