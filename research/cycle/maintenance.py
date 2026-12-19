@@ -161,7 +161,7 @@ def raise_error(err):
     raise err
 
 
-def usage(folder, begin, end, project=ROOT):
+def usage(folder, begin, end, project=ROOT, *, live=False):
     if begin.tzinfo is None or end.tzinfo is None or begin >= end:
         raise ValueError("Укажите начало и конец с часовым поясом")
     if not folder.is_dir():
@@ -172,6 +172,8 @@ def usage(folder, begin, end, project=ROOT):
     malformed = 0
     for p in sorted(folder.rglob("*.jsonl")):
         if p.is_symlink() or not p.is_file():
+            continue
+        if live and p.stat().st_mtime < begin.timestamp():
             continue
         with p.open("rb") as stream:
             try:

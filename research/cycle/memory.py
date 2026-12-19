@@ -131,15 +131,29 @@ def record(row, path=DB):
             "INSERT INTO events(ts, payload) VALUES(?, ?)",
             (datetime.now(UTC).isoformat(), json.dumps(row, ensure_ascii=False)),
         )
+        from .coordination import invalidate
+
+        invalidate(db, datetime.now(UTC))
     return fingerprint(row)
 
 
+def operations(query):
+    words = re.findall(r"[\w.-]+", query.casefold())
+    matched = []
+    for row in read(BOOK.with_name("operations.toml"))["operation"]:
+        if any(word.startswith(key) for word in words for key in row["keywords"]):
+            matched.append({k: row[k] for k in ("command", "source")})
+    return matched
+
+
 def check(entries, name, change="", prediction="", control=""):
+    modules = operations(f"{name} {change} {prediction} {control}")
     row = entries.get(name)
     if row is None:
         return {
             "id": name,
             "decision": "unknown",
+            "operations": modules,
             "reason": "Ищите совпадения по механизму и входу",
         }
     ready = all(s.strip() for s in (change, prediction, control))
@@ -148,6 +162,7 @@ def check(entries, name, change="", prediction="", control=""):
     return {
         "id": name,
         "decision": "review" if ready else "reuse",
+        "operations": modules,
         "scope": row["scope"],
         "finding": row["finding"],
         "next": row["next"],
@@ -193,13 +208,14 @@ def find(entries, query, limit=5):
                 break
     return {
         "matches": hits[:limit],
+        "operations": operations(query)[:limit],
         "documents": sources[:limit],
         "matched": len(hits),
         "documents_matched": len(sources),
     }
 
 
-def track(report, entries, path=DB):
+def track(report, entries, path=DB, *, on_update=None):
     """Атомарно сравнить с последним срезом этой программы. Без повторной записи."""
     result = report["review"]
     stamp = datetime.fromisoformat(result["as_of"])
@@ -223,6 +239,8 @@ def track(report, entries, path=DB):
         ("plan", "план"),
         ("pool", "ресурсы"),
         ("incident", "события"),
+        ("identity", "идентификация"),
+        ("reports", "источники"),
     ):
         if k in result:
             sections[title] = fingerprint(result[k])
@@ -246,6 +264,13 @@ def track(report, entries, path=DB):
                 "Уже зарегистрирован более поздний срез. Для истории используйте review без --track"
             )
         prior = json.loads(old[1]) if old else {}
+        if on_update:
+            report["cycle"] = on_update(db)
+            sections["бюджет"] = fingerprint(report["cycle"]["budget"])
+        elif "бюджет" in prior:
+            sections["бюджет"] = prior["бюджет"]
+        if "идентификация" not in sections and "идентификация" in prior:
+            sections["идентификация"] = prior["идентификация"]
         changed = sorted(
             k for k in prior.keys() | sections.keys() if prior.get(k) != sections.get(k)
         )

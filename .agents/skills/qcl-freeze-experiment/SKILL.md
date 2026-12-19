@@ -21,3 +21,8 @@ julia --startup-file=no runner/bin/qcl-negf plan runner/examples/config/stationa
 опыта. Для описи `design/jobs.csv` используй
 `python3 lab/next/batch.py audit design/jobs.csv`. При подготовке остановись
 на проверенном плане. Не отправляй задания и не меняй архив.
+
+Для серий V843 возьми [series.py и общий task.jl](../../../lab/next/README.md).
+Проверь ключи через `identity.py WEEKEND --check PLAN.json`, учитывай
+степень восстановления. Для независимого чтения свободных шагов задай
+`evidence = true` и проверь бюджет пары с промежуточными массивами.

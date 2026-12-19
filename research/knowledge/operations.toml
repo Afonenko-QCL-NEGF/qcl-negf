@@ -1,0 +1,35 @@
+# Перед генерацией нового сценария сопоставляем операцию с уже существующим входом.
+[[operation]]
+keywords = ["план", "памят", "геометр", "гран", "размер", "паспорт", "период", "chain", "радиаль", "angle", "radial", "серия", "вариант", "task.jl"]
+command = "python3 lab/next/series.py --help"
+source = "lab/next/series.py"
+
+[[operation]]
+keywords = ["повтор", "рестарт", "пара", "свободн", "observe", "профил", "врем", "ускор", "predictor", "full-step", "chain-buffers"]
+command = "equilibrium-pair / equilibrium-profile / equilibrium-compare"
+source = "runner/src/composition/equilibrium_pair.jl"
+
+[[operation]]
+keywords = ["нул", "заряд", "баланс", "приём", "отказ", "charge", "полюс", "контур", "причин", "causality", "хвост", "tails", "оценк"]
+command = "qcl-negf-results assess-bdd / review-bdd"
+source = "analysis/src/qcl_negf_results/equilibrium_bdd_batch.py"
+
+[[operation]]
+keywords = ["подач", "упаков", "расписан", "пакет", "condor", "заявк", "submit", "очеред"]
+command = "python3 lab/next/batch.py audit"
+source = "lab/next/batch.py"
+
+[[operation]]
+keywords = ["дубл", "архив", "повтор", "совпад", "истори", "вариант", "карточк"]
+command = "python3 lab/next/identity.py WEEKEND --check PLAN.json"
+source = "lab/next/identity.py"
+
+[[operation]]
+keywords = ["нагруз", "сервер", "загруз", "слот", "памят", "диск", "volume", "pool", "starter", "cpu", "узел", "ресурс"]
+command = "python3 lab/next/monitor.py replay"
+source = "lab/next/monitor.py"
+
+[[operation]]
+keywords = ["возврат", "квитанц", "получен", "выгруз", "receipt", "receive"]
+command = "python3 research/qcl.py receive"
+source = "research/cycle/delivery.py"

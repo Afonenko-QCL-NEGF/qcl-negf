@@ -1,13 +1,15 @@
 """Сборка компактного отчёта. Все пути данных задаёт локальная опись."""
 
 import json
+import math
 import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .evidence import compare_summaries
+from . import delivery
+from .evidence import compare_summaries, digest
 from .maintenance import audit
 from .memory import ROOT, read
 
@@ -50,7 +52,71 @@ def component(module, expression, paths, *, timeout=180):
     return json.loads(run.stdout)
 
 
-def review(folder, spec_path, core, *, maintenance=False, full=False, matrices=False):
+def reports_in(root, spec, path):
+    reports = [path(name) for name in spec["reports"]]
+    if len(set(reports)) != len(reports):
+        raise ValueError("Повтор отчёта в описи")
+    for pattern in spec.get("discover", []):
+        if (
+            not isinstance(pattern, str)
+            or Path(pattern).is_absolute()
+            or ".." in Path(pattern).parts
+            or "**" in pattern
+        ):
+            raise ValueError("Небезопасный шаблон поиска возвратов")
+        for src in sorted(root.glob(pattern)):
+            if src.is_symlink() or not src.is_file():
+                raise ValueError("Ожидался файл возврата")
+            item = path(src.relative_to(root))
+            if item not in reports:
+                reports.append(item)
+    return reports
+
+
+def costs(reports):
+    # Учитываем только подтверждённые операции и только один раз по квитанции.
+    by_receipt = {}
+    for p in reports:
+        if p.suffix.lower() != ".json":
+            continue
+        data = json.loads(p.read_bytes())
+        if data.get("schema") != "qcl-weekend-pass1/v1":
+            continue
+        for row in data["results"]:
+            if row["status"] not in ("verified", "receipt_only"):
+                continue
+            r = row.get("resources", {})
+            item = {}
+            for key in (
+                "task_cpu_seconds",
+                "elapsed_task_seconds",
+                "returned_unix_s",
+                "maxrss_bytes",
+            ):
+                value = r.get(key)
+                if value is not None:
+                    if (
+                        type(value) not in (int, float)
+                        or not math.isfinite(value)
+                        or value < 0
+                    ):
+                        raise ValueError("Неверные затраты в квитанции")
+                    item[key] = value
+            if by_receipt.setdefault(row["receipt_sha256"], item) != item:
+                raise ValueError("Противоречивые затраты одной квитанции")
+    return by_receipt
+
+
+def review(
+    folder,
+    spec_path,
+    core,
+    *,
+    maintenance=False,
+    full=False,
+    matrices=False,
+    inbox=None,
+):
     spec = read(spec_path)
     if full and "pair" not in spec:
         raise ValueError("Для сверки файлов укажите pair в описи")
@@ -65,9 +131,36 @@ def review(folder, spec_path, core, *, maintenance=False, full=False, matrices=F
             raise ValueError("Путь за пределами пакета")
         return p
 
-    if not isinstance(spec["reports"], list) or not spec["reports"]:
+    if not isinstance(spec["reports"], list) or (not inbox and not spec["reports"]):
         raise ValueError("Нет независимых отчётов")
-    reports = [path(p) for p in spec["reports"]]
+    reports = reports_in(root, spec, path)
+    discovered = len(reports) - len(spec["reports"])
+    if spec.get("read_pair_history"):
+        for role in ("primary", "replay"):
+            reports.append(path(Path(spec["pair"]) / role / "summary.toml"))
+    sources = {p.relative_to(root).as_posix(): p for p in reports}
+    if inbox:
+        if not inbox.is_dir():
+            raise ValueError("Каталог локальных сводок не найден")
+        known = set(costs(reports))
+        present = {digest(p) for p in reports}
+        for parent, files in delivery.packets(inbox):
+            added = False
+            for name in sorted(files):
+                # Для той же квитанции берём полную проверку планировщика,
+                # сохраняя независимые оценки и доступную историю шагов.
+                if (name == "pass1.json" and parent.name in known) or files[
+                    name
+                ] in present:
+                    continue
+                sources[f"inbox/{parent.name}/{name}"] = parent / name
+                present.add(files[name])
+                added = True
+            discovered += int(added)
+        reports = list(sources.values())
+    if not reports:
+        raise ValueError("Нет независимых отчётов")
+    hashes = {name: digest(p) for name, p in sources.items()}
     result = component(
         "analysis",
         "from qcl_negf_results.equilibrium_bdd_batch import review_bdd; "
@@ -86,7 +179,20 @@ def review(folder, spec_path, core, *, maintenance=False, full=False, matrices=F
             "fields",
         )
     }
-    summary.update(name=spec["name"], as_of=spec["as_of"])
+    resources = costs(reports)
+    if any(digest(sources[name]) != sha for name, sha in hashes.items()):
+        raise ValueError("Отчёт изменился во время проверки")
+    summary.update(
+        name=spec["name"], as_of=spec["as_of"], reports=hashes, discovered=discovered
+    )
+    if summary["discovered"]:
+        latest = max(
+            (item.get("returned_unix_s", 0) for item in resources.values()), default=0
+        )
+        stamp = datetime.fromisoformat(spec["as_of"])
+        summary["as_of"] = max(
+            stamp, datetime.fromtimestamp(latest, stamp.tzinfo)
+        ).isoformat()
     sensitivity = result.get("sensitivity") or {}
     linked = {a["id"] for a in result["attempts"] if a.get("id")}
     summary["pairs"] = [
@@ -100,6 +206,11 @@ def review(folder, spec_path, core, *, maintenance=False, full=False, matrices=F
             k: a.get(k)
             for k in (
                 "cluster",
+                "attempt",
+                "id",
+                "stride",
+                "receipt_sha256",
+                "evidence",
                 "files",
                 "assessment",
                 "physical",
@@ -112,6 +223,7 @@ def review(folder, spec_path, core, *, maintenance=False, full=False, matrices=F
                 "current_A_cm2",
             )
         }
+        | {"resources": resources.get(a.get("receipt_sha256"), {})}
         for a in attempts
     ]
     if "pair" in spec:
@@ -167,15 +279,40 @@ def review(folder, spec_path, core, *, maintenance=False, full=False, matrices=F
             [path(spec["incident"])],
         )
         summary["incident"] = {"as_of": latest["as_of"], "flags": latest["flags"]}
-    if "pool" in spec:
+    if "pool" in spec or "pool_snapshots" in spec:
+        if "pool_snapshots" in spec:
+            folder = path(spec["pool_snapshots"])
+            candidates = [
+                p
+                for p in folder.glob("pool-*.json")
+                if p.is_file() and not p.is_symlink() and p.stem[5:].isdecimal()
+            ]
+            if not candidates:
+                raise ValueError("Нет готового снимка пула")
+            snapshot = max(candidates, key=lambda p: int(p.stem[5:]))
+        else:
+            snapshot = path(spec["pool"])
+        reserve, disk = spec.get("reserve_mib"), spec.get("reserve_disk_mib")
+        for value in (reserve, disk):
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError("Неверный резерв узла")
         pool = component(
             "lab",
-            "import monitor; result=monitor.replay(paths[0])",
-            [path(spec["pool"])],
+            f"import monitor; result=monitor.replay(paths[0],reserve_mib={reserve!r},reserve_disk_mib={disk!r})",
+            [snapshot],
         )
         summary["pool"] = {
             k: pool[k]
-            for k in ("as_of", "queue", "flags", "hosts", "forecast", "recommendations")
+            for k in (
+                "as_of",
+                "queue",
+                "flags",
+                "hosts",
+                "forecast",
+                "recommendations",
+                "plan",
+            )
+            if k in pool
         }
     if maintenance and "audit" in spec:
         summary["audit"] = audit(path(spec["audit"]))
@@ -192,6 +329,8 @@ def minsk(value):
 def lines(s):
     c = s["counts"]
     yield f"{s['name']} · результаты {s['as_of']} · время по Минску"
+    if s.get("discovered"):
+        yield f"Новых файлов сверх базовой описи · {s['discovered']}. Время относится к возвратам с известной датой."
     ids = [
         str(a["cluster"])
         for a in s["attempts"]
@@ -201,21 +340,37 @@ def lines(s):
         )
     ]
     yield f"Физическая приёмка опорных полей · {s['accepted']} из {s['total'] or '?'}."
-    yield (
-        f"Запуск и рестарт · пар {c['attempts']}, численно прошли {c['numerical_pairs']}. "
-        f"Баланс прошли {c['balanced_pairs']} из {c['attempts']}"
-        + (f" ({', '.join(ids)})." if ids else ".")
-    )
+    local = [a for a in s["attempts"] if a["files"] == "receipt_only"]
+    counted = sum(a["files"] in ("verified", "not_reported") for a in s["attempts"])
+    if local:
+        paired = sum(
+            all(
+                row and row["target"] == row["numerical"] for row in a["steps"].values()
+            )
+            for a in local
+        )
+        yield f"По квитанциям без истории планировщика · {len(local)}, численно совпали со своей целью {paired}."
+    if counted:
+        yield (
+            f"Запуск и рестарт · попыток {counted}, численно прошли {c['numerical_pairs']}. "
+            f"Баланс прошли {c['balanced_pairs']} из {counted}"
+            + (f" ({', '.join(ids)})." if ids else ".")
+        )
     yield (
         f"Независимая оценка попыток · отказов {c['rejected']}, без оценки {c['unknown']}."
     )
     if not s["acceptance"]["supported"]:
         yield "Свидетельства диагностические. Полная физическая приёмка этим форматом не подтверждается."
+    shown = 0
     for a in s["attempts"]:
         first = a["first_violation"]
         if first and "value" in first:
+            if shown >= 3:
+                yield "Остальные нарушения перечислены в --json."
+                break
+            shown += 1
             yield (
-                f"{a['cluster']} · {first['criterion']}, шаг {first['step']}, "
+                f"{a['cluster'] or str(a.get('attempt'))[:12]} · {first['criterion']}, шаг {first['step']}, "
                 f"{first['value']:.6g} {first['unit']} при пределе {first['limit']:.4g}."
             )
     if s.get("fields"):
@@ -235,15 +390,19 @@ def lines(s):
                 f"Нуль · сверены интегралы {zero['rows']} строк каждой сводки, "
                 f"разность чисел в начале {zero['difference_N0']:.6g} N₀."
             )
-    if "plan" in s:
+    if "identity" in s:
+        table = s["identity"]
+        yield f"Индекс {table['count']} · подтверждено паспортом {table['confidence'].get('passport', 0)}, восстановлено {table['confidence'].get('reconstructed', 0)}, неизвестно {table['confidence'].get('unknown', 0)}, групп с совпадением всех ключей {table['groups']['exact']}."
+    elif "plan" in s:
         p = s["plan"]
         yield (
-            f"Опись {p['count']}, конфликтов ключей {p['conflicts']}, "
-            f"без полного физического ключа {p['unknown']['physics_key']}."
+            f"Исходная CSV-опись {p['count']}, без физического ключа {p['unknown']['physics_key']}. Реконструкция доступна в cycle."
         )
     if "pool" in s:
         p = s["pool"]
         yield f"Ресурсы {minsk(p['as_of'])} · {', '.join(p['flags'][:3])}"
+        if plan := p.get("plan"):
+            yield f"Расстановка без подачи · выбрано {len(plan['selected'])}, ограничений {len(plan['blocked'])}."
         for host, v in p["hosts"].items():
             f = "julia_cpu" if v.get("julia_cpu") is not None else "vm_cpu"
             used = v.get(f)

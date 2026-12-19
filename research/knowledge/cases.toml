@@ -8,6 +8,22 @@ next = "Повторное чтение матриц 7259 уже подтвер�
 sources = [".build/next/day17/morning18/cluster/universal/assessment-p27-cert14.json", "research/archive/thursday.md#приёмка", "research/program/integration.md#проверка-7259"]
 
 [[case]]
+id = "spectral-ring"
+status = "established"
+scope = "V843, 50 К, +27h, 7259, 7 колец, 73 грани, Solver 90428ed"
+finding = "В скалярной истории Solver максимум относительного дефекта матричной спектральной суммы 0,9054203102055715 при пределе 0,001 как на шагах 85–92, так и при рестарте на шагах 2–9. Сырые матрицы всех промежуточных шагов отсутствуют."
+next = "Сопоставить независимую сумму по каждому кольцу, вклад внешних полюсов и заполнение хвостов на тех же весах."
+sources = [".build/next/day17/morning18/cluster/universal/results/n18-adapt-p27-cert14/result/primary/summary.toml", ".build/next/day17/morning18/cluster/universal/results/n18-adapt-p27-cert14/result/replay/summary.toml", "analysis/src/qcl_negf_results/equilibrium_bdd_evidence.py"]
+
+[[case]]
+id = "chain"
+status = "open"
+scope = "V843, 50 К, +27h, длина открытой цепи БДД"
+finding = "Обе постановки из примера серии встречались в плане V843. Запись в плане не устанавливает чувствительность тока."
+next = "Сначала найти возвраты с одинаковым методом и реализацией. Проверить число, ток и профиль при изменении длины на общем входе."
+sources = ["lab/next/series.example.toml", ".build/next/day17/morning18/weekend/design/jobs.csv", "lab/next/identity.md"]
+
+[[case]]
 id = "angle"
 status = "established"
 scope = "V843, +27h, 50 К, 7 колец, 7723/7732, GL24/GL32, примеси"
@@ -108,11 +124,14 @@ integrated = "runner/Manifest.toml"
 id = "full-step"
 status = "open"
 scope = "V843, 7238, +27h, сдвиги фононов, дисперсия и девять невязок"
-finding = "Опытный full.patch прошёл локальные проверки, многопоточный выигрыш полного шага не подтверждён."
+finding = "Сдвиги, дисперсия и невязки вошли в Solver. На сохранённых состояниях 7259 и рестарта шесть невязок источника совпали точно на одном и двух потоках. Выигрыш времени полного шага не подтверждён."
 next = "Сопоставить оба режима на одном состоянии. Требуются полный шаг, память и эквивалентность решения."
-sources = [".build/next/day17/morning18/transport/throughput/scaling/full/README.md"]
+commit = "104f66facf784071db40e864f83437a549b45111"
+sources = [".build/next/day17/morning18/transport/throughput/scaling/full/README.md", ".build/next/day17/morning18/transport/throughput/scaling/full/study/verify_stationary.log", "runner/Manifest.toml", "research/program/integration.md#связка-для-новой-серии"]
 [case.evidence]
 experiment = ".build/next/day17/morning18/transport/throughput/scaling/full/README.md"
+direct = ".build/next/day17/morning18/transport/throughput/scaling/full/study/verify_stationary.log"
+integrated = "runner/Manifest.toml"
 
 [[case]]
 id = "fft"

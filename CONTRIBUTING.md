@@ -15,6 +15,8 @@
 |---|---|
 | Реестр и сводка опыта | `python3 -B -m unittest discover -s research/tests -v` |
 | Планирование и мониторинг без доступа к пулу | `python3 -B -m unittest discover -s lab/next -v` |
+| Сборка серии на закреплённом Solver без решения | `QCL_TEST_JULIA=1 python3 -B -m unittest discover -s lab/next -p test_series.py -v` |
+| Повторное чтение с общей памятью | `python3 -B research/qcl.py --db "$(mktemp -d)/memory.db" cycle --verify-files --samples 2 --interval 1` при наличии архива |
 | Архив V843 при наличии локальных данных | `python3 research/qcl.py review` по [описанию](docs/research-cycle.md) |
 | Runner | `julia --startup-file=no --project=runner -e 'using Pkg; Pkg.test(; julia_args=["--threads=2", "--check-bounds=yes"])'` |
 | Читатель и контракты | `(cd analysis && uv run --locked --extra test pytest tests contracts-tests)` |
