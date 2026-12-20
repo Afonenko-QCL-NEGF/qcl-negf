@@ -409,6 +409,8 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
     check = dict(r_K_n=rn, r_K_p=rp, r_identity=ident, minimum_psd=minimum.tolist(),
                  spectral_error_by_ring=spectra.tolist())
     report = dict(charge=density, currents=currents, check=check, inverse=err)
+    if rings is not None and field.get("start_rule") == "first-map-v2":
+        report["profile_terms"] = dict(contour=by_ring.tolist(), direct=charge[2].tolist())
     if zero_probe is not None:
         zero_probe.update(kms=kms, identity=closure, retarded=sigma_gap,
                           residual=rest.tolist(), direct=charge[2].tolist(), contour=by_ring.tolist())

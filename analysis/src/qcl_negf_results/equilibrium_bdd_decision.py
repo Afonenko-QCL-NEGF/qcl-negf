@@ -6,24 +6,20 @@ import math
 import numpy as np
 
 from .equilibrium import _require, _same, _values
+from .equilibrium_bdd_acceptance import REFINEMENTS as _REFINEMENTS, UNAVAILABLE, discrete_verdict
+from .equilibrium_bdd_bounds import replay_interval
 from .equilibrium_bdd_chain import _minimum
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_free import verify_free_field, verify_free_metrics, verify_free_record
+from .equilibrium_bdd_faces import face_metrics
 from .equilibrium_bdd_history import AMPS, POWER
 from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER
 from .equilibrium_bdd_start import compare_starts
 from .resolution import LIMITS
 
-# Обязательные независимые проверки из research/archive/thursday.md, «Приёмка».
-# Сейчас формат BDD задаёт η = 0. При ненулевой η нужен контроль самого регулятора.
-_REFINEMENTS = ("energy_step", "k", "kmax", "z", "angles", "q_z", "energy_window",
-                "periods", "modes", "rank", "locality", "quadrature")
-
-# Прежние пары и рестарт без дополнительных измерений не закрывают эти проверки.
-MISSING_BY_CONTRACT = ("field_intermediate_matrices", "spectral_matrix_per_ring", "external_poles",
-                       "tail_mass_and_occupation", "independent_shifted_orders", "integral_error_bounds",
-                       "refinement_error_bounds")
+# Прежние пары и рестарт не заменяют эти независимые измерения.
+MISSING_BY_CONTRACT = ("field_intermediate_matrices", "spectral_matrix_per_ring", *UNAVAILABLE)
 
 
 def _charge(q):
@@ -116,6 +112,13 @@ def _step(r, step, evidence, missing):
     for key, limit in (("mean", 1e-10), ("delta_U", 1e-7)):
         _check(evidence, key, abs(g[key]), limit, _MATRIX, "E0", step)
     balance = r["balance"]
+    if "face_trace" in r:
+        detail = face_metrics(r)
+        for key in ("spread", "vertex_spread"):
+            _check(evidence, key, detail[key], .05, _CURRENT, "A/cm2", step)
+        for key in ("vertex_continuity", "vertex_work_used", "vertex_work_fresh"):
+            guard = _POWER if key == "vertex_continuity" else 2*_POWER
+            _check(evidence, key, detail[key], 5e-5, guard, "W/cm2", step)
     for key in AMPS:
         if key != "spread":
             _check(evidence, key, abs(balance[key]), .05, _CURRENT, "A/cm2", step)
@@ -131,7 +134,7 @@ def _last(f, evidence, missing):
     step = f["steps"]
     _step(r, step, evidence, missing)
     balance = r["balance"]
-    # Размах тока BDD без обоих концов взаимодействия сюда не входит.
+    # При наличии полных данных размах БДД уже сверён отдельно в _step.
     j, p = f.get("vertex", {}), f.get("vertex_power", {})
     if j.get("independent_replay"):
         _check(evidence, "vertex_spread", j["spread"], .05, _CURRENT, "A/cm2", step)
@@ -161,9 +164,9 @@ def _mass(field):
 
 def classify_metrics(evidence):
     """Решение по сохранённым метрикам с их допусками и погрешностями воспроизведения."""
-    failed = sorted(k for k, m in evidence.items() if m["value"] > m["limit"]+m["replay_guard"])
-    uncertain = sorted(k for k, m in evidence.items()
-                       if m["value"] <= m["limit"]+m["replay_guard"] and m["value"]+m["replay_guard"] > m["limit"])
+    intervals = {k: replay_interval(m) for k, m in evidence.items()}
+    failed = sorted(k for k, (low, _) in intervals.items() if low > evidence[k]["limit"])
+    uncertain = sorted(k for k, (low, high) in intervals.items() if low <= evidence[k]["limit"] < high)
     return failed, uncertain
 
 
@@ -197,6 +200,8 @@ def _free_reading(chain):
     _require(type(target) is int and target >= 8 and 0 < len(rows) <= target, "BDD free length")
     start = rows[0]["step"]
     evidence, missing, first = {}, set(), None
+    detail = ["face_trace" in row for row in rows]
+    _require(not any(detail) or all(detail), "BDD incomplete free face traces")
     psd = spectral_metrics(chain)["minimum_psd"]
     for step, r in enumerate(rows, start):
         _require(type(r["step"]) is int and r["step"] == step and step > 1, "BDD free order")
@@ -248,10 +253,12 @@ def decide_field(field):
         verify_free_field(field)
         if len(chain["rows"]) == chain["target"]:
             missing.discard("field_intermediate_matrices")
+    if "spread" not in evidence:
+        missing.add("free_current_and_power_vertices")
     failed, uncertain = classify_metrics(evidence)
     # Замечания истории и проверка физического допуска хранятся отдельно.
     # До появления численных свидетельств выше положительный исход недоступен.
-    return dict(verdict="rejected" if failed else "unknown", scope="submitted_discretization",
+    return dict(verdict=discrete_verdict(failed), scope="submitted_discretization",
                 confirmed=failed, metrics=evidence, near_limit=uncertain,
                 screen_failures=screen.get("failed", []), missing=sorted(missing),
                 mass=_mass(field), required_refinements=list(_REFINEMENTS))

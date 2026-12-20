@@ -226,7 +226,11 @@ def _replay(t, cfg, measure, files, *, row=None, previous=None):
                                 rings=rings)
     actual = field_fresh(t, cfg, measure, files, **green)
     changes = _changes(previous, green, rule["pad"], measure[3]) if previous is not None else {}
-    if not last or "vertex" not in field:
+    # В прежних выдачах может не быть второй вершины или полной цепочки.
+    trace = (previous is not None and row["mode"] == "free" and "vertex_power" in field
+             and field.get("start_rule") == "first-map-v2")
+    vertex = trace or (last and "vertex" in field)
+    if not vertex:
         del green
     error, rates, residuals, minima = _matrices(used, fresh, actual, measure[3], field, b["kT"])
     residuals.update(changes)
@@ -251,13 +255,19 @@ def _replay(t, cfg, measure, files, *, row=None, previous=None):
                   errors=dict(**errors, residual=err_r))
     if rings is not None:
         result["spectral_rings"] = rings
-    if last and "vertex" in field:
+    if vertex:
         from .equilibrium_bdd_vertex import replay_vertex
 
         # Первый конец тоже рассчитывается из собственной новой Σ.
         # Меняем только представление осей, без копирования матриц.
         source = {key: actual[key].transpose(2, 3, 1, 0) for key in "rnph"}
-        result["vertex"] = replay_vertex(t, cfg, measure, files, used, source, green, currents)
+        detail = {} if trace else None
+        check_vertex = replay_vertex(t, cfg, measure, files, used, source, green, currents, trace=detail, last=last)
+        if trace:
+            result["face_trace"] = detail
+            result["profile_terms"] = report["profile_terms"]
+        if last:
+            result["vertex"] = check_vertex
     return result
 
 

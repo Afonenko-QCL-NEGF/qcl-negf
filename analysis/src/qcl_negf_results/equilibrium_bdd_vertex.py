@@ -198,9 +198,15 @@ def _measure_vertex(t, cfg, measure, files, used, fresh, green, currents):
     return measured, audit
 
 
-def replay_vertex(t, cfg, measure, files, used, fresh, green, currents):
+def replay_vertex(t, cfg, measure, files, used, fresh, green, currents, *, trace=None, last=True):
     """Сверяем обе ориентации до полусуммы и все грани после её интегрирования."""
     measured, audit = _measure_vertex(t, cfg, measure, files, used, fresh, green, currents)
+    if trace is not None:
+        from .equilibrium_bdd_faces import face_trace
+
+        trace.update(face_trace(measured, audit["vertex_power"], currents["balance"], t["passport"]["faces_nm"]))
+    if not last:
+        return None
     saved = t["matsubara"]["continuation"]["vertex"]
     errors = {key: _gap(saved[key], value, "vertex "+key, _CURRENT) for key, value in measured.items()}
     errors["traces"] = audit.pop("trace_error_A_cm2")

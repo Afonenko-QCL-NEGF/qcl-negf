@@ -26,7 +26,7 @@ _RULES = {
     "E0": {1e-10: "anchor_mean mean", 1e-7: "anchor_delta_U delta_U"},
     "N0": {1e-10: "anchor_profile_L1 anchor_number zero_number zero_direct_number zero_number_difference "
                   "zero_profile_L1 number direct_number number_difference profile_L1"},
-    "A/cm2": {.05: " ".join((*AMPS[1:], "anchor_maximum_current", "vertex_spread"))},
+    "A/cm2": {.05: " ".join((*AMPS, "anchor_maximum_current", "vertex_spread"))},
     "W/cm2": {5e-5: " ".join((*POWER, "vertex_continuity", "vertex_work_used", "vertex_work_fresh"))},
 }
 _CRITERIA = {key: (unit, limit) for unit, groups in _RULES.items()
@@ -288,6 +288,13 @@ def audit_attempts(attempts, assessments, summaries, evidence):
         if len(history) == 2 and all(r["steps"] for r in history.values()):
             a, b = summaries[key], summaries[item["restart_sha256"]]
             _repeated(a, b["matsubara"]["continuation"], a["configuration"], a["passport"]["E0_eV"])
+            if key in assessments:
+                for reading in assessments[key][0]["readings"]:
+                    if reading["role"] in ("original", "restart"):
+                        for row in reading.get("free_chain", {}).get("rows", ()):
+                            if "face_trace" in row:
+                                _require(identical(row["face_trace"]["faces_nm"], a["passport"]["faces_nm"]),
+                                         "BDD free physical faces")
         if "primary" in replayed:
             main = replayed["primary"]
             first = main.get("first_failure")

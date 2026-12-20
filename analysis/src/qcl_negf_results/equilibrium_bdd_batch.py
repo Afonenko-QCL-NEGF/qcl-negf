@@ -8,7 +8,9 @@ from pathlib import Path
 import tomllib
 
 from .equilibrium import _measure, _require
+from .equilibrium_bdd_acceptance import discrete_verdict
 from .equilibrium_bdd_assess import assess_bdd
+from .equilibrium_bdd_bounds import arithmetic_audit, zero_array_bounds
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_decision import MISSING_BY_CONTRACT, _REFINEMENTS, classify_metrics, zero_charge_metrics
 from .equilibrium_bdd_evidence import audit_attempts, validate_metrics
@@ -71,6 +73,8 @@ def _zero_history(item, summaries, assessments):
     if pair is None:
         return
     primary, replay = pair
+    item["arithmetic_zero"] = {role: zero_array_bounds(summaries[digest])
+                               for role, digest in (("primary", key), ("restart", restart))}
     rows = primary["checked_integrals"]
     item["zero_history"] = dict(rows=len(rows), first_charge_failure=primary["first_charge_failure"])
     peaks, first = zero_charge_metrics(rows)
@@ -183,7 +187,7 @@ def _decision(report):
     metrics = decision.get("metrics", {})
     validate_metrics(metrics)
     confirmed, near = classify_metrics(metrics)
-    _require(decision["verdict"] == ("rejected" if confirmed else "unknown")
+    _require(decision["verdict"] == discrete_verdict(confirmed)
              and confirmed == decision.get("confirmed", []) and near == decision.get("near_limit", []),
              "BDD diagnostic verdict")
     first = None
@@ -264,6 +268,11 @@ def _attach(item, report, source):
         if steps := _steps(row):
             _require(item["steps"][role] in (None, steps), "BDD different step counts")
             item["steps"][role] = steps
+    if any("face_trace" in step for r in report["readings"] for step in r.get("free_chain", {}).get("rows", ())):
+        _require("arithmetic" in report, "BDD missing arithmetic audit")
+    if "arithmetic" in report:
+        item["arithmetic"] = arithmetic_audit(report)
+        _require(identical(item["arithmetic"], report["arithmetic"]), "BDD altered arithmetic audit")
     item.update(decision, assessment=source, controls=trials,
                 unavailable=[r["results"] for r in report["readings"] if "unavailable" in r])
 
@@ -386,7 +395,10 @@ def review_bdd(paths, *, allow_matrices=True):
                 counts[key+"_pairs"] += all(s is not None and s[key] == s["target"] for s in item["steps"].values())
     missing = [k for k in MISSING_BY_CONTRACT if not attempts or any(
         a["evidence"]["checks"][k]["status"] != "replayed" for a in attempts)]
-    acceptance = dict(supported=False, scope="submitted_discretization", missing_by_contract=missing)
+    # Архивные числа позволяют пересмотреть отказ, но не выдать свидетельство пересчёта.
+    acceptance = dict(supported=False, scope="submitted_discretization", missing_by_contract=missing,
+                      mean_current_grid_error="not_assessed")
     return dict(schema="qcl-bdd-review/v1", diagnostic_only=True, physical_validation="pending",
-                acceptance=acceptance, accepted=0, total=len(fields) or None, fields=fields, counts=counts, attempts=attempts,
+                acceptance=acceptance, accepted=sum(a["physical"] == "accepted" for a in attempts),
+                total=len(fields) or None, fields=fields, counts=counts, attempts=attempts,
                 sensitivity=result, comparisons=comparisons)

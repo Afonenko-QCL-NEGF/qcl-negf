@@ -56,11 +56,23 @@ def main() -> None:
     assessment.add_argument("--restart-free", type=Path, help="каталог промежуточных матриц повтора")
     assessment.add_argument("--control", type=Path, action="append", nargs=2, default=[],
                             metavar=("OTHER.toml", "OTHER_OUT"), help="additional control, may be repeated")
+    assessment.add_argument("--binding", nargs=2, metavar=("INDEX", "SHA256"),
+                            help="опись источников и её SHA-256, режим первичных файлов")
+    assessment.add_argument("--plan", type=Path, help="check пары либо frozen для адаптивного нуля")
+    assessment.add_argument("--device", type=Path, help="исходный файл структуры")
+    assessment.add_argument("--pair", type=Path, help="квитанция pair.toml для поля")
+    assessment.add_argument("--snapshot", type=Path, help="снимок границы адаптивного нуля")
     review = commands.add_parser("review-bdd", help="сводка диагностики БДД по архиву и карточкам",
                                  description="Возможны отказ или неопределённость. Текущий формат БДД "
                                              "не подтверждает физический допуск точки.")
     review.add_argument("reports", type=Path, nargs="+", metavar="REPORT",
                         help="отчёт JSON, пакет матриц, дополнительные измерения или связанная summary.toml")
+    zero = commands.add_parser("audit-bdd-zero", help="проверить сегменты адаптивного нуля и повтор")
+    zero.add_argument("original", type=Path)
+    zero.add_argument("--manifest", type=Path, required=True, help="опись SHA-256 сегментов и версий")
+    zero.add_argument("--restart", action="append", type=Path, default=[], help="следующий сегмент в порядке записи")
+    for option in ("whole", "card", "plan", "device", "snapshot"):
+        zero.add_argument("--"+option, type=Path)
     charge = commands.add_parser("audit-bdd-charge", help="сверить заряд и передачу профиля в Пуассон в нуле БДД")
     charge.add_argument("results", type=Path, metavar="RESULT", help="каталог пары или одиночный результат bdd-charge-v1")
     charge.add_argument("report", type=Path, metavar="REPORT", help="каталог с report.toml и массивами шагов")
@@ -92,10 +104,15 @@ def main() -> None:
         elif args.command == "assess-bdd":
             from .equilibrium_bdd_assess import assess_bdd
             value = assess_bdd(args.card, args.original, restart=args.restart, controls=args.control,
-                               free=args.free, restart_free=args.restart_free)
+                               free=args.free, restart_free=args.restart_free, binding=args.binding,
+                               plan=args.plan, device=args.device, pair=args.pair, snapshot=args.snapshot)
         elif args.command == "review-bdd":
             from .equilibrium_bdd_batch import review_bdd
             value = review_bdd(args.reports)
+        elif args.command == "audit-bdd-zero":
+            from .equilibrium_bdd_adaptive import audit_bdd_zero
+            value = audit_bdd_zero(args.original, args.manifest, restarts=args.restart, whole=args.whole,
+                                   card=args.card, plan=args.plan, device=args.device, snapshot=args.snapshot)
         elif args.command == "audit-bdd-charge":
             from .equilibrium_bdd_charge import audit_bdd_charge
             value = audit_bdd_charge(args.results, args.report, restart=args.restart,

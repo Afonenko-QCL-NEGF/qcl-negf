@@ -114,6 +114,13 @@ def _run_storage(t, layout):
         field = out["field_storage"] = env["field_storage"]
         memory += field["memory"]
         disk += field["disk"]
+    _require(("zero_quadrature" in cfg) == ("zero_storage" in env), "adaptive zero storage presence")
+    if "zero_quadrature" in cfg:
+        from .equilibrium_bdd_zero_plan import zero_storage
+
+        zero = out["zero_storage"] = zero_storage(t, layout, threads, poles)
+        memory += zero["memory"]
+        disk += zero["disk"]
     _require(identical(env["required_memory_bytes"], memory) and identical(env["required_disk_bytes"], disk)
              and 0 < min(memory, disk) <= max(memory, disk) < 2**63, "BDD single run storage")
     return dict(out, required_memory_bytes=memory, required_disk_bytes=disk)
@@ -160,7 +167,9 @@ def verify_plan_storage(t, layout):
         _digest(t["restart_sha256"])
     planned = env.get("source") == "planned_slot"
     keys = {"pair_storage", "pair_disk_bytes", "free_evidence", "evidence_disk_bytes"}
-    if planned or "versions" in t or keys & t.keys():
+    if "zero_storage" in out:
+        _require(not keys & t.keys() and "restart_sha256" not in t, "adaptive zero mixed with field pair")
+    elif planned or "versions" in t or keys & t.keys():
         _require(keys <= t.keys() and not (planned and "restart_sha256" in t), "BDD pair storage fields")
         _pair(t, layout, out)
 

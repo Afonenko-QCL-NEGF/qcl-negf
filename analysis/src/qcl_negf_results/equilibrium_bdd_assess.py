@@ -5,6 +5,7 @@ from pathlib import Path
 
 from . import equilibrium
 from .commits import safe_path
+from .equilibrium_bdd_bounds import arithmetic_audit
 from .equilibrium_bdd_free import free_pair
 from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_sensitivity import compare_verified_bdd
@@ -28,8 +29,17 @@ def _requests(card, original, restart, controls):
 
 
 def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, controls=(),
-               free: Path | None = None, restart_free: Path | None = None):
+               free: Path | None = None, restart_free: Path | None = None,
+               binding=None, plan=None, device=None, pair=None, snapshot=None):
     """Здесь restart указывает на выгрузку повтора. Для verify_equilibrium это его источник."""
+    if binding is not None:
+        from .equilibrium_bdd_sources import assess_sources
+
+        if controls:
+            raise ValueError("assess-bdd --binding excludes unbound controls")
+        return assess_sources(card, original, restart, free, restart_free, binding, plan, device, pair, snapshot)
+    if any(v is not None for v in (plan, device, pair, snapshot)):
+        raise ValueError("assess-bdd source files require --binding")
     requests = _requests(card, original, restart, controls)
     if restart_free is not None and restart is None:
         raise ValueError("assess-bdd --restart-free requires --restart")
@@ -91,4 +101,5 @@ def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, contr
     pair = free_pair(original, restart, free, restart_free, readings)
     if pair is not None:
         result["free_pair"] = pair
+    result["arithmetic"] = arithmetic_audit(result)
     return result

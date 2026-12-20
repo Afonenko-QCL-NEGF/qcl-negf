@@ -170,7 +170,7 @@ def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
             applied = min(cfg[key], limit)
             s[key].update(derived=applied, applied=applied, reason="solver_limit" if cfg[key] > limit else "direct")
         s["poisson_tolerance"]["unit"] = "E0"
-        field = "field_steps" in cfg
+        field = "field_steps" in cfg or "zero_quadrature" in cfg
         s["seed_meV"].update(stage="lower", applied=cfg["seed_meV"] if field else "unused",
                              reason="lower_initialization" if field else "field_disabled")
         _require(cfg["eta_meV"] == 0, "BDD zero eta")
@@ -247,6 +247,11 @@ def verify_layout(t, given, measure, files=None):
     if "centres_L0" in saved or "widths_L0" in saved:
         z = measure[0]/(p["L0_m"]*1e9)
         layout.update(centres_L0=.5*(z[1:]+z[:-1]), widths_L0=np.diff(z))
+    if "zero_quadrature" in cfg:
+        from .equilibrium_bdd_zero_plan import zero_layout
+
+        _require(saved["schema"] == _CURRENT_SCHEMA, "adaptive zero schema")
+        layout["zero_quadrature"] = zero_layout(t)
     adaptive = "bdd_quadrature" in cfg
     _require(adaptive == ("quadrature" in saved), "BDD quadrature plan presence")
     _expect({k: v for k, v in saved.items() if k != "quadrature"}, layout, "bdd_layout")
