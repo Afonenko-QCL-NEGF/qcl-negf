@@ -71,14 +71,58 @@ def test_same_signed_voltage_and_actual_energy_window():
     assert "voltage" in _classify(a, b)[1]
 
 
-def test_extension_preserves_the_existing_nodes_and_reweights_last_cell():
+def _extension():
     a, b = _sample(), _sample()
     b["cfg"].update(rings=4, kmax_nm_inv=.9)
-    b["axes"].update(k=[0., .3, .6, .9], wk=[.01, .08, .16, .11])
+    b["axes"].update(k=[0., .3, .6, .9], wk=[.01, .08, .07, .20])
+    return a, b
+
+
+def test_extension_preserves_the_common_measure_up_to_roundoff():
+    a, b = _extension()
+    b["axes"]["k"][2] = np.nextafter(.6, 1.)
+    b["axes"]["wk"][1] = np.nextafter(.08, 0.)
     assert _classify(a, b) == (["kmax"], [])
+    assert _classify(b, a) == (["kmax"], [])
     b["axes"]["k"][2] = .55
     assert _classify(a, b) == (["k", "kmax"], [])
-    b = _sample()
+
+
+def test_common_nodes_with_changed_weights_are_a_second_control():
+    a, b = _extension()
+    b["axes"]["wk"] = [.01, .08, .16, .11]
+    assert _classify(a, b) == (["k_quadrature", "kmax"], [])
+    # Даже при совпадении массы внутренней области нужно сравнивать каждый вес.
+    b["axes"]["wk"] = [.02, .07, .07, .20]
+    assert _classify(a, b) == (["k_quadrature", "kmax"], [])
+    a["axes"]["wk"] = [1e-18, .09, .07]
+    b["axes"]["wk"] = [2e-18, .09, .07, .20]
+    assert _classify(a, b) == (["k_quadrature", "kmax"], [])
+
+
+@pytest.mark.parametrize("bad", [
+    dict(k=[0., .3, .6, .6]), dict(k=[0., .3, .6, 1.]),
+    dict(wk=[.01, .08, .07]), dict(wk=[.01, .08, .07, 0.]),
+    dict(wk=[.01, .08, .07, -.2]), dict(wk=[.01, .08, .07, .19]),
+])
+def test_invalid_tail_is_not_a_cutoff_control(bad):
+    a, b = _extension()
+    b["axes"].update(bad)
+    assert "radial_axis_mismatch" in _classify(a, b)[1]
+
+
+def test_added_nodes_must_lie_outside_the_old_domain():
+    a, b = _extension()
+    a["axes"]["k"][-1] = b["axes"]["k"][2] = .55
+    b["axes"]["k"][3] = .59
+    assert _classify(a, b) == (["k", "kmax"], [])
+    # Дополнительный узел оказался у меньшей из двух отсечек.
+    a["cfg"]["kmax_nm_inv"], b["cfg"]["kmax_nm_inv"] = .9, .6
+    assert _classify(a, b) == (["k", "kmax"], [])
+
+
+def test_changed_radial_method_is_a_quadrature_control():
+    a, b = _sample(), _sample()
     b["cfg"].update(gauss_edges=[0., 1.], gauss_orders=[3])
     b["axes"].update(radial="gauss_k_squared", k=[.14, .3, .58], wk=[.04, .08, .04])
     assert _classify(a, b) == (["k_quadrature"], [])
