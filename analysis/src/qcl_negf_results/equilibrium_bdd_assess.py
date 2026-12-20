@@ -71,6 +71,10 @@ def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, contr
             row["spectral_cell_mass"] = field["zero_replay"]["spectral_cell_mass"]
         if "free_chain" in field:
             row.update(free_chain=field["free_chain"], free_chain_sha256=_hash(field["free_chain"]))
+        if "field_input" in field:
+            s = field["field_input"]
+            row["field_input"] = {k: s[k] for k in ("rule", "source", "index_sha256", "origin_sha256")}
+            row["field_input"]["reading_sha256"] = _hash(s)
         if first != len(readings):
             row["reused_from"] = first
         if not record or "comparison_record" not in base:

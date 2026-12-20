@@ -142,6 +142,8 @@ def _seal(root, t, names, *, diagnostic=False):
         expected["zero_rule"] = b["zero_rule"]
     if "screen_rule" in b:
         expected["screen_rule"] = b["screen_rule"]
+    if "start_rule" in b:
+        expected.update(start_rule=b["start_rule"], start_origin_sha256=b["start_origin_sha256"])
     expected["files"] = {name: t["mode_files"][name] for name in names}
     expected["thermal"] = {k: v for k, v in m.items() if k != "continuation"}
     expected.update(input=t["input_sha256"], source=t["source_identity"])
@@ -255,6 +257,14 @@ def checkpoint(root, t, cfg, files, restart):
     before = source["matsubara"]["continuation"]
     _require(before["checkpoint"] is True and before["checkpoint_sha256"] == b["checkpoint_sha256"],
              "BDD restart checkpoint")
+    _require(before.get("start_rule") == b.get("start_rule")
+             and before.get("start_origin_sha256") == b.get("start_origin_sha256"), "BDD start lineage")
+    if "start_rule" in before and source["process"] == "completed":
+        from .equilibrium_bdd_start import start_keys, verify_start
+        from .equilibrium import _measure
+
+        start_keys(before, True)
+        verify_start(restart, source, cfg, _measure(cfg, source["passport"]), files)
     _seal(restart, source, names)
     check_mass_files(restart, source, cfg)
     for name in names:

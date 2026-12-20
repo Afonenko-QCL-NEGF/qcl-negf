@@ -20,7 +20,7 @@ def test_real_bdd_restart(tmp_path, rule):
         env=dict(os.environ, OPENBLAS_NUM_THREADS="1"), check=True,
     )
     card, root = tmp_path / "field.toml", tmp_path / "result"
-    verify_bdd_plan(card, root / "check.toml")
+    plan = verify_bdd_plan(card, root / "check.toml")
     pair = tomllib.loads((root / "pair.toml").read_text())
     assert pair["versions"]["tree_verified"]
     assert pair["comparison"]["verdict"] == "matched"
@@ -33,6 +33,13 @@ def test_real_bdd_restart(tmp_path, rule):
     assert all(max(row["different_bytes"].values(), default=0.) <= free["matrix_limit"]
                for row in free["rows"])
     assert report["comparison"]["comparable"]
+    if "start_work" in plan["storage"]["field_storage"]:
+        first, replay = (r["field_input"] for r in report["readings"])
+        assert first["source"] in ("anchor", "fresh")
+        assert replay["source"] == "prepared"
+        assert first["index_sha256"] == first["origin_sha256"] == replay["origin_sha256"]
+        assert first["index_sha256"] != replay["index_sha256"]
+        assert "second_start" in report["physical_decision"]["missing"]
     assert report["physical_validation"] == "pending"
     assert report["physical_decision"]["verdict"] == "rejected"
     assert "direct_number" in report["physical_decision"]["confirmed"]
