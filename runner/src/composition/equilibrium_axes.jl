@@ -87,6 +87,10 @@ function _bdd_layout(input,point,report)
             radial,axes.impurity.method),IFR=(;angular=:uniform,radial),
         alloy=(;angular=:local,radial))
     quadrature = _bdd_quadrature_plan(cfg,point,a,p["acoustic"]["workers"])
+    if haskey(cfg,"donor_profile")
+        profile = p["donor_profile"]
+        row("donor_profile",cfg["donor_profile"],profile,profile,"model","geometry","resolved")
+    end
     if haskey(cfg,"ifr_vertex")
         vertex = p["ifr_vertex"]
         row("ifr_vertex",cfg["ifr_vertex"],vertex,vertex,"model","IFR","resolved")
@@ -115,8 +119,9 @@ function _bdd_identities(report)
     model = Dict(k=>p[k] for k in ("resolved_physics","donor_center_nm","roughness","spin","sheet_cm2"))
     model["LA"] = Dict(k=>p["acoustic"][k] for k in ("model","vertex","cutoff_meV"))
     haskey(p,"ifr_vertex") && (model["ifr_vertex"] = p["ifr_vertex"])
+    get(p,"donor_profile","sheet")=="layer" && (model["donor_profile"] = "layer")
     algorithm = Dict(k=>v for (k,v) in cfg if k ∉ ("study","donor_center_nm","roughness",
-        "la_vertex","la_cutoff_meV","ifr_vertex","dump_modes","dump_sources"))
+        "la_vertex","la_cutoff_meV","ifr_vertex","donor_profile","dump_modes","dump_sources"))
     return Dict("input"=>report["input_sha256"],"model"=>_bdd_digest(model),
         "algorithm"=>_bdd_digest(algorithm),"implementation"=>_bdd_digest(report["source_identity"]))
 end

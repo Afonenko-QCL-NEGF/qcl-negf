@@ -196,10 +196,13 @@ function _equilibrium_point(input)
         k_max=cfg["kmax_nm_inv"]*u"nm^-1",qz_max=cfg["qmax_nm_inv"]*u"nm^-1",
         N_qz=cfg["qz_nodes"],η_seed=cfg["seed_meV"]*u"meV")
     refinement = _bdd_refinement(cfg)
+    layer_donors = get(cfg,"donor_profile","sheet")=="layer"
     refined = if isnothing(refinement)
         nothing
     else
-        LinkedCore.linked_bdd_refinement(p,n,s;refinement...,donor_center=cfg["donor_center_nm"]*u"nm")
+        recipe = layer_donors ? (;donor_profile=:layer) : (;)
+        LinkedCore.linked_bdd_refinement(p,n,s;refinement...,recipe...,
+            donor_center=cfg["donor_center_nm"]*u"nm")
     end
     if isnothing(refined)
         g = build_grids(p,n,s)
@@ -225,7 +228,9 @@ function _equilibrium_point(input)
     shift_error = maximum(abs, g.ε[1+stride:end] .- g.ε[1:end-stride] .- units["lo_displacement"])
     shift_error <= 32eps(Float64)*maximum(abs,g.ε) ||
         throw(ArgumentError("energy grid does not resolve the declared exact LO step"))
-    profiles = LinkedCore.linked_sheet_profiles(p,n,s,g,cfg["donor_center_nm"]*u"nm")
+    # Один и тот же Nᴰ передаётся примесному ядру и решателю Пуассона.
+    profiles = layer_donors ? build_profiles(p,n,s,g) :
+        LinkedCore.linked_sheet_profiles(p,n,s,g,cfg["donor_center_nm"]*u"nm")
     physics = Dict(key=>deepcopy(raw[key]) for key in ("physical","physical_models","scattering","scales"))
     q_s,q_lo = ustrip(u"nm^-1",p.q_s),ustrip(u"nm^-1",p.qᴸᴼ_s)
     physics["physical"]["impurity_screening_wavenumber"] = "$q_s nm^-1"
@@ -252,7 +257,12 @@ function _equilibrium_point(input)
         "energy_meV"=>g.ε.*s.E₀_eV.*1e3,"lo_meV"=>units["lo_phonon_energy_eV"]*1e3,
         "width_meV"=>units["lo_phonon_energy_eV"]*1e3/stride,"lo_steps"=>stride,
         "k_nm_inv"=>g.κ./(s.L₀_m*1e9),"radial_weights"=>g.wᵏ)
-    for key in ("impurity_radial","ifr_vertex")
+    if layer_donors
+        isapprox(sum(witness["donor_cells_cm2"]),witness["sheet_cm2"];rtol=64eps(Float64)) &&
+            abs(witness["donor_centroid_nm"]-cfg["donor_center_nm"]) <= tol ||
+            throw(ArgumentError("donor layer dose or centroid differs from the card"))
+    end
+    for key in ("impurity_radial","ifr_vertex","donor_profile")
         haskey(cfg,key) && (witness[key] = cfg[key])
     end
     if !isnothing(refined)

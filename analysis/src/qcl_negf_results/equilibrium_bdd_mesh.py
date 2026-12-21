@@ -55,6 +55,8 @@ def refined_faces(cfg, p, edges, jumps, tol):
         x = np.sort(np.r_[x, (.5*(x[:-1]+x[1:]))[mark]])
     expected = dict(base_cells=base, base_nz=sum(base), uniform_levels=uniform, interface_levels=interface,
                     donor_levels=donor, donor_center_nm=cfg["donor_center_nm"], parent=parent.tolist())
+    if cfg.get("donor_profile") == "layer":
+        expected["donor_profile"] = "layer"
     _require(recipe == expected and all(type(i) is int for i in recipe["parent"])
              and all(type(recipe[k]) is int for k in (*levels, "base_nz")), "BDD refinement recipe or parent")
     _require(np.array_equal(np.diff(np.searchsorted(x, edges)), cfg["cells"]), "BDD refinement layers")

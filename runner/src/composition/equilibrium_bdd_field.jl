@@ -283,7 +283,7 @@ function _bdd_checkpoint(directory,report;measurement=false)
     for k in ("bdd_layout","identities","input_sha256","configuration","channels","source_identity","execution_options")
         get(t,k,nothing)==report[k] || throw(ArgumentError("different restart $k"))
     end
-    for k in ("impurity_radial","ifr_vertex")
+    for k in ("impurity_radial","ifr_vertex","donor_profile")
         get(t["passport"],k,nothing)==get(report["passport"],k,nothing) ||
             throw(ArgumentError("different BDD restart passport $k"))
     end

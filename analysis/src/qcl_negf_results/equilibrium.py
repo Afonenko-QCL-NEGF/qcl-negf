@@ -75,6 +75,44 @@ def _ifr_vertex(cfg, p):
     return cfg["ifr_vertex"]
 
 
+def _donor_profile(cfg, p):
+    if "donor_profile" not in cfg and "donor_profile" not in p:
+        return "sheet"
+    mode = cfg.get("donor_profile")
+    _require("matsubara_grid" in cfg and mode in ("layer", "sheet") and p.get("donor_profile") == mode,
+             "BDD donor profile")
+    return mode
+
+
+def _donor_measure(cfg, p, faces, edges, tol):
+    """Проверить и меру легирования, и её нулевой и первый моменты."""
+    mode = _donor_profile(cfg, p)
+    if "donor_profile" not in cfg and not ({"donor_cells_cm2", "donor_centroid_nm"} & p.keys()):
+        return
+    _require({"donor_cells_cm2", "donor_centroid_nm"} <= p.keys(), "donor measure")
+    dose = _values(p["donor_cells_cm2"], (len(faces)-1,))
+    centres = (faces[1:]+faces[:-1])/2
+    active = np.array([row["doped"] for row in p["resolved_physics"]["physical"]["layers"]])
+    _require(active.dtype.kind == "b", "donor layer flags")
+    doped = np.repeat(active, cfg["cells"])
+    occupied = np.flatnonzero(dose)
+    _require(np.all(dose >= 0) and np.all(doped[occupied]) and occupied.size > 0, "donor support")
+    _same(math.fsum(dose), p["sheet_cm2"], "donor dose")
+    _same(centres @ dose/p["sheet_cm2"], p["donor_centroid_nm"], "donor centroid", atol=tol)
+    _same(p["donor_centroid_nm"], cfg["donor_center_nm"], "declared donor centre", atol=tol)
+    if mode == "sheet":
+        _require(occupied[-1]-occupied[0] <= 1, "donor support")
+        return
+    # Считаем длины пересечений по границам из физического паспорта.
+    # Равные дозы по ячейкам неверны на неравномерной сетке.
+    overlap = np.zeros_like(centres)
+    for left, right in zip(edges[:-1][active], edges[1:][active], strict=True):
+        overlap += np.maximum(0., np.minimum(faces[1:], right)-np.maximum(faces[:-1], left))
+    width = math.fsum(np.diff(edges)[active])
+    _require(width > 0 and np.all(dose[doped] > 0), "doped layer coverage")
+    _same(dose/p["sheet_cm2"], overlap/width, "donor layer distribution", atol=2*tol/width)
+
+
 def _gauss_measure(k, weights, upper, scale):
     """Check strict interior nodes before applying any floating-point tolerance."""
     _require(0 < k[0] < k[-1] < upper and np.all(np.diff(k) > 0)
@@ -203,16 +241,7 @@ def _measure(cfg, p, *, planned=False, unresolved=False):
                        ("bose", thermal_occupation(quantum, temperature)),
                        ("sheet_cm2", _unit(raw["donor_sheet_density"], "m^-2")*raw["ionization_fraction"]/1e4)):
         _same(p[key], value, key)
-    if "donor_cells_cm2" in p or "donor_centroid_nm" in p:
-        dose = _values(p["donor_cells_cm2"], (sum(cells),))
-        centres = (faces[1:]+faces[:-1])/2
-        doped = np.repeat([row["doped"] for row in layers], cells)
-        occupied = np.flatnonzero(dose)
-        _require(np.all(dose >= 0) and np.all(doped[occupied]) and occupied.size > 0
-                 and occupied[-1]-occupied[0] <= 1, "donor support")
-        _same(math.fsum(dose), p["sheet_cm2"], "donor dose")
-        _same(centres @ dose/p["sheet_cm2"], p["donor_centroid_nm"], "donor centroid", atol=tol)
-        _same(p["donor_centroid_nm"], cfg["donor_center_nm"], "declared donor centre", atol=tol)
+    _donor_measure(cfg, p, faces, edges, tol)
     if "gauss_edges" in cfg or any(key in p for key in ("radial_method", "angular_method", "lo_longitudinal")):
         _require(p.get("radial_method") == ("gauss_k_squared" if "gauss_edges" in cfg else "annular")
                  and p.get("angular_method") == ("adaptive" if "angular_tolerance" in cfg else "uniform")

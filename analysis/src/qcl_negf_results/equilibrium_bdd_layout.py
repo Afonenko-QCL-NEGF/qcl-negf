@@ -7,7 +7,7 @@ import tomllib
 
 import numpy as np
 
-from .equilibrium import _E, _EPS, _HBAR, _KB, _card, _ifr_vertex, _measure, _require, _unit
+from .equilibrium import _E, _EPS, _HBAR, _KB, _card, _donor_profile, _ifr_vertex, _measure, _require, _unit
 from .equilibrium_bdd_checkpoint import identical, mass_guard, source_identity
 from .equilibrium_bdd_identity import identities
 from .equilibrium_bdd_mesh import resolve_cells
@@ -142,6 +142,11 @@ def _settings(cfg, given, axes):
 
 def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
     s, axes = layout["settings"], layout["axes"]
+    if "donor_profile" in cfg:
+        profile = _donor_profile(cfg, p)
+        _require(schema == _CURRENT_SCHEMA and given.get("donor_profile") == profile, "BDD donor profile card")
+        s["donor_profile"] = dict(requested=profile, derived=profile, applied=profile, unit="model",
+                                  source="card", stage="geometry", reason="resolved")
     if "ifr_vertex" in cfg:
         vertex = _ifr_vertex(cfg, p)
         _require(schema == _CURRENT_SCHEMA and given.get("ifr_vertex") == vertex, "BDD IFR vertex card")
@@ -223,7 +228,8 @@ def verify_layout(t, given, measure, files=None):
     planned = files is None
     keys = {"bdd_layout", "identities", "bdd_applied"} & t.keys()
     if not keys and not planned:
-        _require("ifr_vertex" not in t.get("configuration", {}), "BDD IFR layout required")
+        _require(not ({"ifr_vertex", "donor_profile"} & t.get("configuration", {}).keys()),
+                 "BDD model layout required")
         return None
     expected = {"bdd_layout", "identities"} if planned else {"bdd_layout", "identities", "bdd_applied"}
     _require(keys == expected, "BDD layout fields "+str(sorted(keys ^ expected)))
@@ -231,6 +237,8 @@ def verify_layout(t, given, measure, files=None):
     source_identity(t)
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
+    if "donor_profile" in cfg:
+        _require(saved["schema"] == _CURRENT_SCHEMA, "BDD donor profile layout version")
     if _ifr_vertex(cfg, p) == "local_product":
         _require(saved["schema"] == _CURRENT_SCHEMA, "BDD IFR layout version")
     _require(saved["schema"] in (_SCHEMA, _V2_SCHEMA, _CURRENT_SCHEMA), "bdd_layout.schema")

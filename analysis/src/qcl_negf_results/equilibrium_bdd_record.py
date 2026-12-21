@@ -60,6 +60,8 @@ def _identity(t):
     la_axis = {"workers", "active", "step", "shifts", "emission", "absorption", "nangle", "order",
                "phase_limit"}
     physics = {k: v for k, v in p.items() if k not in axes}
+    if physics.get("donor_profile") == "sheet":
+        del physics["donor_profile"]
     physics["acoustic"] = {k: v for k, v in p["acoustic"].items() if k not in la_axis}
     methods = {k: t[k] for k in ("channels", "energy_origin", "measure", "axis_convention",
                                  "mode_endian", "poisson_enabled",

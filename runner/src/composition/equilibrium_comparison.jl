@@ -15,8 +15,10 @@ function _bdd_match_plan(plan,report)
         end
     end
     p = report["passport"]
-    get(p,"ifr_vertex",nothing)==get(plan["passport"],"ifr_vertex",nothing) ||
-        throw(ArgumentError("BDD pair changed passport ifr_vertex"))
+    for k in ("ifr_vertex","donor_profile","impurity_radial")
+        get(p,k,nothing)==get(plan["passport"],k,nothing) ||
+            throw(ArgumentError("BDD pair changed passport $k"))
+    end
     for k in ("faces_nm","interfaces_nm","required_faces_nm","error_nm","tolerance_nm",
             "device_sha256","study_sha256","resolved_physics","donor_cells_cm2","cells",
             "sheet_cm2","k_nm_inv","radial_weights","E0_eV","L0_m","energy_meV",

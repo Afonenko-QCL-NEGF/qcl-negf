@@ -1,7 +1,8 @@
 # Отдельный тип нулевой точки внутри equilibrium. Разрешение на
 # продолжение в поле по одному совпадению μ и профиля не выдаётся.
 const _MATSUBARA_KEYS = ("matsubara_grid","bdd_periods","interface_count","matsubara_compress",
-    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","ifr_vertex")
+    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","ifr_vertex",
+    "donor_profile")
 _is_matsubara(cfg) = haskey(cfg,"matsubara_grid")
 
 _bdd_product_available() = isdefined(LinkedCore,:linked_bdd_quadrature_plan) &&
@@ -24,6 +25,12 @@ function _equilibrium_matsubara_options(cfg)
         throw(ArgumentError("expected matsubara_grid = standard or refined"))
     get(cfg,"impurity_radial","node") in ("node","cell_pair") ||
         throw(ArgumentError("expected impurity_radial = node or cell_pair"))
+    get(cfg,"donor_profile","sheet") in ("sheet","layer") ||
+        throw(ArgumentError("expected donor_profile = sheet or layer"))
+    if get(cfg,"donor_profile","sheet")=="layer" && haskey(cfg,"bdd_refinement")
+        hasmethod(LinkedCore.linked_bdd_refinement,Tuple{Any,Any,Any},(:donor_profile,)) ||
+            throw(ArgumentError("loaded Solver lacks layer donors on a refined grid"))
+    end
     if haskey(cfg,"ifr_vertex")
         cfg["ifr_vertex"]=="local_product" || throw(ArgumentError("expected ifr_vertex = local_product"))
         _bdd_product_available() || throw(ArgumentError("loaded Solver lacks ifr_vertex support"))
