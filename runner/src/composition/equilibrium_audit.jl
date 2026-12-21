@@ -94,6 +94,7 @@ function _bdd_tail_operator(point,geo,problem,panels,report,max_bytes)
         a.nangle,a.order,a.phase_limit,workers,roughness=Symbol(cfg["roughness"]),
         lo_longitudinal=point.quadrature.lo_longitudinal,
         impurity_radial=Symbol(get(cfg,"impurity_radial","node")),grid=Symbol(cfg["matsubara_grid"]))
+    haskey(cfg,"ifr_vertex") && (options = (;options...,ifr_vertex=Symbol(cfg["ifr_vertex"])))
     plan = _bdd_quadrature_plan(cfg,grid,a,workers)
     size_plan = isnothing(plan) ?
         LinkedCore.linked_bdd_quadrature_plan(point.p,point.s,g,base;options...,max_depth=0) : plan
@@ -106,7 +107,8 @@ function _bdd_tail_operator(point,geo,problem,panels,report,max_bytes)
         return (;build.kernel,bytes)
     end
     kernel = _linked_kernels(point.p,point.s,g,point.profiles,geo.local_frame,base,
-        point.quadrature;options.roughness,options.impurity_radial).kernel
+        point.quadrature;options.roughness,options.impurity_radial,
+        ifr_vertex=Symbol(get(cfg,"ifr_vertex","amplitude"))).kernel
     la = LinkedCore.linked_inelastic_la(point.p,point.s,g,geo.local_frame;
         max_bytes,options.cutoff,options.vertex,a.nangle,a.order,a.phase_limit,workers)
     return (;kernel=LinkedCore.with_inelastic_la(kernel,la),bytes)

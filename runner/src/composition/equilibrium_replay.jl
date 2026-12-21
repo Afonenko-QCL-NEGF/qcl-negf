@@ -70,6 +70,9 @@ function _bdd_replay_request!(report,mode,state,step,profile,operator,probes;com
     isnothing(operator) || (mode===:step && operator isa NamedTuple && length(operator)==1 &&
         only(keys(operator)) in (:alloy,:covariance,:probes,:interfaces)) ||
         throw(ArgumentError("operator replacement requires a single operator and mode step"))
+    if !isnothing(operator) && haskey(report["configuration"],"ifr_vertex") && haskey(operator,:probes)
+        throw(ArgumentError("a local_product IFR operator has no amplitude probes"))
+    end
     compare_update isa Bool && (!compare_update || !isempty(probes)) ||
         throw(ArgumentError("compare_update needs BDD cell probes"))
     isempty(probes) || mode===:step || throw(ArgumentError("probes need a full step"))

@@ -1,8 +1,22 @@
 # Отдельный тип нулевой точки внутри equilibrium. Разрешение на
 # продолжение в поле по одному совпадению μ и профиля не выдаётся.
 const _MATSUBARA_KEYS = ("matsubara_grid","bdd_periods","interface_count","matsubara_compress",
-    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature")
+    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","ifr_vertex")
 _is_matsubara(cfg) = haskey(cfg,"matsubara_grid")
+
+_bdd_product_available() = isdefined(LinkedCore,:linked_bdd_quadrature_plan) &&
+    hasmethod(LinkedCore.linked_bdd_quadrature_plan,Tuple{Any,Any,Any,Any},(:ifr_vertex,)) &&
+    hasmethod(LinkedCore.linked_reference_kernels,Tuple{Any,Any,Any,Any,Any,Any},(:ifr_vertex,))
+
+function _bdd_ifr_marker(cfg,state)
+    if haskey(cfg,"ifr_vertex")
+        get(state,:ifr_vertex,nothing)===:local_product ||
+            throw(ArgumentError("missing local_product IFR marker"))
+        return (;ifr_vertex=:local_product)
+    end
+    haskey(state,:ifr_vertex) && throw(ArgumentError("unexpected IFR marker"))
+    return (;)
+end
 
 function _equilibrium_matsubara_options(cfg)
     any(k->haskey(cfg,k),_MATSUBARA_KEYS) || return
@@ -10,6 +24,10 @@ function _equilibrium_matsubara_options(cfg)
         throw(ArgumentError("expected matsubara_grid = standard or refined"))
     get(cfg,"impurity_radial","node") in ("node","cell_pair") ||
         throw(ArgumentError("expected impurity_radial = node or cell_pair"))
+    if haskey(cfg,"ifr_vertex")
+        cfg["ifr_vertex"]=="local_product" || throw(ArgumentError("expected ifr_vertex = local_product"))
+        _bdd_product_available() || throw(ArgumentError("loaded Solver lacks ifr_vertex support"))
+    end
     periods,count = get(cfg,"bdd_periods",nothing),get(cfg,"interface_count",nothing)
     periods isa Int && periods>=3 && isodd(periods) && count isa Int &&
         0<=count<=cfg["rank"]-cfg["modes"] && get(cfg,"matsubara_compress",false) isa Bool ||
@@ -118,7 +136,7 @@ function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,re
     end
     report["mode_files"] = files
     report["mode_endian"] = Base.ENDIAN_BOM == 0x04030201 ? "little" : "big"
-    report["matsubara"] = _equilibrium_plain((;grid=cfg["matsubara_grid"],
+    report["matsubara"] = _equilibrium_plain((;_bdd_ifr_marker(cfg,out)...,grid=cfg["matsubara_grid"],
         interface_count=cfg["interface_count"],kT=thermal.thermal_energy,chain.periods,
         chain.hop,chain.left,chain.right,start="zero",out.indices,out.omega,out.bare_mu,
         out.profile,out.raw_profile,out.status,out.check,out.history,out.free_count,

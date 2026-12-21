@@ -252,8 +252,8 @@ function _equilibrium_point(input)
         "energy_meV"=>g.ε.*s.E₀_eV.*1e3,"lo_meV"=>units["lo_phonon_energy_eV"]*1e3,
         "width_meV"=>units["lo_phonon_energy_eV"]*1e3/stride,"lo_steps"=>stride,
         "k_nm_inv"=>g.κ./(s.L₀_m*1e9),"radial_weights"=>g.wᵏ)
-    if haskey(cfg,"impurity_radial")
-        witness["impurity_radial"] = cfg["impurity_radial"]
+    for key in ("impurity_radial","ifr_vertex")
+        haskey(cfg,key) && (witness[key] = cfg[key])
     end
     if !isnothing(refined)
         witness["refinement"] = _equilibrium_plain((;refinement...,refined.parent))
@@ -411,6 +411,7 @@ function _equilibrium_operators!(report,point)
         _equilibrium_la_witness!(kernel.la,a,report)
     else
         kernels = _linked_kernels(p,s,g,profiles,geo.local_frame,base,point.quadrature;
+            ifr_vertex=Symbol(get(cfg,"ifr_vertex","amplitude")),
             roughness=Symbol(cfg["roughness"]),impurity_radial=Symbol(get(cfg,"impurity_radial","node")))
         kernel = elastic ? kernels.kernel :
             _equilibrium_attach_la!(kernels.kernel,point,geo.local_frame,report)

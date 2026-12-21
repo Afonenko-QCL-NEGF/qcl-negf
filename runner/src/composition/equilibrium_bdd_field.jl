@@ -153,6 +153,8 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
     report["solve_seconds"] = time()-t
     _equilibrium_publish(directory,report)
     function save(s)
+        _bdd_ifr_marker(cfg,s)
+        _bdd_ifr_marker(cfg,s.lower)
         b["lower"] = _bdd_lower!(files,directory,s.lower)
         if isnothing(initial)
             _bdd_save_state!(files,directory,"prepared",s.prepared)
@@ -187,6 +189,8 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         grid=Symbol(cfg["matsubara_grid"]),free_steps=cfg["free_steps"],
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
         observe=progress,checkpoint=save,restart=initial,capture...)
+    _bdd_ifr_marker(cfg,z)
+    _bdd_ifr_marker(cfg,z.lower)
     b["lower"] = _bdd_lower!(files,directory,z.lower)
     merge!(b,_equilibrium_plain((;z.rule,z.shift,z.voltage,z.status,z.history,z.free_count)))
     b["voltage_mV"] = z.voltage*1e3*thermal.energy_eV
@@ -279,8 +283,12 @@ function _bdd_checkpoint(directory,report;measurement=false)
     for k in ("bdd_layout","identities","input_sha256","configuration","channels","source_identity","execution_options")
         get(t,k,nothing)==report[k] || throw(ArgumentError("different restart $k"))
     end
-    get(t["passport"],"impurity_radial",nothing)==get(report["passport"],"impurity_radial",nothing) ||
-        throw(ArgumentError("different BDD restart passport impurity_radial"))
+    for k in ("impurity_radial","ifr_vertex")
+        get(t["passport"],k,nothing)==get(report["passport"],k,nothing) ||
+            throw(ArgumentError("different BDD restart passport $k"))
+    end
+    haskey(get(t,"bdd_applied",Dict()),"interface_products")==haskey(cfg,"ifr_vertex") ||
+        throw(ArgumentError("different BDD restart IFR operator"))
     for k in ("study_sha256","device_sha256","resolved_physics","faces_nm","interfaces_nm",
             "required_faces_nm","donor_cells_cm2","sheet_cm2","spin","k_nm_inv","radial_weights",
             "lo_meV","E0_eV","L0_m","lattice_K","lo_K","cells")
@@ -288,6 +296,8 @@ function _bdd_checkpoint(directory,report;measurement=false)
             throw(ArgumentError("different BDD restart passport $k"))
     end
     m = get(t,"matsubara",nothing)
+    isnothing(m) || get(m,"ifr_vertex",nothing)==get(cfg,"ifr_vertex",nothing) ||
+        throw(ArgumentError("different BDD restart thermal IFR marker"))
     b = isnothing(m) ? nothing : get(m,"continuation",nothing)
     diagnostic = measurement && !isnothing(b) && get(b,"checkpoint",nothing)===false &&
         get(b,"status",nothing)=="budget" && get(t,"process",nothing)=="completed" &&
@@ -355,14 +365,16 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
         summary = (;rule(r)...,passed=r["passed"],free_count=r["free_count"],by_ring=r["by_ring"])
         return (;report=summary,used=i==1 ? array("contour_1_used") : nothing)
     end
-    out = (;status=:converged,potential=b["potential"],mu=b["mu"],omega=m["omega"],indices=m["indices"],
+    marker = haskey(m,"ifr_vertex") ? (;ifr_vertex=Symbol(m["ifr_vertex"])) : (;)
+    out = (;marker...,status=:converged,potential=b["potential"],mu=b["mu"],omega=m["omega"],indices=m["indices"],
         moment=array("matsubara_moment"),G=array("matsubara_G"),used=array("matsubara_used"),
         contour=(;passed=true,rules=(line(1),line(2))))
     _bdd_window!(report,thermal,out)
     report["bdd_applied"]==t["bdd_applied"] ||
         throw(ArgumentError("changed BDD contour or moment at restart"))
     prepared = restart.diagnostic ? nothing : NamedTuple{_BDD_STATE_KEYS}(Tuple(array("bdd_prepared_$(k)") for k in _BDD_STATE_KEYS))
-    lower = (;used=array("bdd_lower"),passed=true,free_count=b["lower"]["free_count"],
+    # Общая печать связывает маркер нуля, D и хеш файла нижней линии.
+    lower = (;marker...,used=array("bdd_lower"),passed=true,free_count=b["lower"]["free_count"],
         history=b["lower"]["history"])
-    return out,(;rule=rule(b["rule"]),shift=b["shift"],out.mu,out.potential,lower,prepared)
+    return out,(;marker...,rule=rule(b["rule"]),shift=b["shift"],out.mu,out.potential,lower,prepared)
 end

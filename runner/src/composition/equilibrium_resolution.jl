@@ -31,13 +31,19 @@ function _bdd_quadrature_plan(cfg,point,a,workers)
     raw isa AbstractDict && all(v->v isa AbstractDict,values(raw)) ||
         throw(ArgumentError("expected per-axis quadrature tables"))
     options = (;(Symbol(k)=>v for (k,v) in table if k!="controls")...)
+    if haskey(cfg,"ifr_vertex")
+        options = (;options...,ifr_vertex=Symbol(cfg["ifr_vertex"]))
+    end
     controls = (;(Symbol(k)=>(;(Symbol(name)=>x for (name,x) in v)...) for (k,v) in raw)...)
-    return LinkedCore.linked_bdd_quadrature_plan(point.p,point.s,point.g,
+    plan = LinkedCore.linked_bdd_quadrature_plan(point.p,point.s,point.g,
         _bdd_inelastic_base(point.scatter);rank=cfg["rank"],cutoff=a.cutoff_meV*u"meV",
         vertex=Symbol(a.vertex),a.nangle,a.order,a.phase_limit,workers,
         roughness=Symbol(cfg["roughness"]),lo_longitudinal=point.quadrature.lo_longitudinal,
         impurity_radial=Symbol(get(cfg,"impurity_radial","node")),grid=Symbol(cfg["matsubara_grid"]),
         controls,options...)
+    get(plan.options,:ifr_vertex,:amplitude)===Symbol(get(cfg,"ifr_vertex","amplitude")) ||
+        throw(ArgumentError("changed IFR vertex in BDD quadrature plan"))
+    return plan
 end
 
 # Исчерпание порядка — завершённый диагностический исход. Не выдаём

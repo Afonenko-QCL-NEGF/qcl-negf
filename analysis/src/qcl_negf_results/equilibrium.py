@@ -66,6 +66,15 @@ def _impurity_mode(cfg, p):
     return cfg[key]
 
 
+def _ifr_vertex(cfg, p):
+    """Старые карточки и паспорта хранят амплитудный вариант без ключа."""
+    if "ifr_vertex" not in cfg and "ifr_vertex" not in p:
+        return "amplitude"
+    _require("matsubara_grid" in cfg and cfg.get("ifr_vertex") == p.get("ifr_vertex") == "local_product",
+             "BDD IFR vertex")
+    return cfg["ifr_vertex"]
+
+
 def _gauss_measure(k, weights, upper, scale):
     """Check strict interior nodes before applying any floating-point tolerance."""
     _require(0 < k[0] < k[-1] < upper and np.all(np.diff(k) > 0)
@@ -151,6 +160,7 @@ def _acoustic(cfg, p, *, planned=False):
 
 def _measure(cfg, p, *, planned=False, unresolved=False):
     _impurity_mode(cfg, p)
+    _ifr_vertex(cfg, p)
     physics = p["resolved_physics"]
     raw, scales = physics["physical"], physics["scales"]
     models, scattering = physics["physical_models"], physics["scattering"]

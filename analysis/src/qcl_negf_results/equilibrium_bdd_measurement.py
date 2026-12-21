@@ -95,6 +95,7 @@ def _changed_operator(t, src, root, measure, frame):
     elif name == "interfaces":
         rough = (rough[0], rough[1], a.T*wk)
     elif name == "probes":
+        _require("ifr_vertex" not in cfg, "local_product has no IFR probes")
         # В Solver четвёртый корень силы зонда уже включён в амплитуду.
         rough = (a, np.ones(len(a)), rough[2])
     else:

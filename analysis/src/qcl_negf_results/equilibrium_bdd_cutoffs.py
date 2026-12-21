@@ -319,7 +319,8 @@ def _operator_bytes(t, src, nk):
     workers = min(t["environment"]["julia_threads"], nk)
     _require(type(workers) is int and workers > 0, "BDD cutoff operator threads")
     _, estimate = operator_storage(
-        z, r, nk, ne, groups, workers, interfaces, qz, angle, len(src["matsubara"]["indices"]), cfg["matsubara_grid"]
+        z, r, nk, ne, groups, workers, interfaces, qz, angle, len(src["matsubara"]["indices"]), cfg["matsubara_grid"],
+        local_product=cfg.get("ifr_vertex") == "local_product"
     )
     return estimate["required_bytes"]
 

@@ -7,13 +7,14 @@ import tomllib
 
 import numpy as np
 
-from .equilibrium import _E, _EPS, _HBAR, _KB, _card, _measure, _require, _unit
+from .equilibrium import _E, _EPS, _HBAR, _KB, _card, _ifr_vertex, _measure, _require, _unit
 from .equilibrium_bdd_checkpoint import identical, mass_guard, source_identity
 from .equilibrium_bdd_identity import identities
 from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_bdd_quadrature import verify_quadrature
 from .equilibrium_contour import _grid, contour_dimensions
 from .equilibrium_matsubara import _GRIDS, _control_indices, _mesh
+from .equilibrium_matsubara_sources import _interface_products
 
 _SCHEMA = "qcl-negf-bdd-layout/v1"
 _V2_SCHEMA = "qcl-negf-bdd-layout/v2"
@@ -27,7 +28,8 @@ def _expect(value, reference, path):
         _require(value.keys() == reference.keys(), path+" keys "+str(sorted(value.keys() ^ reference.keys())))
         for key, v in reference.items():
             _expect(value[key], v, path+"."+key)
-    elif isinstance(reference, list) and reference and isinstance(reference[0], dict):
+    elif ((isinstance(reference, list) and reference and isinstance(reference[0], dict))
+          or (isinstance(reference, np.ndarray) and reference.ndim == 2)):
         _require(isinstance(value, list) and len(value) == len(reference), path)
         for i, (v, r) in enumerate(zip(value, reference, strict=True)):
             _expect(v, r, f"{path}[{i}]")
@@ -140,6 +142,12 @@ def _settings(cfg, given, axes):
 
 def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
     s, axes = layout["settings"], layout["axes"]
+    if "ifr_vertex" in cfg:
+        vertex = _ifr_vertex(cfg, p)
+        _require(schema == _CURRENT_SCHEMA and given.get("ifr_vertex") == vertex, "BDD IFR vertex card")
+        s["ifr_vertex"] = dict(requested=vertex, derived=vertex, applied=vertex, unit="model",
+                               source="card", stage="IFR", reason="resolved")
+        layout["channels"]["IFR"]["vertex"] = vertex
     for key, value, unit, stage in (
             ("kmax_nm_inv", math.sqrt(4*math.pi*sum(axes["k"]["weights"]))/(p["L0_m"]*1e9), "1/nm", "radial"),
             ("donor_center_nm", p["donor_centroid_nm"], "nm", "geometry"),
@@ -215,6 +223,7 @@ def verify_layout(t, given, measure, files=None):
     planned = files is None
     keys = {"bdd_layout", "identities", "bdd_applied"} & t.keys()
     if not keys and not planned:
+        _require("ifr_vertex" not in t.get("configuration", {}), "BDD IFR layout required")
         return None
     expected = {"bdd_layout", "identities"} if planned else {"bdd_layout", "identities", "bdd_applied"}
     _require(keys == expected, "BDD layout fields "+str(sorted(keys ^ expected)))
@@ -222,6 +231,8 @@ def verify_layout(t, given, measure, files=None):
     source_identity(t)
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
+    if _ifr_vertex(cfg, p) == "local_product":
+        _require(saved["schema"] == _CURRENT_SCHEMA, "BDD IFR layout version")
     _require(saved["schema"] in (_SCHEMA, _V2_SCHEMA, _CURRENT_SCHEMA), "bdd_layout.schema")
     _require(len(saved["axes"]["angular"]["nodes"]) == cfg["angles"] > 0, "bdd_layout.axes.angular.nodes")
     if p["lo_longitudinal"] == "axis":
@@ -267,6 +278,10 @@ def verify_layout(t, given, measure, files=None):
     applied = dict(rank=cfg["rank"], periods=cfg["bdd_periods"], maximum_mode_loss=p["projection_loss"],
                    nangle=a["nangle"], order=a["order"], la_groups=len(a["emission"]),
                    active_la=a["active"], moment=files["matsubara_moment"])
+    _require(t["matsubara"].get("ifr_vertex") == cfg.get("ifr_vertex"), "BDD thermal IFR marker")
+    if "ifr_vertex" in cfg:
+        applied["interface_products"] = _interface_products(
+            p, p["resolved_physics"]["physical"], layout["centres_L0"], layout["widths_L0"])
     if "contour" in t["matsubara"]:
         applied["window"] = _window(t, measure, axes)
         w = applied["window"]

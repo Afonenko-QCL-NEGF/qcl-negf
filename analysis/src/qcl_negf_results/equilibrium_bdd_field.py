@@ -44,7 +44,7 @@ _REQUIRED = {*_INTS, *_REALS, "schema", "study", "roughness", "cells", "fft", "d
 _OPTIONAL = {"gauss_edges", "gauss_orders", "impurity_radial", "angular_depth", "lo_longitudinal",
              "spectral_scatter", "packed_vertices", "packed_kinetics", "poisson_interval", "la_vertex",
              "la_nangle", "la_order", "la_phase_limit", "la_algorithm", "matsubara_compress",
-             "bdd_refinement", "bdd_quadrature"}
+             "bdd_refinement", "bdd_quadrature", "ifr_vertex"}
 
 
 def _card_options(cfg):
@@ -62,6 +62,7 @@ def _card_options(cfg):
              and cfg["mix"] == .5 and cfg["poisson_mix"] == 1, "BDD grid or solver options")
     _gauss_panels(cfg)
     _require(cfg.get("impurity_radial", "node") in ("node", "cell_pair"), "impurity radial rule")
+    _require("ifr_vertex" not in cfg or cfg["ifr_vertex"] == "local_product", "BDD IFR vertex")
     field_defaults(cfg)
 
 

@@ -14,10 +14,12 @@ def _la_storage(z, r, k, ne, groups, workers):
     return dict(kernel=kernel, workspace=workspace, peak=peak)
 
 
-def operator_storage(z, r, k, ne, groups, workers, interfaces, qz, angles, n, grid):
+def operator_storage(z, r, k, ne, groups, workers, interfaces, qz, angles, n, grid, *, local_product=False):
     """Банк LA и добавка на адаптацию пяти каналов для заданного числа колец."""
     la = _la_storage(z, r, k, ne, groups, workers)
     static = 4*(24*z*z*k**2+8*k**2+16*interfaces*r)+64*z*qz+256*z*z+64*angles**2
+    if local_product:
+        static += 8*(4*z*interfaces+8*z*z+4*r*r)
     acoustic = la["peak"]+la["kernel"]+8*z*z*(groups+2)*(k*(k+1)//2)
     m = _GRIDS[grid][-1]+1
     imaginary = (16*n*n*(groups+1)+8*n*(32*m+16384+8*n)
@@ -38,7 +40,8 @@ def _operators(t, dim, workers, poles):
         rules = plan["controls"]
         angles = max(v["maximum"] for name, v in rules.items() if name != "lo_qz")
         la, sizes = operator_storage(*args, len(p["interfaces_nm"]), rules["lo_qz"]["maximum"],
-                                     angles, poles, cfg["matsubara_grid"])
+                                     angles, poles, cfg["matsubara_grid"],
+                                     local_product=cfg.get("ifr_vertex") == "local_product")
         extra = sizes["required_bytes"]
         _require(identical(plan["bytes"], sizes) and identical(plan["required_bytes"], extra)
                  and identical(env["quadrature_memory_bytes"], extra), "BDD quadrature storage")

@@ -64,6 +64,8 @@ def _plan(t, plan, expect):
                    order=cfg.get("la_order", 16), phase_limit=cfg.get("la_phase_limit", 8.),
                    workers=a["workers"], roughness=cfg["roughness"], lo_longitudinal=p["lo_longitudinal"],
                    impurity_radial=cfg.get("impurity_radial", "node"), grid=cfg["matsubara_grid"], **(defaults | extra))
+    if "ifr_vertex" in cfg:
+        options["ifr_vertex"] = cfg["ifr_vertex"]
     expect(plan["options"], options, "quadrature.options")
     rules = _rules(options, cfg)
     expect(plan["controls"], rules, "quadrature.controls")

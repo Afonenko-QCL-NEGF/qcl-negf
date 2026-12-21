@@ -87,6 +87,11 @@ function _bdd_layout(input,point,report)
             radial,axes.impurity.method),IFR=(;angular=:uniform,radial),
         alloy=(;angular=:local,radial))
     quadrature = _bdd_quadrature_plan(cfg,point,a,p["acoustic"]["workers"])
+    if haskey(cfg,"ifr_vertex")
+        vertex = p["ifr_vertex"]
+        row("ifr_vertex",cfg["ifr_vertex"],vertex,vertex,"model","IFR","resolved")
+        channels = (;channels...,IFR=(;channels.IFR...,vertex))
+    end
     if !isnothing(quadrature)
         if axes.impurity.method===:node
             channels = (;channels...,impurity=(;channels.impurity...,angular=:gauss_squared))
@@ -109,8 +114,9 @@ function _bdd_identities(report)
     p,cfg = report["passport"],report["configuration"]
     model = Dict(k=>p[k] for k in ("resolved_physics","donor_center_nm","roughness","spin","sheet_cm2"))
     model["LA"] = Dict(k=>p["acoustic"][k] for k in ("model","vertex","cutoff_meV"))
+    haskey(p,"ifr_vertex") && (model["ifr_vertex"] = p["ifr_vertex"])
     algorithm = Dict(k=>v for (k,v) in cfg if k ∉ ("study","donor_center_nm","roughness",
-        "la_vertex","la_cutoff_meV","dump_modes","dump_sources"))
+        "la_vertex","la_cutoff_meV","ifr_vertex","dump_modes","dump_sources"))
     return Dict("input"=>report["input_sha256"],"model"=>_bdd_digest(model),
         "algorithm"=>_bdd_digest(algorithm),"implementation"=>_bdd_digest(report["source_identity"]))
 end
@@ -119,6 +125,17 @@ function _bdd_applied!(report,chain,thermal)
     a = report["bdd_layout"]["axes"]
     p = thermal.problem
     applied = get!(report,"bdd_applied",Dict{String,Any}())
+    # Проверяем уже собранное ядро. Исходные амплитудные зонды в этой
+    # модели остаются только при построении рамы.
+    D = hasproperty(p.v,:interface_products) ? p.v.interface_products : nothing
+    if haskey(report["configuration"],"ifr_vertex")
+        !isnothing(D) && size(D)==(length(report["passport"]["interfaces_nm"]),p.nz) &&
+            all(isfinite,D) && size(p.v.interface_probes)==(0,p.r) ||
+            throw(ArgumentError("missing local IFR products in BDD operator"))
+        applied["interface_products"] = [collect(d) for d in eachrow(D)]
+    elseif !isnothing(D)
+        throw(ArgumentError("unexpected local IFR products in BDD operator"))
+    end
     q = get(applied,"quadrature",nothing)
     order = isnothing(q) ? a["la"]["order"] : q["applied"]["la_qz"]
     angles = isnothing(q) ? a["la"]["nangle"] : q["applied"]["la_angle"]

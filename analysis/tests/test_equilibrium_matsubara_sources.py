@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from qcl_negf_results import equilibrium_matsubara_sources as ms
-from qcl_negf_results.equilibrium import _CHANNELS, _E, _EPS0, _HBAR, _KB
+from qcl_negf_results.equilibrium import _CHANNELS, _E, _EPS0, _HBAR, _KB, _ifr_vertex
 from qcl_negf_results.equilibrium_matsubara import _mesh
 
 
@@ -160,10 +160,23 @@ def _slab():
     return p, raw, .5*(faces[1:]+faces[:-1]), np.diff(faces), np.array([0., .28])
 
 
+def test_ifr_vertex_requires_matching_bdd_card_and_passport():
+    v = dict(ifr_vertex="local_product")
+    cfg = dict(matsubara_grid="standard")
+    assert _ifr_vertex(cfg, {}) == "amplitude"
+    assert _ifr_vertex(cfg | v, v) == "local_product"
+    for card, passport in ((v, v), (cfg, v), (cfg | v, {}), (cfg | v, dict(ifr_vertex="unknown"))):
+        with pytest.raises(ValueError, match="IFR vertex"):
+            _ifr_vertex(card, passport)
+
+
+@pytest.mark.parametrize("product", [False, True])
 @pytest.mark.parametrize("rough", ["gaussian", "exponential"])
-def test_spatial_vertices_against_explicit_local_matrices(rough):
+def test_spatial_vertices_against_explicit_local_matrices(rough, product):
     p, raw, x, widths, k = _slab()
     p["roughness"] = rough
+    if product:
+        p["ifr_vertex"] = "local_product"
     wk = np.array([.007, .031])
     q = np.array([[1., 1.], [1., -1.], [0., 2.]])/np.sqrt([2., 6.])
     g = np.array([[[1.-2j, .4j], [.4j, -1.-1j]], [[.6-1j, .5], [.5, 1.-.7j]]])[:, None]
@@ -174,6 +187,11 @@ def test_spatial_vertices_against_explicit_local_matrices(rough):
     wave = q / np.sqrt(widths[:, None])
     first, inner = wave[0], (4*wave[1]+3*wave[2])/7.
     faces = [np.sqrt(np.pi)*.1*2*.5*np.outer(v, v) for v in (first, inner)]
+    if product:
+        # Одна случайная высота на обе ячейки. Корреляция сторон грани сохраняется.
+        d = np.sqrt(np.pi)*.1*2*.5*np.array([[1., 0., 0.], [0., 4/7, 3/7]])/widths
+        np.testing.assert_allclose(ms._interface_products(p, raw, x, widths), d, atol=1e-16, rtol=2e-14)
+        faces = [q.T @ np.diag(row) @ q for row in d]
     # У объёмного сплава остаётся мера ячейки Δx после четырёх огибающих.
     alloy = [math.sqrt(4e-29/(2e-9)**3*.25*.75*widths[i])*2.5*np.outer(v, v)
              for i, v in enumerate(wave[:2])]

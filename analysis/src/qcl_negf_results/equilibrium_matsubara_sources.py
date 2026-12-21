@@ -12,6 +12,7 @@ from .equilibrium import (
     _EPS0,
     _HBAR,
     _KB,
+    _ifr_vertex,
     _impurity_mode,
     _require,
     _same,
@@ -79,7 +80,14 @@ def _pairs(k, count, *, midpoints=False):
 
 
 def _sites(g, probes, strength, weights):
-    """Независимые зонды v. Сумма вкладов (vᵀGv) vvᵀ без перекрёстных членов."""
+    """Суммируем независимые интерфейсы. Одна высота действует по обе стороны каждой границы."""
+    if probes.ndim == 3:
+        # B = Qᵀ diag(D) Q. Сначала свёртка по k, затем B X B на каждом интерфейсе.
+        incoming = np.einsum("ij,jnpq->inpq", weights, g)
+        result = np.zeros_like(incoming)
+        for b, value in zip(probes, strength, strict=True):
+            result += value*(b @ incoming @ b)
+        return result
     local = np.einsum("...si,si->...s", probes @ g, probes)
     total = np.einsum("ij,jns->ins", weights, local)*strength
     return probes.T @ (total[..., None]*probes)
@@ -93,7 +101,16 @@ def _alloy(p, raw, widths):
     return volume*contrast**2*fraction*(1-fraction)/widths
 
 
-def _interfaces(p, raw, x, widths, frame):
+def _interface_products(p, raw, x, widths):
+    """В координатах √δ·ψ линейно интерполируем произведение двух огибающих."""
+    z, strength, _ = _interface_parameters(p, raw)
+    _require(len(z) > 0 and np.all(widths > 0) and np.all(np.diff(x) > 0), "BDD IFR spatial support")
+    # На шве берём первую ячейку, как для исходного зонда.
+    hats = np.stack([np.interp(z, x, col) for col in np.eye(len(x))], axis=1)
+    return np.sqrt(strength)[:, None]*hats/widths
+
+
+def _interface_parameters(p, raw):
     edges = np.array([_unit(row["conduction_band_edge"], "eV") for row in raw["layers"]])
     jump = edges-np.roll(edges, 1)
     delta = _unit(raw["interface_roughness_height"], "m")/p["L0_m"]
@@ -101,6 +118,15 @@ def _interfaces(p, raw, x, widths, frame):
     _require(delta >= 0 and length > 0, "Matsubara IFR length")
     strength = np.pi*(delta*length*jump[jump != 0]/p["E0_eV"])**2
     z = _values(p["interfaces_nm"], strength.shape)/(1e9*p["L0_m"])
+    return z, strength, length
+
+
+def _interfaces(p, raw, x, widths, frame):
+    z, strength, length = _interface_parameters(p, raw)
+    if "ifr_vertex" in p:
+        _require(p["ifr_vertex"] == "local_product", "BDD IFR vertex")
+        d = _interface_products(p, raw, x, widths)
+        return frame.T @ (d[..., None]*frame), np.ones(len(d)), length
     # interp берёт значение первой ячейки на шве z=0. Внутренние грани
     # интерполируют амплитуду огибающей, а не уже возведённую в квадрат.
     probes = np.stack([np.interp(z, x, col) for col in (frame/np.sqrt(widths[:, None])).T], axis=1)
@@ -338,6 +364,7 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
     from .equilibrium_matsubara import _relative
 
     rule = _impurity_mode(cfg, p)
+    _ifr_vertex(cfg, p)
     # Адаптивные панели зависят от матрицы канала. Требуется независимое
     # воспроизведение узлов, одной оценки ошибки в паспорте недостаточно.
     _require("angular_tolerance" not in cfg and p["angular_method"] == "uniform",

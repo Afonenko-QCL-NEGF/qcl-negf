@@ -7,7 +7,7 @@ import re
 import tomllib
 
 from .commits import safe_path
-from .equilibrium import _impurity_mode, _read_modes, _require, _same
+from .equilibrium import _ifr_vertex, _impurity_mode, _read_modes, _require, _same
 from .equilibrium_bdd_chain import _complex_flux
 from .equilibrium_bdd_free_zero import repeated_zero, zero_rule
 from .equilibrium_bdd_history import AMPS, BALANCE, check_bridge, field_history
@@ -252,6 +252,7 @@ def checkpoint(root, t, cfg, files, restart):
     for key in _PASSPORT:
         _require(identical(source["passport"][key], t["passport"][key]), "BDD restart "+key)
     _impurity_mode(cfg, source["passport"])
+    _ifr_vertex(cfg, source["passport"])
     before = source["matsubara"]["continuation"]
     _require(before["checkpoint"] is True and before["checkpoint_sha256"] == b["checkpoint_sha256"],
              "BDD restart checkpoint")
