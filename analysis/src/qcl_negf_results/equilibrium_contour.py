@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .equilibrium import _E, _KB, _gauss_flux, _require, _same, _values
+from .equilibrium import _E, _KB, _gauss_flux, _impurity_model, _require, _same, _values
 from .equilibrium_matsubara import _central, _minimum, _poisson, _relative
 from .equilibrium_matsubara_sources import _acoustic, _alloy, _elastic, _optical, _sites, operator_source
 
@@ -75,6 +75,7 @@ def _fermi(x):
 
 def _vertices(p, cfg, measure, frame, kt, stride, *, source=None):
     """Фиксированные ядра двух линий. Входное кольцо взвешивается один раз."""
+    _impurity_model(cfg, p)
     raw = p["resolved_physics"]["physical"]
     edges, _, step, wk = measure
     scale = p["L0_m"]*1e9

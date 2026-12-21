@@ -66,6 +66,49 @@ def _impurity_mode(cfg, p):
     return cfg[key]
 
 
+def _periodic_screening(p):
+    """Вернуть период в м и λ в м⁻¹ из физики входа независимо от экранов II и LO."""
+    if "impurity_model" not in p and "impurity_debye_nm_inv" not in p:
+        return None
+    value = p.get("impurity_debye_nm_inv")
+    _require(p.get("impurity_model") == "periodic_debye" and type(value) is float
+             and math.isfinite(value) and value > 0, "BDD impurity passport")
+    raw = p["resolved_physics"]["physical"]
+    lengths = [_unit(layer["thickness"], "m") for layer in raw["layers"]]
+    fraction = raw["ionization_fraction"]
+    dielectric = raw["static_relative_permittivity"]
+    temperature = _unit(raw["lattice_temperature"], "K")
+    density = _unit(raw["donor_sheet_density"], "m^-2")
+    _require(type(fraction) in (float, int) and 0 < fraction <= 1
+             and type(dielectric) in (float, int) and math.isfinite(dielectric) and dielectric > 0
+             and lengths and min(lengths) > 0 and temperature > 0 and density > 0,
+             "BDD impurity Debye inputs")
+    period = math.fsum(lengths)
+    screening = math.sqrt(_E**2*(density*fraction/period)/(_EPS0*dielectric*_KB*temperature))
+    _same(value, screening*1e-9, "BDD impurity Debye screening")
+    return period, screening
+
+
+def _impurity_model(cfg, p):
+    """В карточке задаётся только модель. Значение λ появляется в паспорте."""
+    _require("impurity_debye_nm_inv" not in cfg, "BDD impurity screening override")
+    if _periodic_screening(p) is None:
+        _require("impurity_model" not in cfg, "BDD impurity model without passport")
+        return {}
+    _require("matsubara_grid" in cfg and cfg.get("impurity_model") == "periodic_debye",
+             "BDD impurity model card")
+    return {k: p[k] for k in ("impurity_model", "impurity_debye_nm_inv")}
+
+
+def _impurity_witness(record, fields, label, *, axis=False):
+    """Метки одной сборки переносятся без повторного округления λ."""
+    names = (("model", "debye_nm_inv") if axis else ("impurity_model", "impurity_debye_nm_inv"))
+    for key, name in zip(("impurity_model", "impurity_debye_nm_inv"), names, strict=True):
+        _require((name in record) == (key in fields)
+                 and (key not in fields or (type(record[name]) is type(fields[key]) and record[name] == fields[key])),
+                 "BDD impurity "+label+"."+name)
+
+
 def _ifr_vertex(cfg, p):
     """Старые карточки и паспорта хранят амплитудный вариант без ключа."""
     if "ifr_vertex" not in cfg and "ifr_vertex" not in p:
@@ -198,6 +241,7 @@ def _acoustic(cfg, p, *, planned=False):
 
 def _measure(cfg, p, *, planned=False, unresolved=False):
     _impurity_mode(cfg, p)
+    _impurity_model(cfg, p)
     _ifr_vertex(cfg, p)
     physics = p["resolved_physics"]
     raw, scales = physics["physical"], physics["scales"]

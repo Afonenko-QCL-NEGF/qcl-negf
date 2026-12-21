@@ -15,6 +15,8 @@ from .equilibrium import (
     _M0,
     _gauss_flux,
     _impurity_mode,
+    _impurity_model,
+    _impurity_witness,
     _read_modes,
     _require,
     _same,
@@ -387,6 +389,7 @@ def _pair(p, u, profile, raw, row):
 def _options(t, cfg, p):
     _impurity_mode(cfg, p)
     b = t["matsubara"]
+    _impurity_witness(b, _impurity_model(cfg, p), "thermal")
     _require(cfg["matsubara_grid"] in _GRIDS and b["grid"] == cfg["matsubara_grid"]
              and type(cfg.get("matsubara_compress", False)) is bool, "Matsubara options")
     for key in ("periods", "bdd_periods", "rank", "modes", "rings", "free_steps",

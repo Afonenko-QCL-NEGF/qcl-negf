@@ -57,10 +57,12 @@ def identities(t):
     model["LA"] = {k: p["acoustic"][k] for k in ("model", "vertex", "cutoff_meV")}
     if "ifr_vertex" in p:
         model["ifr_vertex"] = p["ifr_vertex"]
+    if "impurity_model" in p:
+        model["impurity_model"] = p["impurity_model"]
     if p.get("donor_profile") == "layer":
         model["donor_profile"] = "layer"
     exclude = {"study", "donor_center_nm", "roughness", "la_vertex", "la_cutoff_meV", "ifr_vertex",
-               "donor_profile", "dump_modes", "dump_sources"}
+               "donor_profile", "impurity_model", "dump_modes", "dump_sources"}
     algorithm = {k: v for k, v in t["configuration"].items() if k not in exclude}
     return dict(input=t["input_sha256"], model=_digest(model), algorithm=_digest(algorithm),
                 implementation=_digest(t["source_identity"]))

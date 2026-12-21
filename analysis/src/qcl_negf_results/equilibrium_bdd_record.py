@@ -56,7 +56,7 @@ def _identity(t):
     axes = {"cells", "faces_nm", "error_nm", "tolerance_nm", "donor_cells_cm2", "donor_centroid_nm",
             "radial_method", "radial_weights", "k_nm_inv", "lo_steps", "width_meV", "energy_meV",
             "projection_loss", "longitudinal_quadrature", "lo_longitudinal", "impurity_radial",
-            "acoustic"}
+            "acoustic", "impurity_debye_nm_inv"}
     la_axis = {"workers", "active", "step", "shifts", "emission", "absorption", "nangle", "order",
                "phase_limit"}
     physics = {k: v for k, v in p.items() if k not in axes}

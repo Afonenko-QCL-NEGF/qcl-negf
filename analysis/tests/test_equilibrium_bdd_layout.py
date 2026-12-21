@@ -161,11 +161,9 @@ def test_julia_implementation_digest():
     assert _digest(tomllib.loads(raw.decode())) == sample._sha(raw)
 
 
-def test_adaptive_plan_and_history(exported, tmp_path):
-    from qcl_negf_results.equilibrium_bdd_layout import _expect
-    from qcl_negf_results.equilibrium_bdd_quadrature import _history, _rules, verify_quadrature
+def _adaptive_plan(t):
+    from qcl_negf_results.equilibrium_bdd_quadrature import _rules
 
-    _, t, _, _, _ = _case(exported, tmp_path)
     cfg, layout = t["configuration"], t["bdd_layout"]
     cfg["bdd_quadrature"] = dict(controls=dict(ifr=dict(initial=4, maximum=8)))
     t["passport"]["acoustic"]["workers"] = 1
@@ -182,6 +180,17 @@ def test_adaptive_plan_and_history(exported, tmp_path):
         rank=3, nz=3, nk=2, ne=13, step=axes["la"]["step"], stride=3, cutoff_meV=cfg["la_cutoff_meV"],
         groups=2, max_bytes=2**63-1, bytes=dict(static=10, acoustic=20, imaginary=30, required_bytes=60),
         required_bytes=60, fits=True)
+    return plan
+
+
+def test_adaptive_plan_and_history(exported, tmp_path):
+    from qcl_negf_results.equilibrium_bdd_layout import _expect
+    from qcl_negf_results.equilibrium_bdd_quadrature import _history, _rules, verify_quadrature
+
+    _, t, _, _, _ = _case(exported, tmp_path)
+    plan = _adaptive_plan(t)
+    cfg, layout = t["configuration"], t["bdd_layout"]
+    options, rules = plan["options"], plan["controls"]
     assert verify_quadrature(t, planned=True, expect=_expect)["unchecked_source_digests"] == []
     layout["widths_L0"][0] += 1.e-14
     with pytest.raises(ValueError, match="digest widths"):

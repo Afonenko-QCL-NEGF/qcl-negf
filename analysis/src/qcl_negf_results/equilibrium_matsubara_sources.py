@@ -14,6 +14,8 @@ from .equilibrium import (
     _KB,
     _ifr_vertex,
     _impurity_mode,
+    _impurity_model,
+    _periodic_screening,
     _require,
     _same,
     _unit,
@@ -133,6 +135,28 @@ def _interfaces(p, raw, x, widths, frame):
     return probes, strength, length
 
 
+def _periodic_covariance(q, transfer, screening, separation, dose, scale):
+    """Прямые потенциалы от одного слоя и его соседей в метрах.
+
+    Дальние независимые образы продолжают ряд ковариаций с множителем
+    exp(−2QL). Для каждого соседа сохраняем все координаты доноров.
+    """
+    period, inverse_length = screening
+    wave = np.hypot(q, inverse_length)
+    weights = np.full(len(q), 1./len(q)) if transfer is None else transfer
+    amplitude = (scale/wave)*np.sqrt(weights)
+    tail = amplitude/np.sqrt(-np.expm1(-2*period*wave))
+    result = np.zeros((len(separation), len(separation)))
+    for offset, factor in ((0., amplitude), (-period, tail), (period, tail)):
+        vertices = np.exp(-wave[:, None, None]*abs(separation-offset))
+        vertices *= np.sqrt(dose)
+        vertices *= factor[:, None, None]
+        matrix = vertices.swapaxes(0, 1).reshape(len(separation), -1)
+        result += matrix @ matrix.T
+    _require(np.isfinite(result).all(), "BDD periodic impurity covariance")
+    return result
+
+
 def _elastic(p, raw, x, widths, frame, k, angles, *, source=None):
     angles = (source or {}).get("quadrature", {}).get("ifr", angles)
     probes, strength, length = _interfaces(p, raw, x, widths, frame)
@@ -141,10 +165,18 @@ def _elastic(p, raw, x, widths, frame, k, angles, *, source=None):
     dose = _values(p["donor_cells_cm2"], x.shape)*1e4*p["L0_m"]**2
     sites = np.flatnonzero(dose)
     _require(len(sites) and np.all(dose >= 0), "Matsubara donor support")
-    dist = abs(x[:, None] - x[sites])
+    periodic = _periodic_screening(p)
     strength_ii = _E/(2*_EPS0*raw["static_relative_permittivity"]*p["E0_eV"]*p["L0_m"])
-    screening = p["q_s_nm_inv"]*1e9*p["L0_m"]
-    _require(screening > 0 and strength_ii > 0, "Matsubara II screening")
+    _require(strength_ii > 0, "Matsubara II strength")
+    if periodic is None:
+        dist = abs(x[:, None] - x[sites])
+        screening = p["q_s_nm_inv"]*1e9*p["L0_m"]
+        _require(screening > 0, "Matsubara II screening")
+    else:
+        dist = (x[:, None]-x[sites])*p["L0_m"]
+        dose_si = np.asarray(p["donor_cells_cm2"])[sites]*1e4
+        _same(math.fsum(widths)*p["L0_m"], periodic[0], "Matsubara impurity period")
+        _same(math.fsum(dose_si), p["sheet_cm2"]*1e4, "Matsubara impurity dose")
     weights = np.empty((len(k), len(k)))
     impurity = np.empty((*weights.shape, len(x), len(x)))
     mode = p.get("impurity_radial", "node")
@@ -165,6 +197,10 @@ def _elastic(p, raw, x, widths, frame, k, angles, *, source=None):
         elif order is not None and k[i]*k[j] != 0:
             q = np.hypot(k[i]-k[j], 2*math.sqrt(k[i]*k[j])*sine)
             transfer = angular
+        if periodic is not None:
+            impurity[i, j] = impurity[j, i] = _periodic_covariance(
+                q/p["L0_m"], transfer, periodic, dist, dose_si, strength_ii)
+            continue
         amplitude = np.exp(-q[:, None, None]*dist)*np.sqrt(dose[sites])
         amplitude *= (strength_ii/(q+screening))[:, None, None]
         if transfer is not None:
@@ -364,6 +400,7 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
     from .equilibrium_matsubara import _relative
 
     rule = _impurity_mode(cfg, p)
+    model = _impurity_model(cfg, p)
     _ifr_vertex(cfg, p)
     # Адаптивные панели зависят от матрицы канала. Требуется независимое
     # воспроизведение узлов, одной оценки ошибки в паспорте недостаточно.
@@ -424,6 +461,7 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
     return {"checked_channels": _CHANNELS.copy(), "unchecked_channels": [],
             **({"impurity_angular_order": order} if order is not None else {}),
             **({"impurity_radial": rule} if "impurity_radial" in cfg else {}),
+            **model,
             "channel_residuals": residuals, "channel_block_max": peaks,
             "channel_limit": _CHANNEL_LIMIT, "block_limit": _BLOCK_LIMIT,
             **({"fixed_point_residuals": fixed} if applied is not None else {}),

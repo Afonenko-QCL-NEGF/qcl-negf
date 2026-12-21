@@ -7,7 +7,9 @@ import re
 import tomllib
 
 from .commits import safe_path
-from .equilibrium import _donor_profile, _ifr_vertex, _impurity_mode, _read_modes, _require, _same
+from .equilibrium import (
+    _donor_profile, _ifr_vertex, _impurity_mode, _impurity_model, _impurity_witness, _read_modes, _require, _same,
+)
 from .equilibrium_bdd_chain import _complex_flux
 from .equilibrium_bdd_free_zero import repeated_zero, zero_rule
 from .equilibrium_bdd_history import AMPS, BALANCE, check_bridge, field_history
@@ -252,6 +254,10 @@ def checkpoint(root, t, cfg, files, restart):
     for key in _PASSPORT:
         _require(identical(source["passport"][key], t["passport"][key]), "BDD restart "+key)
     _impurity_mode(cfg, source["passport"])
+    markers = _impurity_model(cfg, t["passport"])
+    _impurity_witness(source["passport"], markers, "restart passport")
+    _impurity_witness(source["matsubara"], markers, "restart thermal")
+    _impurity_witness(source.get("bdd_applied", {}), markers, "restart applied")
     _ifr_vertex(cfg, source["passport"])
     _donor_profile(cfg, source["passport"])
     before = source["matsubara"]["continuation"]

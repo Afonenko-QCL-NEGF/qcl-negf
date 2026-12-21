@@ -7,7 +7,10 @@ import tomllib
 
 import numpy as np
 
-from .equilibrium import _E, _EPS, _HBAR, _KB, _card, _donor_profile, _ifr_vertex, _measure, _require, _unit
+from .equilibrium import (
+    _E, _EPS, _HBAR, _KB, _card, _donor_profile, _ifr_vertex, _impurity_model, _impurity_witness,
+    _measure, _require, _unit,
+)
 from .equilibrium_bdd_checkpoint import identical, mass_guard, source_identity
 from .equilibrium_bdd_identity import identities
 from .equilibrium_bdd_mesh import resolve_cells
@@ -92,6 +95,8 @@ def _axes(cfg, p, measure):
     impurity = dict(method=cfg.get("impurity_radial", "node"))
     if impurity["method"] == "cell_pair":
         impurity.update(order=24)
+    if "impurity_model" in cfg:
+        impurity.update(model=cfg["impurity_model"], debye_nm_inv=p["impurity_debye_nm_inv"])
     return dict(origin="E_ref", energy_unit="E0", wavenumber_unit="inverse_L0",
                 energy=dict(nodes=np.asarray(p["energy_meV"])/(1e3*p["E0_eV"]),
                             grid_weights=_trapezoid(ne, step), cell_weights=np.full(ne, step),
@@ -142,6 +147,13 @@ def _settings(cfg, given, axes):
 
 def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
     s, axes = layout["settings"], layout["axes"]
+    if "impurity_model" in cfg:
+        model = cfg["impurity_model"]
+        _require(schema == _CURRENT_SCHEMA and given.get("impurity_model") == model == "periodic_debye",
+                 "BDD impurity model card")
+        s["impurity_model"] = dict(requested=model, derived=model, applied=model, unit="model",
+                                   source="card", stage="impurity", reason="resolved")
+        layout["channels"]["impurity"]["model"] = model
     if "donor_profile" in cfg:
         profile = _donor_profile(cfg, p)
         _require(schema == _CURRENT_SCHEMA and given.get("donor_profile") == profile, "BDD donor profile card")
@@ -227,8 +239,12 @@ def verify_layout(t, given, measure, files=None):
     """В плане нет измеренных осей. Старая выгрузка читается без реконструкции нового формата."""
     planned = files is None
     keys = {"bdd_layout", "identities", "bdd_applied"} & t.keys()
+    markers = _impurity_model(t.get("configuration", {}), t.get("passport", {}))
+    if not planned:
+        stopped = t.get("matsubara", {}).get("status") == "quadrature_unresolved"
+        _impurity_witness(t.get("matsubara", {}), {} if stopped else markers, "thermal")
     if not keys and not planned:
-        _require(not ({"ifr_vertex", "donor_profile"} & t.get("configuration", {}).keys()),
+        _require(not ({"ifr_vertex", "donor_profile", "impurity_model"} & t.get("configuration", {}).keys()),
                  "BDD model layout required")
         return None
     expected = {"bdd_layout", "identities"} if planned else {"bdd_layout", "identities", "bdd_applied"}
@@ -237,6 +253,9 @@ def verify_layout(t, given, measure, files=None):
     source_identity(t)
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
+    if markers:
+        _require(saved["schema"] == _CURRENT_SCHEMA, "BDD impurity layout version")
+    _impurity_witness(saved["axes"]["impurity"], markers, "axes", axis=True)
     if "donor_profile" in cfg:
         _require(saved["schema"] == _CURRENT_SCHEMA, "BDD donor profile layout version")
     if _ifr_vertex(cfg, p) == "local_product":
@@ -272,7 +291,7 @@ def verify_layout(t, given, measure, files=None):
     axes = layout["axes"]
     out = dict(schema=saved["schema"], identities=t["identities"], dimensions=dim, planned=planned,
                working_nodes=layout["settings"]["working_nodes"]["applied"],
-               pad=layout["settings"]["pad"]["applied"], shift=axes["shift"])
+               pad=layout["settings"]["pad"]["applied"], shift=axes["shift"], **markers)
     if adaptive:
         out["quadrature"] = verify_quadrature(t, planned=planned, expect=_expect)
     if planned:
@@ -282,10 +301,11 @@ def verify_layout(t, given, measure, files=None):
     if t["matsubara"]["status"] == "quadrature_unresolved":
         _require(set(actual) == {"quadrature"}, "BDD unresolved quadrature operators")
         return out
+    _impurity_witness(actual, markers, "applied")
     a = p["acoustic"]
     applied = dict(rank=cfg["rank"], periods=cfg["bdd_periods"], maximum_mode_loss=p["projection_loss"],
                    nangle=a["nangle"], order=a["order"], la_groups=len(a["emission"]),
-                   active_la=a["active"], moment=files["matsubara_moment"])
+                   active_la=a["active"], moment=files["matsubara_moment"], **markers)
     _require(t["matsubara"].get("ifr_vertex") == cfg.get("ifr_vertex"), "BDD thermal IFR marker")
     if "ifr_vertex" in cfg:
         applied["interface_products"] = _interface_products(

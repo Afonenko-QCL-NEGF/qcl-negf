@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .equilibrium import _require, _same
+from .equilibrium import _impurity_model, _impurity_witness, _require, _same
 from .equilibrium_annular import annular_faces
 from .equilibrium_bdd_checkpoint import _digest, identical
 
@@ -66,6 +66,12 @@ def _plan(t, plan, expect):
                    impurity_radial=cfg.get("impurity_radial", "node"), grid=cfg["matsubara_grid"], **(defaults | extra))
     if "ifr_vertex" in cfg:
         options["ifr_vertex"] = cfg["ifr_vertex"]
+    markers = _impurity_model(cfg, p)
+    if markers:
+        options["impurity_model"] = markers["impurity_model"]
+    key = "impurity_debye_nm_inv"
+    _require((key in plan["axes"]) == bool(markers) and "impurity_model" not in plan["axes"] and
+             (not markers or identical(plan["axes"][key], markers[key])), "BDD quadrature impurity screening")
     expect(plan["options"], options, "quadrature.options")
     rules = _rules(options, cfg)
     expect(plan["controls"], rules, "quadrature.controls")
@@ -158,6 +164,10 @@ def _axes(q, t, orders, expect):
         faces = annular_faces(layout["k"]["nodes"], layout["k"]["weights"])
         expected["impurity"] = dict(method="cell_pair", faces=faces, rule=dict(nodes=nodes, weights=weights),
                                     panels="tangencies_and_endpoints")
+    markers = _impurity_model(t["configuration"], p)
+    _impurity_witness(axes["impurity"], markers, "quadrature", axis=True)
+    if markers:
+        expected["impurity"].update(model=markers["impurity_model"], debye_nm_inv=markers["impurity_debye_nm_inv"])
     a = p["acoustic"]
     n = orders["la_angle"]
     nodes, weights = np.polynomial.legendre.leggauss(orders["la_qz"])

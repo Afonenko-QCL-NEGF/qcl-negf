@@ -320,7 +320,8 @@ def _operator_bytes(t, src, nk):
     _require(type(workers) is int and workers > 0, "BDD cutoff operator threads")
     _, estimate = operator_storage(
         z, r, nk, ne, groups, workers, interfaces, qz, angle, len(src["matsubara"]["indices"]), cfg["matsubara_grid"],
-        local_product=cfg.get("ifr_vertex") == "local_product"
+        local_product=cfg.get("ifr_vertex") == "local_product",
+        periodic_debye=cfg.get("impurity_model") == "periodic_debye"
     )
     return estimate["required_bytes"]
 
