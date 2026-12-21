@@ -97,7 +97,8 @@ function _bdd_tail_operator(point,geo,problem,panels,report,max_bytes)
     haskey(cfg,"ifr_vertex") && (options = (;options...,ifr_vertex=Symbol(cfg["ifr_vertex"])))
     plan = _bdd_quadrature_plan(cfg,grid,a,workers)
     size_plan = isnothing(plan) ?
-        LinkedCore.linked_bdd_quadrature_plan(point.p,point.s,g,base;options...,max_depth=0) : plan
+        LinkedCore.linked_bdd_quadrature_plan(point.p,point.s,g,base;
+            options...,_bdd_impurity_options(cfg)...,max_depth=0) : plan
     bytes = size_plan.required_bytes
     bytes<=max_bytes || return (;kernel=nothing,status=:budget,bytes)
     if !isnothing(plan)
@@ -107,7 +108,7 @@ function _bdd_tail_operator(point,geo,problem,panels,report,max_bytes)
         return (;build.kernel,bytes)
     end
     kernel = _linked_kernels(point.p,point.s,g,point.profiles,geo.local_frame,base,
-        point.quadrature;options.roughness,options.impurity_radial,
+        point.quadrature;options.roughness,options.impurity_radial,_bdd_impurity_options(cfg)...,
         ifr_vertex=Symbol(get(cfg,"ifr_vertex","amplitude"))).kernel
     la = LinkedCore.linked_inelastic_la(point.p,point.s,g,geo.local_frame;
         max_bytes,options.cutoff,options.vertex,a.nangle,a.order,a.phase_limit,workers)

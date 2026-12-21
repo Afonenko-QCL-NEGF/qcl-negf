@@ -23,6 +23,10 @@ function _equilibrium_admission(input,destination; la_storage=nothing,la_guard_s
     vertices = input.options.packed_vertices ?
         8r^4*nk*(nk+1) + 16(nz*r^2 + threads*(nz^2+nz*r^2+r^4)) : 0
     quadrature = _linked_quadrature_bytes(nz,r,cfg["angles"],cfg["qz_nodes"],input.quadrature)
+    if haskey(cfg,"impurity_model") && !haskey(cfg,"bdd_quadrature")
+        # Два дополнительных столбца Грама, координаты, дозы и их корни.
+        quadrature += 40nz
+    end
     dump = cfg["dump_modes"] ? 64modes^2*ne*nk + 16(nz*np*modes+nz*r+(nz+1)*nk+ne+nk) : 0
     history = big(cfg["max_dress"])*max(1,cfg["poisson_steps"])
     summary = 4big(2)^20 + 1024history + 128(ne+nz+nk+cfg["qz_nodes"]) +

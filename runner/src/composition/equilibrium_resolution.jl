@@ -40,7 +40,10 @@ function _bdd_quadrature_plan(cfg,point,a,workers)
         vertex=Symbol(a.vertex),a.nangle,a.order,a.phase_limit,workers,
         roughness=Symbol(cfg["roughness"]),lo_longitudinal=point.quadrature.lo_longitudinal,
         impurity_radial=Symbol(get(cfg,"impurity_radial","node")),grid=Symbol(cfg["matsubara_grid"]),
-        controls,options...)
+        controls,options...,_bdd_impurity_options(cfg)...)
+    get(plan.options,:impurity_model,:single_2d)===Symbol(get(cfg,"impurity_model","single_2d")) &&
+        get(plan.axes,:impurity_debye_nm_inv,nothing)===get(point.witness,"impurity_debye_nm_inv",nothing) ||
+        throw(ArgumentError("changed impurity model in BDD quadrature plan"))
     get(plan.options,:ifr_vertex,:amplitude)===Symbol(get(cfg,"ifr_vertex","amplitude")) ||
         throw(ArgumentError("changed IFR vertex in BDD quadrature plan"))
     return plan

@@ -50,9 +50,10 @@ function _linked_quadrature_bytes(nz,r,angles,qz,options;lo=true)
 end
 
 function _linked_kernels(p,s,grids,profiles,frame,scattering,options;roughness,
-        impurity_radial=:node,ifr_vertex=:amplitude)
+        impurity_radial=:node,ifr_vertex=:amplitude,impurity_model=:single_2d)
     extra = options.lo_longitudinal === :continuum ? (;lo_longitudinal=:continuum) : (;)
     impurity_radial === :node || (extra = (;extra...,impurity_radial))
+    impurity_model === :single_2d || (extra = (;extra...,impurity_model))
     ifr_vertex === :amplitude || (extra = (;extra...,ifr_vertex))
     return LinkedCore.linked_reference_kernels(p,s,grids,profiles,frame,scattering;
         roughness,angular_tolerance=options.angular_tolerance,angular_depth=options.angular_depth,

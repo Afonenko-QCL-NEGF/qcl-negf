@@ -155,6 +155,10 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         input = _equilibrium_card(abspath(card))
         input.digest==report["input_sha256"] || throw(ArgumentError("changed card"))
         point = _equilibrium_point(input)
+        for key in ("donor_profile","impurity_model","impurity_debye_nm_inv","impurity_radial","ifr_vertex")
+            get(point.witness,key,nothing)===get(report["passport"],key,nothing) ||
+                throw(ArgumentError("changed replay input $key"))
+        end
         for key in ("study_sha256","device_sha256","resolved_physics","faces_nm",
                 "interfaces_nm","required_faces_nm","donor_cells_cm2","sheet_cm2",
                 "spin","k_nm_inv","radial_weights","lo_meV","E0_eV","L0_m","lattice_K","lo_K","cells")

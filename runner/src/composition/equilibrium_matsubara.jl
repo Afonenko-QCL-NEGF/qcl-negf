@@ -2,12 +2,21 @@
 # продолжение в поле по одному совпадению μ и профиля не выдаётся.
 const _MATSUBARA_KEYS = ("matsubara_grid","bdd_periods","interface_count","matsubara_compress",
     "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","ifr_vertex",
-    "donor_profile")
+    "donor_profile","impurity_model")
 _is_matsubara(cfg) = haskey(cfg,"matsubara_grid")
 
 _bdd_product_available() = isdefined(LinkedCore,:linked_bdd_quadrature_plan) &&
     hasmethod(LinkedCore.linked_bdd_quadrature_plan,Tuple{Any,Any,Any,Any},(:ifr_vertex,)) &&
     hasmethod(LinkedCore.linked_reference_kernels,Tuple{Any,Any,Any,Any,Any,Any},(:ifr_vertex,))
+
+_bdd_debye_available() = isdefined(LinkedCore,:linked_impurity_debye_nm_inv) &&
+    hasmethod(LinkedCore.linked_bdd_axes,Tuple{Any,Any,Any},(:impurity_model,)) &&
+    hasmethod(LinkedCore.linked_bdd_quadrature_plan,Tuple{Any,Any,Any,Any},(:impurity_model,)) &&
+    hasmethod(LinkedCore.linked_reference_kernels,Tuple{Any,Any,Any,Any,Any,Any},(:impurity_model,))
+
+# Отсутствие ключа сохраняет контракт Solver прежней ревизии.
+_bdd_impurity_options(cfg) = haskey(cfg,"impurity_model") ?
+    (;impurity_model=Symbol(cfg["impurity_model"])) : (;)
 
 function _bdd_ifr_marker(cfg,state)
     if haskey(cfg,"ifr_vertex")
@@ -19,12 +28,32 @@ function _bdd_ifr_marker(cfg,state)
     return (;)
 end
 
+function _bdd_model_marker(report,state)
+    cfg = report["configuration"]
+    marker = _bdd_ifr_marker(cfg,state)
+    if haskey(cfg,"impurity_model")
+        q = report["passport"]["impurity_debye_nm_inv"]
+        get(state,:impurity_model,nothing)===:periodic_debye &&
+            get(state,:impurity_debye_nm_inv,nothing)===q ||
+            throw(ArgumentError("changed periodic impurity model or Debye wave number"))
+        return (;marker...,impurity_model=:periodic_debye,impurity_debye_nm_inv=q)
+    end
+    (haskey(state,:impurity_model) || haskey(state,:impurity_debye_nm_inv)) &&
+        throw(ArgumentError("unexpected periodic impurity marker"))
+    return marker
+end
+
 function _equilibrium_matsubara_options(cfg)
     any(k->haskey(cfg,k),_MATSUBARA_KEYS) || return
     get(cfg,"matsubara_grid",nothing) in ("standard","refined") ||
         throw(ArgumentError("expected matsubara_grid = standard or refined"))
     get(cfg,"impurity_radial","node") in ("node","cell_pair") ||
         throw(ArgumentError("expected impurity_radial = node or cell_pair"))
+    if haskey(cfg,"impurity_model")
+        cfg["impurity_model"]=="periodic_debye" ||
+            throw(ArgumentError("expected impurity_model = periodic_debye"))
+        _bdd_debye_available() || throw(ArgumentError("loaded Solver lacks periodic_debye support"))
+    end
     get(cfg,"donor_profile","sheet") in ("sheet","layer") ||
         throw(ArgumentError("expected donor_profile = sheet or layer"))
     if get(cfg,"donor_profile","sheet")=="layer" && haskey(cfg,"bdd_refinement")
@@ -143,7 +172,7 @@ function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,re
     end
     report["mode_files"] = files
     report["mode_endian"] = Base.ENDIAN_BOM == 0x04030201 ? "little" : "big"
-    report["matsubara"] = _equilibrium_plain((;_bdd_ifr_marker(cfg,out)...,grid=cfg["matsubara_grid"],
+    report["matsubara"] = _equilibrium_plain((;_bdd_model_marker(report,out)...,grid=cfg["matsubara_grid"],
         interface_count=cfg["interface_count"],kT=thermal.thermal_energy,chain.periods,
         chain.hop,chain.left,chain.right,start="zero",out.indices,out.omega,out.bare_mu,
         out.profile,out.raw_profile,out.status,out.check,out.history,out.free_count,

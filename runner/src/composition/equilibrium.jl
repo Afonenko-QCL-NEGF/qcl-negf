@@ -262,7 +262,10 @@ function _equilibrium_point(input)
             abs(witness["donor_centroid_nm"]-cfg["donor_center_nm"]) <= tol ||
             throw(ArgumentError("donor layer dose or centroid differs from the card"))
     end
-    for key in ("impurity_radial","ifr_vertex","donor_profile")
+    if haskey(cfg,"impurity_model")
+        witness["impurity_debye_nm_inv"] = LinkedCore.linked_impurity_debye_nm_inv(p)
+    end
+    for key in ("impurity_radial","ifr_vertex","donor_profile","impurity_model")
         haskey(cfg,key) && (witness[key] = cfg[key])
     end
     if !isnothing(refined)
@@ -421,6 +424,7 @@ function _equilibrium_operators!(report,point)
         _equilibrium_la_witness!(kernel.la,a,report)
     else
         kernels = _linked_kernels(p,s,g,profiles,geo.local_frame,base,point.quadrature;
+            _bdd_impurity_options(cfg)...,
             ifr_vertex=Symbol(get(cfg,"ifr_vertex","amplitude")),
             roughness=Symbol(cfg["roughness"]),impurity_radial=Symbol(get(cfg,"impurity_radial","node")))
         kernel = elastic ? kernels.kernel :

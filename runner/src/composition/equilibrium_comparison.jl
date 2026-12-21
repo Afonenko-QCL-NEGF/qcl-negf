@@ -15,7 +15,7 @@ function _bdd_match_plan(plan,report)
         end
     end
     p = report["passport"]
-    for k in ("ifr_vertex","donor_profile","impurity_radial")
+    for k in ("ifr_vertex","donor_profile","impurity_radial","impurity_model","impurity_debye_nm_inv")
         get(p,k,nothing)==get(plan["passport"],k,nothing) ||
             throw(ArgumentError("BDD pair changed passport $k"))
     end

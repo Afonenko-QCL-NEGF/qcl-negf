@@ -153,8 +153,8 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
     report["solve_seconds"] = time()-t
     _equilibrium_publish(directory,report)
     function save(s)
-        _bdd_ifr_marker(cfg,s)
-        _bdd_ifr_marker(cfg,s.lower)
+        _bdd_model_marker(report,s)
+        _bdd_model_marker(report,s.lower)
         b["lower"] = _bdd_lower!(files,directory,s.lower)
         if isnothing(initial)
             _bdd_save_state!(files,directory,"prepared",s.prepared)
@@ -189,8 +189,8 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         grid=Symbol(cfg["matsubara_grid"]),free_steps=cfg["free_steps"],
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
         observe=progress,checkpoint=save,restart=initial,capture...)
-    _bdd_ifr_marker(cfg,z)
-    _bdd_ifr_marker(cfg,z.lower)
+    _bdd_model_marker(report,z)
+    _bdd_model_marker(report,z.lower)
     b["lower"] = _bdd_lower!(files,directory,z.lower)
     merge!(b,_equilibrium_plain((;z.rule,z.shift,z.voltage,z.status,z.history,z.free_count)))
     b["voltage_mV"] = z.voltage*1e3*thermal.energy_eV
@@ -283,7 +283,7 @@ function _bdd_checkpoint(directory,report;measurement=false)
     for k in ("bdd_layout","identities","input_sha256","configuration","channels","source_identity","execution_options")
         get(t,k,nothing)==report[k] || throw(ArgumentError("different restart $k"))
     end
-    for k in ("impurity_radial","ifr_vertex","donor_profile")
+    for k in ("impurity_radial","ifr_vertex","donor_profile","impurity_model","impurity_debye_nm_inv")
         get(t["passport"],k,nothing)==get(report["passport"],k,nothing) ||
             throw(ArgumentError("different BDD restart passport $k"))
     end
@@ -296,6 +296,12 @@ function _bdd_checkpoint(directory,report;measurement=false)
             throw(ArgumentError("different BDD restart passport $k"))
     end
     m = get(t,"matsubara",nothing)
+    for k in ("impurity_model","impurity_debye_nm_inv")
+        val = get(report["passport"],k,nothing)
+        get(get(t,"bdd_applied",Dict()),k,nothing)===val &&
+            (isnothing(m) || get(m,k,nothing)===val) ||
+            throw(ArgumentError("different BDD restart impurity marker $k"))
+    end
     isnothing(m) || get(m,"ifr_vertex",nothing)==get(cfg,"ifr_vertex",nothing) ||
         throw(ArgumentError("different BDD restart thermal IFR marker"))
     b = isnothing(m) ? nothing : get(m,"continuation",nothing)
@@ -366,6 +372,11 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
         return (;report=summary,used=i==1 ? array("contour_1_used") : nothing)
     end
     marker = haskey(m,"ifr_vertex") ? (;ifr_vertex=Symbol(m["ifr_vertex"])) : (;)
+    if haskey(m,"impurity_model")
+        marker = (;marker...,impurity_model=Symbol(m["impurity_model"]),
+            impurity_debye_nm_inv=m["impurity_debye_nm_inv"])
+    end
+    _bdd_model_marker(report,marker)
     out = (;marker...,status=:converged,potential=b["potential"],mu=b["mu"],omega=m["omega"],indices=m["indices"],
         moment=array("matsubara_moment"),G=array("matsubara_G"),used=array("matsubara_used"),
         contour=(;passed=true,rules=(line(1),line(2))))

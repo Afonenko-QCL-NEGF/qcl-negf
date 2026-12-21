@@ -15,7 +15,7 @@ function _bdd_layout(input,point,report)
         grid=Symbol(cfg["matsubara_grid"]),cutoff=a.cutoff_meV*u"meV",
         a.order,a.nangle,a.phase_limit,vertex=Symbol(a.vertex),longitudinal=method,
         impurity=Symbol(get(cfg,"impurity_radial","node")),periods=cfg["bdd_periods"],
-        stride=get(cfg,"field_stride",0))
+        stride=get(cfg,"field_stride",0),_bdd_impurity_options(cfg)...)
     dim = report["dimensions"]
     rows = Dict{String,Any}()
     function row(name,requested,derived,applied,unit,stage,reason;source="card")
@@ -87,6 +87,14 @@ function _bdd_layout(input,point,report)
             radial,axes.impurity.method),IFR=(;angular=:uniform,radial),
         alloy=(;angular=:local,radial))
     quadrature = _bdd_quadrature_plan(cfg,point,a,p["acoustic"]["workers"])
+    if haskey(cfg,"impurity_model")
+        model = String(axes.impurity.model)
+        model==p["impurity_model"]==cfg["impurity_model"] &&
+            axes.impurity.debye_nm_inv===p["impurity_debye_nm_inv"] ||
+            throw(ArgumentError("changed impurity screening on BDD axes"))
+        row("impurity_model",cfg["impurity_model"],model,model,"model","impurity","resolved")
+        channels = (;channels...,impurity=(;channels.impurity...,model))
+    end
     if haskey(cfg,"donor_profile")
         profile = p["donor_profile"]
         row("donor_profile",cfg["donor_profile"],profile,profile,"model","geometry","resolved")
@@ -119,9 +127,10 @@ function _bdd_identities(report)
     model = Dict(k=>p[k] for k in ("resolved_physics","donor_center_nm","roughness","spin","sheet_cm2"))
     model["LA"] = Dict(k=>p["acoustic"][k] for k in ("model","vertex","cutoff_meV"))
     haskey(p,"ifr_vertex") && (model["ifr_vertex"] = p["ifr_vertex"])
+    haskey(p,"impurity_model") && (model["impurity_model"] = p["impurity_model"])
     get(p,"donor_profile","sheet")=="layer" && (model["donor_profile"] = "layer")
     algorithm = Dict(k=>v for (k,v) in cfg if k ∉ ("study","donor_center_nm","roughness",
-        "la_vertex","la_cutoff_meV","ifr_vertex","donor_profile","dump_modes","dump_sources"))
+        "la_vertex","la_cutoff_meV","ifr_vertex","donor_profile","impurity_model","dump_modes","dump_sources"))
     return Dict("input"=>report["input_sha256"],"model"=>_bdd_digest(model),
         "algorithm"=>_bdd_digest(algorithm),"implementation"=>_bdd_digest(report["source_identity"]))
 end
@@ -130,6 +139,18 @@ function _bdd_applied!(report,chain,thermal)
     a = report["bdd_layout"]["axes"]
     p = thermal.problem
     applied = get!(report,"bdd_applied",Dict{String,Any}())
+    if haskey(report["configuration"],"impurity_model")
+        model = String(p.v.impurity_model)
+        q = p.v.impurity_debye_nm_inv
+        model==report["passport"]["impurity_model"]==a["impurity"]["model"] &&
+            q===report["passport"]["impurity_debye_nm_inv"]===a["impurity"]["debye_nm_inv"] &&
+            String(p.v.impurity_radial)==a["impurity"]["method"] ||
+            throw(ArgumentError("changed periodic impurity operator"))
+        applied["impurity_model"] = model
+        applied["impurity_debye_nm_inv"] = q
+    elseif hasproperty(p.v,:impurity_model) && p.v.impurity_model!==:single_2d
+        throw(ArgumentError("unexpected periodic impurity operator"))
+    end
     # Проверяем уже собранное ядро. Исходные амплитудные зонды в этой
     # модели остаются только при построении рамы.
     D = hasproperty(p.v,:interface_products) ? p.v.interface_products : nothing
