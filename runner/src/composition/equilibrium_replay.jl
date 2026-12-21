@@ -54,10 +54,62 @@ function _bdd_replay_output!(report,root,state,result)
     for k in (:charge,:currents,:transfer,:gauss,:changed,:profile,:U,:jump_error,:boundary)
         hasproperty(result,k) && (report[string(k)] = _equilibrium_plain(result[k]))
     end
+    if hasproperty(result,:annular)
+        _bdd_annular_output!(report,root,result)
+    end
+end
+
+function _bdd_annular_limit(control)
+    control isa Union{NamedTuple,AbstractDict} ||
+        throw(ArgumentError("expected an annular control table"))
+    isempty(control) && return 256
+    length(control)==1 && only(keys(control)) in (:max_dimension,"max_dimension") ||
+        throw(ArgumentError("only max_dimension controls the annular step"))
+    limit = only(values(control))
+    limit isa Int && limit>0 || throw(ArgumentError("invalid annular matrix limit"))
+    return limit
+end
+
+function _bdd_annular_plan!(report,plan)
+    replay = report["replay"]
+    n = (big(report["rule"]["length"])+2big(report["rule"]["pad"]))*report["dimensions"]["rings"]
+    memory = big(replay["required_memory_bytes"])+plan.required_bytes
+    disk = big(replay["required_disk_bytes"])+4*8n
+    memory<=report["environment"]["additional_safe_bytes"] ||
+        throw(ArgumentError("insufficient memory for the annular BDD step"))
+    disk<=report["environment"]["available_disk_bytes"] ||
+        throw(ArgumentError("insufficient disk for the annular BDD step"))
+    replay["annular_plan"] = _equilibrium_plain(plan)
+    replay["required_disk_bytes"] = Int(disk)
+    replay["required_memory_bytes"] = Int(memory)
+end
+
+function _bdd_annular_output!(report,root,q)
+    q.changed===:annular && q.physical_validation===:pending && iszero(q.transfer.amount) &&
+        report["replay"]["annular_plan"]==_equilibrium_plain(q.annular_plan) &&
+        q.annular_plan.max_dimension==q.annular.max_dimension ||
+        error("unexpected annular operation or changed plan")
+    methods = (:contacts,:positive,:full)
+    reasons = (:none,:small,:order,:breakdown,:dimension,:decomposition,:kinetic_skew)
+    (;lower,upper) = q.annular
+    n = report["rule"]["length"]+2report["rule"]["pad"]
+    size(lower)==(n,report["dimensions"]["rings"]) && !isempty(upper) &&
+        last(upper).passed && all(x->x.method in methods && x.fallback in reasons &&
+            x.reason===(x.method===:full ? :full : :tolerance) && 0<=x.closure<=1e-8,lower) ||
+        error("incomplete annular step")
+    # Порядок индексов совпадает с линией Solver, включая оба запаса.
+    code = (;method=map(a->Int(findfirst(==(a.method),methods)),lower),
+        order=map(a->a.order,lower),fallback=map(a->Int(findfirst(==(a.fallback),reasons)),lower),
+        closure=map(a->a.closure,lower))
+    for (key,array) in pairs(code)
+        name = "annular_"*string(key)
+        report["mode_files"][name] = _equilibrium_binary(root,name,array)
+    end
+    report["annular"] = _equilibrium_plain((;methods,reasons,upper,q.check))
 end
 
 function _bdd_replay_request!(report,mode,state,step,profile,operator,probes;compare_update=false)
-    mode in (:step,:poisson,:dyson,:integrate,:feedback,:basis,:tails,:joint) ||
+    mode in (:step,:annular,:poisson,:dyson,:integrate,:feedback,:basis,:tails,:joint) ||
         throw(ArgumentError("unknown BDD replay operation"))
     state in (:prepared,:used,:free) && (state===:free)==!isnothing(step) &&
         (isnothing(step) || (step isa Int && step>0)) && (!(mode in (:feedback,:basis,:tails)) || state===:prepared) ||
@@ -118,6 +170,10 @@ end
 Для `:basis`, `:tails` и `:joint` задайте в `control` лимит `max_bytes`
 и параметры проверки. Первые две операции измеряют нулевую опору.
 `:joint` сравнивает два шага энергии и два радиальных правила.
+`:annular` усредняет обе линии по площади при постоянной Σ внутри
+каждого кольца. Узлы теплового нуля и вершины рассеяния остаются
+прежними. Параметр `control.max_dimension` ограничивает размер
+матрицы при обращении на вещественной оси, по умолчанию 256.
 Режимы `:dyson` и `:integrate` не обновляют источники. Все результаты
 диагностические. При `check=true` результат не записывается.
 """
@@ -134,7 +190,8 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
     report["diagnostic_source"] = restart.diagnostic
     report["versions"] = _bdd_versions()
     controls = _bdd_replay_request!(report,mode,state,step,profile,operator,probes;compare_update)
-    audit = _bdd_audit_options(mode,control,report)
+    annular = mode===:annular ? _bdd_annular_limit(control) : nothing
+    audit = isnothing(annular) ? _bdd_audit_options(mode,control,report) : nothing
     if !isnothing(audit)
         report["replay"]["control"] = _equilibrium_plain(audit)
         report["replay"]["required_disk_bytes"] += audit.max_bytes
@@ -179,6 +236,13 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         report["mu"] = out.mu
         report["rule"] = _equilibrium_plain(initial.rule)
         report["shift"] = initial.shift
+        if !isnothing(annular)
+            isdefined(LinkedCore,:linked_bdd_annular_plan) ||
+                throw(ArgumentError("the pinned Solver lacks annular BDD replay"))
+            plan = LinkedCore.linked_bdd_annular_plan(problem,chain,initial.rule;
+                κ=point.g.κ,max_dimension=annular)
+            _bdd_annular_plan!(report,plan)
+        end
         panels = nothing
         if mode in (:basis,:tails)
             frequencies = mode===:basis ? (audit.frequency,) : audit.frequencies
@@ -206,6 +270,7 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
             writer = mode===:feedback ? _bdd_charge_writer(joinpath(root,"charge"),
                 summary,role,out.mu,problem.nz,problem.nk) : nothing
             callbacks = isnothing(writer) ? (;) : (;writer.observe_step,writer.spectrum)
+            isnothing(annular) || (callbacks = (;callbacks...,annular_limit=annular))
             if !isnothing(operator)
                 k = string(only(keys(operator)))
                 report["replacement"] = _equilibrium_binary(root,"replacement_"*k,only(values(operator)))

@@ -3,6 +3,51 @@ using Test, TOML, YAML
 import QCLNEGFRunner as R
 include("../support/equilibrium_pair.jl")
 
+@testset "План и запись диагностического шага по площади" begin
+    @test R._bdd_annular_limit((;))==256
+    @test R._bdd_annular_limit(Dict("max_dimension"=>1512))==1512
+    @test R._bdd_annular_limit((;max_dimension=32))==32
+    for bad in (true,0,-1,2.0)
+        @test_throws ArgumentError R._bdd_annular_limit((;max_dimension=bad))
+    end
+    @test_throws ArgumentError R._bdd_annular_limit((;max_dimension=64,fit=true))
+    @test_throws ArgumentError R._bdd_annular_limit((;order=128))
+    plan = (;method=:annular,max_dimension=256,required_bytes=400)
+    n = 2*(3+2)
+    report = Dict{String,Any}(
+        "rule"=>Dict("length"=>3,"pad"=>1),"dimensions"=>Dict("rings"=>2),
+        "replay"=>Dict{String,Any}("required_memory_bytes"=>300,"required_disk_bytes"=>200),
+        "environment"=>Dict("additional_safe_bytes"=>700,"available_disk_bytes"=>200+32n),
+        "mode_files"=>Dict{String,Any}())
+    for key in ("additional_safe_bytes","available_disk_bytes")
+        report["environment"][key] -= 1
+        @test_throws ArgumentError R._bdd_annular_plan!(report,plan)
+        report["environment"][key] += 1
+        @test !haskey(report["replay"],"annular_plan")
+    end
+    R._bdd_annular_plan!(report,plan)
+    @test report["replay"]["required_memory_bytes"]==700
+    @test report["replay"]["required_disk_bytes"]==200+32n
+    row = (;method=:contacts,order=12,reason=:tolerance,fallback=:none,closure=1.e-14)
+    lower = fill(row,5,2)
+    upper = [(;previous=32,order=64,passed=true)]
+    x = (;changed=:annular,physical_validation=:pending,transfer=(;amount=0.),
+        annular_plan=plan,annular=(;lower,upper,max_dimension=256),check=(;r_identity=0.))
+    mktempdir() do root
+        lower[3,1] = (;row...,method=:pending)
+        @test_throws ErrorException R._bdd_annular_output!(report,root,x)
+        lower[3,1] = (;row...,method=:positive,fallback=:kinetic_skew,order=32)
+        @test_throws ErrorException R._bdd_annular_output!(report,root,(;x...,transfer=(;amount=1.,)))
+        @test isempty(readdir(root))
+        R._bdd_annular_output!(report,root,x)
+        @test length(report["mode_files"])==4
+        @test report["mode_files"]["annular_order"]["shape"]==[5,2]
+        a = read!(joinpath(root,"annular_method.bin"),zeros(Int,5,2))
+        @test report["annular"]["methods"][a[3,1]]=="positive"
+        @test report["annular"]["methods"][a[1,2]]=="contacts"
+    end
+end
+
 @testset "Границы повторных измерений на сохранённой опоре" begin
     plan = Dict("environment"=>Dict("additional_safe_bytes"=>120,"required_memory_bytes"=>20,
             "available_disk_bytes"=>140),"replay"=>Dict("required_disk_bytes"=>40),
