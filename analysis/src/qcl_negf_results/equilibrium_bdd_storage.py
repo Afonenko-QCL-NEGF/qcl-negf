@@ -65,6 +65,9 @@ def _thermal(t, layout, la, poles, workers, threads):
     sources = 10*matrix
     dump = 2*matrix+8*(z*r+z*k+z-1+poles)
     bare = 8*(5*workers*chain**2+k*chain*(z+2))
+    if "matsubara_annular_order" in cfg:
+        cache = k*(chain*(z+1)+3*z*z+2*z*(r+2)+z)+z*r
+        bare += 16*cfg["matsubara_annular_order"]*cache
     changes = 8*(6*z*z+24*z*r*workers+32*workers*z*z*k)
     axes = 16*k*poles*(2*z+6*r*r)
     extra = 4*la["kernel"]+32*z*z*k*k+32*poles*poles*(3+groups)

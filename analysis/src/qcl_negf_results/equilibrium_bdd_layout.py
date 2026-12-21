@@ -147,6 +147,14 @@ def _settings(cfg, given, axes):
 
 def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
     s, axes = layout["settings"], layout["axes"]
+    if "matsubara_annular_order" in cfg:
+        from .equilibrium_matsubara_annular import annular_order
+
+        n = annular_order(cfg, p)
+        _require(schema == _CURRENT_SCHEMA and type(given.get("matsubara_annular_order")) is int
+                 and given["matsubara_annular_order"] == n, "BDD annular order card")
+        s["matsubara_annular_order"] = dict(requested=n, derived=n, applied=n, unit="nodes_per_ring",
+                                           source="card", stage="thermal", reason="resolved")
     if "impurity_model" in cfg:
         model = cfg["impurity_model"]
         _require(schema == _CURRENT_SCHEMA and given.get("impurity_model") == model == "periodic_debye",
@@ -244,7 +252,8 @@ def verify_layout(t, given, measure, files=None):
         stopped = t.get("matsubara", {}).get("status") == "quadrature_unresolved"
         _impurity_witness(t.get("matsubara", {}), {} if stopped else markers, "thermal")
     if not keys and not planned:
-        _require(not ({"ifr_vertex", "donor_profile", "impurity_model"} & t.get("configuration", {}).keys()),
+        markers = {"ifr_vertex", "donor_profile", "impurity_model", "matsubara_annular_order"}
+        _require(not (markers & t.get("configuration", {}).keys()),
                  "BDD model layout required")
         return None
     expected = {"bdd_layout", "identities"} if planned else {"bdd_layout", "identities", "bdd_applied"}
@@ -253,6 +262,8 @@ def verify_layout(t, given, measure, files=None):
     source_identity(t)
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
+    if "matsubara_annular_order" in cfg:
+        _require(saved["schema"] == _CURRENT_SCHEMA, "BDD annular order layout version")
     if markers:
         _require(saved["schema"] == _CURRENT_SCHEMA, "BDD impurity layout version")
     _impurity_witness(saved["axes"]["impurity"], markers, "axes", axis=True)

@@ -276,7 +276,15 @@ def _central(z, h, frame, sigma, ends, periods, *, isolated=False):
     return (full, err, r) if isolated else (full, err)
 
 
-def _invert(chain, potential, mu, omega, sigma, *, thermal=None, measure_grid=None):
+def _invert(chain, potential, mu, omega, sigma, *, thermal=None, measure_grid=None, radial=None):
+    if radial is not None:
+        from .equilibrium_matsubara_annular import invert_annular
+
+        return invert_annular(chain, potential, mu, omega, sigma, radial, thermal, measure_grid)
+    return _invert_points(chain, potential, mu, omega, sigma, thermal=thermal, measure_grid=measure_grid)
+
+
+def _invert_points(chain, potential, mu, omega, sigma, *, thermal=None, measure_grid=None, moments=None):
     """Проекция Дайсона и при необходимости обе плотности из координатной диагонали."""
     diagonal, links, ends, periods, q = chain
     nz, nk = diagonal.shape
@@ -338,7 +346,9 @@ def _invert(chain, potential, mu, omega, sigma, *, thermal=None, measure_grid=No
     if thermal is not None:
         audit.update(profile=corrected.tolist(), raw_profile=raw.tolist(),
                      bare_number=float(math.fsum(initial)), min_occupation=pop_min, max_occupation=pop_max)
-        if measure_grid is not None:
+        if moments is not None:
+            moments.append((recorded, enclosure if recorded is not None else None))
+        elif measure_grid is not None:
             from .equilibrium_fermi import thermal_measure
 
             if recorded is None:
@@ -575,7 +585,7 @@ def _dyson_record(b, frame, green, used):
     return low_green
 
 
-def _control(row, chain, u, mu, grid, indices, kt, green, applied):
+def _control(row, chain, u, mu, grid, indices, kt, green, applied, *, radial=None):
     """Пять общих и 28 дополнительных частот. Кинетическую часть присылает проверка ядер."""
     dest = _control_indices(indices)
     _require(all(type(i) is int for i in row["indices"]) and np.array_equal(row["indices"], dest),
@@ -596,7 +606,7 @@ def _control(row, chain, u, mu, grid, indices, kt, green, applied):
                    for factor, part, mat in zip((1., 1j), (a.real, a.imag), maps, strict=True))
 
     trial = np.stack([moved(applied[..., c]) for c in range(len(_CHANNELS))], axis=-1)
-    target, audit = _invert(chain, u, mu, math.pi*kt*(2*dest+1), trial)
+    target, audit = _invert(chain, u, mu, math.pi*kt*(2*dest+1), trial, radial=radial)
     gap = float(np.max(_relative(moved(green), target)))
     low = _minimum(target)
     _same(gap, row["r_green"], "thermal extra Green", atol=1e-10)
@@ -658,6 +668,7 @@ def _read(root, t, cfg, p, measure, count):
 
 
 def _verify(root, t, cfg, measure, *, requested=None, restart=None, summary_sha256=None, free=None):
+    from .equilibrium_matsubara_annular import radial_rule
     from .equilibrium_matsubara_sources import operator_source, verify_matsubara_scattering
 
     p, b = t["passport"], t["matsubara"]
@@ -676,6 +687,7 @@ def _verify(root, t, cfg, measure, *, requested=None, restart=None, summary_sha2
     nz = len(measure[1])
     u = _values(t["hartree_meV"], (nz,))/(p["E0_eV"]*1e3)
     updates = _history(p, cfg, b, u)
+    radial = radial_rule(cfg, p, b, measure[3])
     rows = b["history"]
     row, mu = rows[-1], rows[-1]["mu"]
     _same(t["mu_meV"], mu*p["E0_eV"]*1e3, "Matsubara chemical potential")
@@ -730,7 +742,9 @@ def _verify(root, t, cfg, measure, *, requested=None, restart=None, summary_sha2
     chain = (files["bdd_diagonal"], files["bdd_links"],
              (b["hop"], b["left"], b["right"]), b["periods"], q)
     independent, result = _invert(chain, u, mu, omega, used, thermal=(weights, kt, moment, b["bare_mu"]),
-                                  measure_grid=grid)
+                                  measure_grid=grid, radial=radial)
+    if radial is not None:
+        _same(result["min_node_G"], b["dyson_check"]["min_node_G"], "thermal node spectrum", atol=1e-11)
     gap = float(np.max(_relative(g, independent)))
     _require(gap <= 1e-10, "Matsubara Dyson projection")
     _same(result["bare_number"], 1., "bare Fermi bracket", atol=1e-11)
@@ -743,7 +757,7 @@ def _verify(root, t, cfg, measure, *, requested=None, restart=None, summary_sha2
     count = b["free_count"]
     extra, kwargs = None, {}
     if "control" in b:
-        extra, kwargs = _control(b["control"], chain, u, mu, grid, indices, kt, g, used)
+        extra, kwargs = _control(b["control"], chain, u, mu, grid, indices, kt, g, used, radial=radial)
     operator = verify_matsubara_scattering(p, cfg, measure, q, g, fresh, indices=indices,
                                            omega=omega, kT=kt, applied=used, source=operator_source(t), **kwargs)
     # Условие последнего шага проверяем отдельно от прохождения всей истории.

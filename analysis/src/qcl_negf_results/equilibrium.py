@@ -737,7 +737,8 @@ def _verify_equilibrium(card, root, *, restart=None, free=None):
     _require(p["device_sha256"] == p["author_inputs"][-1]["sha256"], "declared device SHA-256")
     with (card.parent/cfg["study"]).open("rb") as stream:
         _require(hashlib.file_digest(stream, "sha256").hexdigest() == p["study_sha256"], "study SHA-256")
-    imag_keys = {"matsubara_grid", "matsubara_compress", "matsubara_contour", "bdd_periods", "interface_count"}
+    imag_keys = {"matsubara_grid", "matsubara_compress", "matsubara_contour", "matsubara_annular_order",
+                 "bdd_periods", "interface_count"}
     if imag_keys & cfg.keys() or "matsubara" in t:
         from .equilibrium_matsubara import verify_matsubara
 
