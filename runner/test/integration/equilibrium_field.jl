@@ -212,6 +212,8 @@ end
         for bad in ("matsubara_grid"=>"coarse","bdd_periods"=>2,"bdd_periods"=>typemax(Int),
                 "bdd_periods"=>true,"interface_count"=>-1,"interface_count"=>15,
                 "matsubara_compress"=>1,"matsubara_contour"=>1,
+                "matsubara_annular_order"=>true,"matsubara_annular_order"=>0,
+                "matsubara_annular_order"=>129,
                 "impurity_radial"=>true,"impurity_radial"=>"cell",
                 "angular_tolerance"=>1e-5,"longitudinal_tolerance"=>1e-5,
                 "phase"=>0.25,"eta_meV"=>0.01,"free_steps"=>7,"poisson_steps"=>0,
@@ -228,6 +230,23 @@ end
         @test_throws ArgumentError Runner.run_equilibrium(card,dest;check=true)
         field = merge(cfg,Dict{String,Any}("matsubara_contour"=>true,
             "field_steps"=>8,"field_stride"=>-1))
+        write_card(merge(field,Dict("matsubara_annular_order"=>4)))
+        @test_throws ArgumentError Runner.run_equilibrium(card,dest;check=true)
+        write_card(merge(cfg,Dict{String,Any}("matsubara_annular_order"=>4,"matsubara_contour"=>true)))
+        @test_throws ArgumentError Runner.run_equilibrium(card,dest;check=true)
+        radial = merge(cfg,Dict{String,Any}("matsubara_annular_order"=>4,"matsubara_contour"=>false))
+        write_card(radial)
+        if Runner._bdd_annular_thermal_available()
+            marked = Runner.run_equilibrium(card,dest;check=true)
+            @test marked["bdd_layout"]["settings"]["matsubara_annular_order"]["applied"]==4
+            write_card(delete!(copy(radial),"matsubara_annular_order"))
+            node = Runner.run_equilibrium(card,dest;check=true)
+            @test marked["environment"]["matsubara_storage"]["bare"]>node["environment"]["matsubara_storage"]["bare"]
+            @test marked["identities"]["algorithm"]!=node["identities"]["algorithm"]
+            @test marked["identities"]["model"]==node["identities"]["model"]
+        else
+            @test_throws ArgumentError Runner.run_equilibrium(card,dest;check=true)
+        end
         for rule in ("node","cell_pair")
             write_card(merge(field,Dict("impurity_radial"=>rule)))
             planned = Runner.run_equilibrium(card,dest;check=true)

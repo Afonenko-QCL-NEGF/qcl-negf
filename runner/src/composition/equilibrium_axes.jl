@@ -99,6 +99,10 @@ function _bdd_layout(input,point,report)
         profile = p["donor_profile"]
         row("donor_profile",cfg["donor_profile"],profile,profile,"model","geometry","resolved")
     end
+    if haskey(cfg,"matsubara_annular_order")
+        order = cfg["matsubara_annular_order"]
+        row("matsubara_annular_order",order,order,order,"nodes_per_ring","thermal","resolved")
+    end
     if haskey(cfg,"ifr_vertex")
         vertex = p["ifr_vertex"]
         row("ifr_vertex",cfg["ifr_vertex"],vertex,vertex,"model","IFR","resolved")

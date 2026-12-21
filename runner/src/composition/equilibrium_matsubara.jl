@@ -2,8 +2,11 @@
 # продолжение в поле по одному совпадению μ и профиля не выдаётся.
 const _MATSUBARA_KEYS = ("matsubara_grid","bdd_periods","interface_count","matsubara_compress",
     "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","ifr_vertex",
-    "donor_profile","impurity_model")
+    "donor_profile","impurity_model","matsubara_annular_order")
 _is_matsubara(cfg) = haskey(cfg,"matsubara_grid")
+
+_bdd_annular_thermal_available() = isdefined(LinkedCore,:linked_matsubara_equilibrium) &&
+    hasmethod(LinkedCore.linked_matsubara_equilibrium,Tuple{LinkedCore.LinkedProblem,Any},(:annular_order,))
 
 _bdd_product_available() = isdefined(LinkedCore,:linked_bdd_quadrature_plan) &&
     hasmethod(LinkedCore.linked_bdd_quadrature_plan,Tuple{Any,Any,Any,Any},(:ifr_vertex,)) &&
@@ -84,6 +87,15 @@ function _equilibrium_matsubara_options(cfg)
     contour = get(cfg,"matsubara_contour",false)
     contour isa Bool && (!contour || isdefined(LinkedCore,:linked_contour_grid)) ||
         throw(ArgumentError("matsubara_contour requires a boolean and a solver supporting the contour check"))
+    if haskey(cfg,"matsubara_annular_order")
+        n = cfg["matsubara_annular_order"]
+        n isa Int && 1<=n<=128 && cfg["rings"]>1 && !haskey(cfg,"gauss_edges") ||
+            throw(ArgumentError("expected matsubara_annular_order = 1…128 on an annular grid"))
+        !contour && !haskey(cfg,"field_steps") ||
+            throw(ArgumentError("annular Matsubara averaging requires the imaginary axis only"))
+        _bdd_annular_thermal_available() ||
+            throw(ArgumentError("the loaded Solver lacks annular Matsubara averaging"))
+    end
     if haskey(cfg,"field_steps")
         contour && cfg["field_kinetics"]=="direct" && cfg["field_audit_period"]==1 &&
             !any(k->haskey(cfg,k),("field_phase_check","field_quadrature")) &&
@@ -107,6 +119,12 @@ function _matsubara_storage(input,la_storage,contour_grid,threads=Threads.nthrea
     # Для собственной задачи нужна цепь всех периодов на каждом
     # активном потоке. В кэше остаются только строки центрального периода.
     bare = 8(5w*n^2+k*n*(nz+2))
+    if haskey(cfg,"matsubara_annular_order")
+        # Один комплект собственных пар на каждую абсциссу, включая
+        # локальные моды. При смене U старый кэш ещё доступен.
+        cache = k*(n*(nz+1)+3big(nz)^2+2nz*(r+2)+nz)+nz*r
+        bare += 16*cfg["matsubara_annular_order"]*cache
+    end
     changes = 8(6nz^2 + 24nz*r*w + 32w*nz^2*k)
     axes = 16k*count*(2nz+6r^2)
     extra = big(0)
@@ -146,6 +164,9 @@ function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,re
     end
     controls = get(cfg,"matsubara_contour",false) ?
         (;contour=true,observe_contour=row->observe((;stage=:contour,row...))) : (;)
+    if haskey(cfg,"matsubara_annular_order")
+        controls = (;annular_order=cfg["matsubara_annular_order"])
+    end
     out = LinkedCore.linked_matsubara_equilibrium(thermal.problem,chain;
         thermal.thermal_energy,thermal.phonon_energy,
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
@@ -156,6 +177,9 @@ function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,re
         observe=row->observe((;stage=:matsubara,row.step,row.action,row.mu,
             row.number,row.r_sigma,row.r_green,row.free_count)))
     report["solve_seconds"] = time()-t
+    get(out,:annular_order,nothing)===get(cfg,"matsubara_annular_order",nothing) &&
+        all(row->get(row,:annular_order,nothing)===get(out,:annular_order,nothing),out.history) ||
+        throw(ArgumentError("Matsubara annular order differs from the plan"))
     _bdd_window!(report,thermal,out)
     scale = 1e3*thermal.energy_eV
     report["mu_meV"] = scale*out.mu
@@ -177,6 +201,9 @@ function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,re
         chain.hop,chain.left,chain.right,start="zero",out.indices,out.omega,out.bare_mu,
         out.profile,out.raw_profile,out.status,out.check,out.history,out.free_count,
         out.control,out.dyson_check,out.chain_check))
+    if hasproperty(out,:annular_order)
+        report["matsubara"]["annular_order"] = out.annular_order
+    end
     if hasproperty(out,:contour)
         probe = out.contour
         for (i,rule) in enumerate(probe.rules), key in (:used,:fresh,:previous)
