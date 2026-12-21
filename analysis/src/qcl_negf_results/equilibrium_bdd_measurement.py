@@ -21,7 +21,7 @@ from .equilibrium_bdd_replay import (
 from .equilibrium_contour import _grid, _vertices
 from .equilibrium_matsubara_sources import operator_source
 
-_FIELD = ("step", "integrate", "dyson", "poisson")
+_FIELD = ("step", "annular", "integrate", "dyson", "poisson")
 _TYPES = {"Int64": "i8", "Float64": "f8", "ComplexF64": "c16"}
 
 
@@ -132,12 +132,17 @@ def _field(t, src, source, root, data, state):
     if mode == "poisson":
         gauss, gap = _poisson_step(p, used["U"], np.asarray(t["U"]), t["profile"], None, t["gauss"])
         return dict(gauss=gauss, potential_error_E0=gap)
-    fresh = read("bdd_fresh_") if mode == "step" else used
+    update = mode in ("step", "annular")
+    fresh = read("bdd_fresh_") if update else used
     names = ("bdd_lower", "bdd_links", "bdd_diagonal", "bdd_frame", "contour_1_used",
              "matsubara_G", "matsubara_moment")
     files = {k: _array(source, k, src["mode_files"][k], src["mode_endian"]) for k in names}
+    integral = None
+    if mode == "annular":
+        from .equilibrium_bdd_annular import annular_measurement
+        integral = annular_measurement(t, src, files, measure, data)
     green, report = field_chain(src, cfg, measure, files, lower=files["bdd_lower"],
-                                used=used, fresh=fresh, references=mode == "step")
+                                used=used, fresh=fresh, references=update, integrate=integral)
     pad = f["rule"]["pad"]
     errors = {}
     for k in "GLPYS":
@@ -166,7 +171,11 @@ def _field(t, src, source, root, data, state):
         _gap(saved["balance"][k], value, k, _CURRENT if k in _AMPS else _POWER)
     result.update(gauss=gauss, potential_error_E0=gap, current_A_cm2=current["current"][0],
                   current_error_A_cm2=err_j, power_error_W_cm2=err_w, balance=current["balance"])
-    vertices = _changed_operator(t, src, root, measure, files["bdd_frame"])
+    if mode == "annular":
+        result["annular_check_error"] = _comparison(t["annular"]["check"], report["check"], _MATRIX)
+        vertices = None
+    else:
+        vertices = _changed_operator(t, src, root, measure, files["bdd_frame"])
     actual = field_fresh(src, cfg, measure, files, **green, vertices=vertices)
     error, rates, _, _ = _matrices(used, fresh, actual, measure[3], f, b["kT"])
     _gap(t["jump_error"], actual["jump_error"], "jump_error", _MATRIX)
@@ -197,8 +206,14 @@ def _verify(card, source, root):
     op = t["replay"]
     mode = op["mode"]
     _require(mode in (*_FIELD, "joint", "basis", "tails", "feedback"), "BDD measurement mode")
-    _require(mode == "step" or not {"changed", "replacement", "resonances", "cache"} & t.keys(),
+    _require((mode == "annular") == ("annular" in t) == ("annular_plan" in op),
+             "BDD annular measurement fields")
+    _require(mode == "step" or not {"replacement", "resonances", "cache"} & t.keys(),
              "BDD measurement step fields")
+    if mode == "annular":
+        _require(t["changed"] == "annular", "BDD annular operation")
+    elif mode != "step":
+        _require("changed" not in t, "BDD unexpected operator")
     _require(bool(op.get("controls", [])) == ("resonances" in t),
              "BDD measurement probe list")
     if "compare_update" in op:

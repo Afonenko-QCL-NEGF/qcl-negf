@@ -287,7 +287,7 @@ def _geometry(b, cfg, measure, files, used):
 
 
 def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, zero_probe=None,
-                rings=None):
+                rings=None, integrate=None):
     """После сверки паспорта и БДД. Входные оси Julia, на выходе кольцо, энергия, рама.
 
     G, L, P, Y и их тепловые опоры G0, Y0 включают обе дополнительные полосы.
@@ -351,10 +351,15 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
                 _, _, gap = _project(axis, zero[k], q, reference, ends, radius, 0, step, g[key])
                 err = max(err, gap)
         h = live[k]
-        upper, anti, high_err = _project(y, h, q, a["h"], ends, radius, shift, step, g["Y"],
-                                         upper=True, source=source)
-        diag, flow, seam, diff, low_err = _kinetics(z, h, q, ends, radius, shift, step, a, c, g,
-                                                   moments=source, spectral=spectral)
+        if integrate is None:
+            upper, anti, high_err = _project(y, h, q, a["h"], ends, radius, shift, step, g["Y"],
+                                             upper=True, source=source)
+            diag, flow, seam, diff, low_err = _kinetics(z, h, q, ends, radius, shift, step, a, c, g,
+                                                       moments=source, spectral=spectral)
+        else:
+            high, low = integrate(k, z, y, h, q, ends, radius, shift, step, a, c, g, source, spectral)
+            upper, anti, high_err = high
+            diag, flow, seam, diff, low_err = low
         err = max(err, low_err, high_err)
         resolved = {key: val[centre] for key, val in g.items()}
         gap, spectra[k], mins = _check(resolved, a, c, step, rings)
