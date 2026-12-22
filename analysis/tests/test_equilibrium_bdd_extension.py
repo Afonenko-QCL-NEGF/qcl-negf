@@ -259,3 +259,23 @@ def test_detailed_field_storage():
         with pytest.raises(ValueError, match="field storage"):
             _storage(dict(env, field_storage={**parts, k: parts[k]-1}), cfg, 752, 16, 7, 2,
                      field, detailed=True)
+
+
+def test_radial_band_and_reused_workspaces():
+    cfg = dict(field_steps=2, max_dress=210, rings=2, rank=7, bdd_periods=3,
+               matsubara_grid="standard", bdd_radial_order=2)
+    field = dict(window_rule="vertex-window-v1", zero_rule="free-zero-v1", mass_rule="extended-line-v1")
+    # N=1504, b=37. Проверяем каждую длину столбца независимо.
+    cells = sum(min(1504, j+37)-max(1, j-37)+1 for j in range(1, 1505))
+    parts = dict(memory=374534688, refresh=101026016, disk=17438920, single_matrix=1179136, factor=2251968,
+                 thread_contacts=2042496, work=91836416, vertex=0, window=0, history=389376,
+                 extension=0, extended_contacts=0, original_band=8*(cells+1504),
+                 lu_band=1347584, row_work=1200, tile_rows=288)
+    env = dict(julia_threads=2, field_storage=parts, la_storage={"kernel": 11760},
+               required_memory_bytes=parts["memory"],
+               required_disk_bytes=parts["disk"])
+    _storage(env, cfg, 752, 16, 7, 2, field, detailed=True)
+    for k in parts:
+        with pytest.raises(ValueError, match="field storage"):
+            _storage(dict(env, field_storage={**parts, k: parts[k]+1}), cfg, 752, 16, 7, 2,
+                     field, detailed=True)

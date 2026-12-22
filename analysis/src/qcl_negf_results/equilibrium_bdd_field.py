@@ -134,8 +134,33 @@ def _storage(env, cfg, n, pad, nz, shift, field, *, detailed=False):
                          work=work, vertex=vertex, window=window,
                          history=history, extension=extension, extended_contacts=extended)
     if "bdd_radial_order" in cfg:
+        if "original_band" in env["field_storage"]:
+            # У старых архивов полная полоса. У новой схемы проверяем
+            # фактическое число элементов исходной матрицы и полосу LU.
+            _require(parts and "mass_rule" in field, "BDD radial work layout")
+            count = n*k
+            original = 8*((2*band+1)*count-band*(band+1)+count)
+            lu = 8*(3*band+1)*count
+            rows = 8*(2*band+1)*min(count, threads)
+            tile = min(n, max(256, 2*pad))+2*pad
+            factor = original+lu+rows
+            work = 16*k*(2*tile*pairs+full*(2*pairs+72*r*r+8*nz))
+            kernel = env.get("la_storage", {}).get("kernel")
+            unit = 8*nz*nz*(k*(k+1)//2)
+            _require(type(kernel) is int and kernel > 0 and kernel % unit == 0, "BDD LA kernel storage")
+            groups = kernel//unit+1
+            mixed = 20*16*(n*k*(3*r*(r+1)//2+r*r)+nz)
+            banks = 32*tile*k*pairs+16*pairs*k*k*groups
+            response = (48*full*k*(pairs+nz+r*r)+8*(pairs+nz)*k*k*groups
+                        +8*full*k*(3+2*(cfg["bdd_periods"]//2)))
+            refresh = mixed+banks+response+12*16*full*k*r*r+13*matrices
+            options = (factor+contacts+work+2*history+256*2**20,)
+            parts.update(refresh=refresh, original_band=original, lu_band=lu, row_work=rows, tile_rows=tile,
+                         factor=factor, work=work, vertex=0, window=0, extension=0, extended_contacts=0)
         extra = 16*full*k*(6*r*r+9*nz+2)+8*nz*k*cfg["bdd_radial_order"]
         options = tuple(value+extra for value in options)
+        if "refresh" in parts:
+            options = tuple(value+max(0, parts["refresh"]-work-extra) for value in options)
     if "bdd_start" in cfg:
         _require(field.get("start_rule") == cfg["bdd_start"] == "first-map-v2", "BDD required first map")
     if "start_rule" in field:

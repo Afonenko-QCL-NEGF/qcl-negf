@@ -7,7 +7,7 @@ const _BDD_CONTINUATION_RULES = ("window_rule"=>"vertex-window-v1",
 
 _bdd_rules_match(b) = all(get(b,k,nothing)==v for (k,v) in _BDD_CONTINUATION_RULES)
 
-function _bdd_field_storage(input,grid,threads=Threads.nthreads(:default))
+function _bdd_field_storage(input,grid,threads=Threads.nthreads(:default);la_storage=nothing)
     (;cfg,nz) = input
     (!haskey(cfg,"field_steps") || isnothing(grid)) && return (;memory=0,disk=0)
     r,k,n,pad = big.((cfg["rank"],cfg["rings"],grid.length,grid.pad))
@@ -50,9 +50,36 @@ function _bdd_field_storage(input,grid,threads=Threads.nthreads(:default))
     disk = 13mat+24nz+2history+16r^2*k*(n+2guard+1)
     # Первая подстановка до переноса: вход r,n,p,h,U, две плотности
     # в координатах, верхняя диагональ и индекс с привязкой к входу.
+    packed = (;)
     if haskey(cfg,"bdd_radial_order")
+        if isdefined(LinkedCore,:linked_field_radial_workspace)
+            # У радиальной подготовки нет вершинного окна и продолжения
+            # спектра. Диск резервируем по прежней полной схеме пары.
+            q = LinkedCore.linked_field_radial_workspace(n,k,pad,shift,cfg["bdd_periods"],threads)
+            factor = q.original_band + q.lu_band + q.row_work
+            # Независимый верхний размер при обновлении производной.
+            # Считаем старую историю до сборки мусора, предыдущие G,Y,L,P,
+            # S и вход, текущие данные, опоры, столбцы V и текущие веса.
+            ng = div(la_storage.kernel,8nz^2*(k*(k+1)÷2))+1
+            mixed = 20*16*(n*k*(3r*(r+1)÷2+r^2)+nz)
+            banks = 32q.tile_rows*k*pairs+16pairs*k^2*ng
+            response = 48full*k*(pairs+nz+r^2)+8*(pairs+nz)*k^2*ng+
+                8full*k*(3+2*(cfg["bdd_periods"]÷2))
+            refresh = mixed+banks+response+12*16full*k*r^2+13mat
+            # Два пространственных буфера на участок и два резерва на
+            # полную ось для весов и производной в обычной подстановке.
+            work = 16k*(2q.tile_rows*pairs+full*(2pairs+72r^2+8nz))
+            vertex = window = extended = extended_contacts = 0
+            memory = factor+contacts+work+2history+256big(2)^20
+            memory<=typemax(Int) || throw(ArgumentError("BDD field exceeds address space"))
+            refresh<=typemax(Int) || throw(ArgumentError("BDD refresh exceeds address space"))
+            packed = (;refresh=Int(refresh),original_band=Int(q.original_band),lu_band=Int(q.lu_band),
+                row_work=Int(q.row_work),tile_rows=Int(q.tile_rows))
+        end
         # Аккумулятор и очередная пара линий при четырёх кинетиках подготовки.
-        memory += 16full*k*(6r^2+9nz+2)+8big(nz)*k*cfg["bdd_radial_order"]
+        radial = 16full*k*(6r^2+9nz+2)+8big(nz)*k*cfg["bdd_radial_order"]
+        memory += radial
+        isempty(packed) || (memory += max(0,packed.refresh-work-radial))
     end
     capture = haskey(cfg,"bdd_start")
     if capture
@@ -63,7 +90,7 @@ function _bdd_field_storage(input,grid,threads=Threads.nthreads(:default))
     end
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD field exceeds address space"))
     start = capture ? (;start_work=Int(start_work),start_disk=Int(start_disk)) : (;)
-    return (;memory=Int(memory),disk=Int(disk),start...,single_matrix=Int(mat),factor=Int(factor),
+    return (;memory=Int(memory),disk=Int(disk),start...,packed...,single_matrix=Int(mat),factor=Int(factor),
         thread_contacts=Int(contacts),work=Int(work),vertex=Int(vertex),window=Int(window),
         history=Int(history),extension=Int(extended),extended_contacts=Int(extended_contacts))
 end

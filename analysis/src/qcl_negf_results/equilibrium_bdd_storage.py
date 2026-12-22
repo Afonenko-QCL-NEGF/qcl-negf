@@ -112,7 +112,14 @@ def _run_storage(t, layout):
             rules["start_rule"] = "first-map-v2"
         _storage(env, cfg, layout["working_nodes"], layout["pad"], z, layout["shift"], rules, detailed=True)
         field = out["field_storage"] = env["field_storage"]
-        memory += field["memory"]
+        if "original_band" in field:
+            groups = t["passport"]["acoustic"]["shifts"]+1
+            carry = thermal["sources"]+8*z*z*(groups+2)*(k*(k+1)//2)+32*poles*poles*(3+groups)
+            _require(identical(env.get("bdd_field_carry_bytes"), carry), "BDD radial retained storage")
+            memory += max(0, field["memory"]+carry-thermal["memory"])
+        else:
+            _require("bdd_field_carry_bytes" not in env, "unexpected BDD retained storage")
+            memory += field["memory"]
         disk += field["disk"]
     _require(identical(env["required_memory_bytes"], memory) and identical(env["required_disk_bytes"], disk)
              and 0 < min(memory, disk) <= max(memory, disk) < 2**63, "BDD single run storage")

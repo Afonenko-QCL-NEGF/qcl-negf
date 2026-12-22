@@ -52,13 +52,27 @@ function _equilibrium_admission(input,destination; la_storage=nothing,la_guard_s
     end
     isnothing(la_guard_storage) || (memory += la_guard_storage.peak)
     field = isnothing(matsubara) ? _equilibrium_field_storage(input,la_storage) :
-        _bdd_field_storage(input,contour_grid,threads)
-    isnothing(matsubara) || (memory += matsubara.memory)
+        _bdd_field_storage(input,contour_grid,threads;la_storage)
+    # Ядра, выгрузка и две сводки уже входят в общую часть. После
+    # возврата из теплового решателя его рабочая цепь, QR и собственные
+    # буферы контура освобождаются. Остаются десять источников, две G
+    # и шесть линий (последние восемь входят в dump). Для поля строятся
+    # новая ковариация и таблицы переноса, а исходная LA ещё нужна.
+    carry = nothing
+    if hasproperty(field,:original_band)
+        ring_count = nk*(nk+1)÷2
+        groups = div(la_storage.kernel,8nz^2*ring_count)
+        poles = cfg["matsubara_grid"]=="standard" ? 106 : 160
+        carry = matsubara.sources + 8nz^2*(groups+2)*ring_count + 32big(poles)^2*(3+groups)
+        memory += max(matsubara.memory,field.memory+carry)
+    else
+        isnothing(matsubara) || (memory += matsubara.memory)
+        memory += field.memory
+    end
     if !isnothing(quadrature_plan)
         memory += quadrature_plan.required_bytes
         disk += 2big(quadrature_plan.required_bytes)
     end
-    memory += field.memory
     disk += field.disk
     max(memory,disk) <= typemax(Int) || throw(ArgumentError("equilibrium storage exceeds address space"))
     environment = if isnothing(budget)
@@ -73,6 +87,7 @@ function _equilibrium_admission(input,destination; la_storage=nothing,la_guard_s
         end
         _bdd_slot_estimate(budget,Int(memory),Int(disk))
     end
+    isnothing(carry) || (environment["bdd_field_carry_bytes"] = Int(carry))
     environment["packed_vertices_bytes"] = Int(vertices)
     environment["resolution_bytes"] = Int(resolution)
     environment["source_dump_bytes"] = Int(source_dump)
