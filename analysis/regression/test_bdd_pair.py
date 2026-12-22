@@ -129,7 +129,7 @@ def _check_area(root, source):
     card = root / "field.toml"
     raw = (source / "summary.toml").read_bytes()
     src, digest = tomllib.loads(raw.decode()), hashlib.sha256(raw).hexdigest()
-    for name, old in (("a2", "h2"), ("a2-free", "a2")):
+    for name, old in (("a2", "h2"), ("a2-free", "a2"), ("u2", "h2"), ("u2-free", "u2")):
         current, previous = root / name, root / old
         t = tomllib.loads((root / (name+".toml")).read_text())
         plan = _header(t, src, digest, plan=True)
@@ -141,6 +141,10 @@ def _check_area(root, source):
         check = verify_causal_step(card, source, current, restart=previous)
         assert check["storage"] == plan and check["checked_arrays"] == 12
         assert check["controls"]["area_order"] == 2
+        if name.startswith("u"):
+            assert check["controls"]["area_rule"] == "midpoint" and check["controls"]["area_stencil"] == 7
+        else:
+            assert "area_rule" not in check["controls"] and "area_stencil" not in check["controls"]
         assert len(check["result"]["limited_by_ring"]) == src["configuration"]["rings"]
         assert check["physical_validation"] == "pending"
         row = tomllib.loads((current / "summary.toml").read_text())
@@ -149,6 +153,12 @@ def _check_area(root, source):
             _header(row, src, digest, plan=False)
         with pytest.raises(ValueError, match="causal seal"):
             _arrays(current, row)
+    t = tomllib.loads((root / "u2-free" / "summary.toml").read_text())
+    t["causal"]["area_stencil"] = 5
+    with pytest.raises(ValueError, match="changed quadrature options"):
+        _previous(root / "u2", t, src, digest)
+    with pytest.raises(ValueError, match="causal seal"):
+        _arrays(root / "u2-free", t)
     t = tomllib.loads((root / "a2" / "summary.toml").read_text())
     t["causal"]["mode"] = "free"
     with pytest.raises(ValueError, match="changed quadrature"):

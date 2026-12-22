@@ -43,6 +43,8 @@ def _header(t, src, digest, *, plan):
     fields = {"subdivisions", "mode", "interpolation"}
     if area_nodes(t):
         fields.add("area_order")
+        if "area_rule" in op:
+            fields.update(("area_rule", "area_stencil"))
     _require(set(op) == fields and op["interpolation"] in ("linear", "hermite5")
              and op["mode"] in ("neutral", "free") and (op["mode"] == "neutral" or "previous_sha256" in t),
              "BDD causal controls")
@@ -107,6 +109,10 @@ def _previous(root, t, src, digest):
     before, after = area_nodes(earlier), area_nodes(t)
     transition = not before and bool(after) and t["causal"]["mode"] == "neutral"
     _require(transition or identical(before, after), "BDD causal changed quadrature")
+    if before:
+        _require(earlier["causal"].get("area_rule") == t["causal"].get("area_rule")
+                 and earlier["causal"].get("area_stencil") == t["causal"].get("area_stencil"),
+                 "BDD causal changed quadrature options")
     _, state, _ = _arrays(root, earlier)
     return dict(state, mu=earlier["fresh_mu"])
 

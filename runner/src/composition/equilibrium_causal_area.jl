@@ -69,11 +69,15 @@ function _bdd_area_previous(t,report)
     op,want = t["causal"],report["causal"]
     order,target = get(op,"area_order",0),get(want,"area_order",0)
     if order===0
-        !haskey(op,"area_order") && !haskey(t,"nodes") &&
+        !haskey(op,"area_order") && !haskey(op,"area_rule") && !haskey(op,"area_stencil") &&
+            !haskey(t,"nodes") &&
             (target===0 || want["mode"]=="neutral") ||
             throw(ArgumentError("BDD area starts at neutral centres"))
     else
         order===target && op["interpolation"]=="hermite5" && haskey(t,"previous_sha256") &&
+            haskey(op,"area_rule")==haskey(op,"area_stencil")==haskey(want,"area_rule")==haskey(want,"area_stencil") &&
+            get(op,"area_rule","gauss")==get(want,"area_rule","gauss") &&
+            get(op,"area_stencil",5)===get(want,"area_stencil",5) &&
             isequal(get(t,"nodes",nothing),report["nodes"]) ||
             throw(ArgumentError("changed BDD area quadrature"))
     end

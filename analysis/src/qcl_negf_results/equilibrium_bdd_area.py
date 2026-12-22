@@ -9,15 +9,26 @@ from .equilibrium_matsubara import _relative
 
 
 def area_nodes(t):
-    order = t["causal"].get("area_order")
-    if order is None:
-        _require("area_order" not in t["causal"] and "nodes" not in t, "BDD unexpected quadrature")
+    op = t["causal"]
+    if "area_order" not in op:
+        _require("nodes" not in t and "area_rule" not in op and "area_stencil" not in op,
+                 "BDD unexpected quadrature")
         return ()
-    _require(type(order) is int and order in (2, 4, 6, 8)
-             and t["causal"]["interpolation"] == "hermite5" and "previous_sha256" in t,
+    order = op["area_order"]
+    rule, stencil = op.get("area_rule", "gauss"), op.get("area_stencil", 5)
+    custom = (rule, stencil) != ("gauss", 5)
+    _require(("area_rule" in op) == ("area_stencil" in op) == custom
+             and rule in ("gauss", "midpoint") and type(stencil) is int and stencil in (5, 7),
+             "BDD quadrature options")
+    _require(type(order) is int and (order in (2, 4, 6, 8) or (rule == "midpoint" and order in (12, 16)))
+             and op["interpolation"] == "hermite5" and "previous_sha256" in t,
              "BDD quadrature order")
-    x, w = np.polynomial.legendre.leggauss(order)
-    phase, weights = np.r_[-(x[::-1]+1), x+1]/4, np.r_[w[::-1], w]/4
+    if rule == "midpoint":
+        phase = (np.arange(2*order)+.5)/(2*order)-.5
+        weights = np.full(2*order, 1./(2*order))
+    else:
+        x, w = np.polynomial.legendre.leggauss(order)
+        phase, weights = np.r_[-(x[::-1]+1), x+1]/4, np.r_[w[::-1], w]/4
     nodes = t["nodes"]
     _require(isinstance(nodes, list) and len(nodes) == 2*order, "BDD quadrature length")
     for v, delta, weight in zip(nodes, phase, weights, strict=True):
@@ -27,16 +38,18 @@ def area_nodes(t):
     return nodes
 
 
-def _derivatives(w, phase):
-    """Пять физических соседей, один множитель для обеих производных."""
+def _derivatives(w, phase, stencil=5):
+    """Разности по пяти или семи узлам, один множитель для обеих производных."""
+    _require(type(stencil) is int and stencil in (5, 7), "BDD derivative stencil")
+    radius = stencil//2
     n, q, r, _ = w.shape
     d, f = np.zeros_like(w), np.zeros_like(w)
-    extended = np.pad(w.reshape(-1, r, r), ((2, 2), (0, 0), (0, 0)))
+    extended = np.pad(w.reshape(-1, r, r), ((radius, radius), (0, 0), (0, 0)))
     for i, t in enumerate(phase):
-        periods, ids = np.divmod(i+np.arange(-2, 3), q)
+        periods, ids = np.divmod(i+np.arange(-radius, radius+1), q)
         x = phase[ids]+periods-t
-        a = np.linalg.inv(np.vander(x, 5, increasing=True))
-        for j in range(5):
+        a = np.linalg.inv(np.vander(x, stencil, increasing=True))
+        for j in range(stencil):
             values = extended[i+j:i+j+n*q:q]
             d[:, i] += a[1, j]*values
             f[:, i] += 2*a[2, j]*values
@@ -142,7 +155,10 @@ def area_lines(t, earlier, used):
     """Кольцо за кольцом, не загружая в память полную совокупность матриц."""
     n, height = t["rule"]["length"], t["rule"]["y"]
     target = np.array([a["phase"] for a in area_nodes(t)])
-    source = target if earlier["n"].ndim == 5 else np.array([0.])
+    repeated = earlier["n"].ndim == 5
+    source = target if repeated else np.array([0.])
+    # Из центров в позиции дисперсия всегда строится по пяти узлам.
+    stencil = t["causal"].get("area_stencil", 5) if repeated else 5
     lower = _kernel(n, source, target, 0.)
     upper = _kernel(n, source, target, height)
     errors, limited = [], []
@@ -154,7 +170,7 @@ def area_lines(t, earlier, used):
             return a.transpose(2, 3, 0, 1)
 
         old = np.ascontiguousarray(read(earlier, "n")+read(earlier, "p"))
-        parts, scales = _derivatives(old, source)
+        parts, scales = _derivatives(old, source, stencil)
         limited.append(int(np.count_nonzero(scales < 1)))
         row = {}
         def compare(a, b):

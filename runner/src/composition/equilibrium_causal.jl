@@ -1,7 +1,8 @@
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
-function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0)
-    _bdd_area_control(area_order,interpolation) || throw(ArgumentError("invalid BDD area order"))
+function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
+        area_rule=:gauss,area_stencil=5)
+    _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
         throw(ArgumentError("causal step requires a BDD field card"))
     z,r,k,n,pad = big.((input.nz,input.cfg["rank"],input.cfg["rings"],grid.length,grid.pad))
@@ -50,8 +51,12 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
 end
 
 include("equilibrium_causal_area.jl")
-_bdd_area_control(order,interpolation) = order===0 ||
-    (order isa Int && order in (2,4,6,8) && interpolation===:hermite5)
+function _bdd_area_control(order,interpolation,rule,stencil)
+    order===0 && return rule===:gauss && stencil===5
+    return order isa Int && interpolation===:hermite5 && rule isa Symbol && rule in (:gauss,:midpoint) &&
+        (order in (2,4,6,8) || (rule===:midpoint && order in (12,16))) &&
+        stencil isa Int && stencil in (5,7)
+end
 
 const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v1"
 
@@ -118,7 +123,9 @@ function _bdd_causal_restart(previous,report)
     report["previous_sha256"] = bytes2hex(sha256(raw))
     if order>0
         readblock = _bdd_area_store(root,shape;previous=true)
-        return (;get=readblock,U,mu=t["fresh_mu"],order)
+        state = (;get=readblock,U,mu=t["fresh_mu"],order)
+        haskey(op,"area_rule") || return state
+        return (;state...,area_rule=Symbol(op["area_rule"]),area_stencil=op["area_stencil"])
     end
     return (;n,p,U,mu=t["fresh_mu"])
 end
@@ -152,7 +159,8 @@ end
 
 """
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
-        interpolation=:linear, area_order=0, restart=nothing, check=false)
+        interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
+        restart=nothing, check=false)
 
 Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
@@ -162,18 +170,22 @@ end
 `:linear` или `:hermite5` до начала серии и сохраняйте выбор при повторе.
 Число частей энергетической ячейки 1, 2 или 4. Для `hermite5` можно перейти
 с центров на квадратуру `area_order` 2, 4, 6 или 8 через повторный корень.
+Позиции задаёт `area_rule` (`:gauss` или `:midpoint`). Для равномерных
+позиций допустимы также порядки 12 и 16. На повторе с позиций используются
+5 или 7 соседей (`area_stencil`), при переходе с центров всегда 5.
 При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
 """
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
-        subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,restart=nothing,check::Bool=false)
+        subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
+        area_rule=:gauss,area_stencil=5,restart=nothing,check::Bool=false)
     subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
-        _bdd_area_control(area_order,interpolation) && (area_order===0 || !isnothing(restart)) &&
+        _bdd_area_control(area_order,interpolation,area_rule,area_stencil) && (area_order===0 || !isnothing(restart)) &&
         (isnothing(restart) || restart isa AbstractString) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
     root = abspath(directory)
-    report = _run_equilibrium(card,root;check=true,causal=(subdivisions,interpolation,area_order))
+    report = _run_equilibrium(card,root;check=true,causal=(subdivisions,interpolation,area_order,area_rule,area_stencil))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
@@ -182,7 +194,11 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
     report["causal"] = _equilibrium_plain(options)
     if area_order>0
         report["causal"]["area_order"] = area_order
-        report["nodes"] = _equilibrium_plain(LinkedCore.linked_bdd_causal_nodes(area_order))
+        if area_rule!==:gauss || area_stencil!=5
+            report["causal"]["area_rule"] = String(area_rule)
+            report["causal"]["area_stencil"] = area_stencil
+        end
+        report["nodes"] = _equilibrium_plain(LinkedCore.linked_bdd_causal_nodes(area_order;area_rule))
     end
     start = time()
     return _with_execution_threads() do
@@ -217,7 +233,7 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
             timed = @timed LinkedCore.linked_bdd_causal_step(problem,chain,out,initial.lower;
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-                grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,storage,options...)
+                grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,area_rule,area_stencil,storage,options...)
             _bdd_causal_save!(report,root,timed.value,storage)
             report["solve_seconds"],report["solve_allocated_bytes"] = timed.time,timed.bytes
             _linked_file_digest(joinpath(source,"summary.toml"))==report["restart_sha256"] ||
@@ -246,12 +262,14 @@ end
 
 function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
-    opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order","--restart","--check"))
+    opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
+        "--area-rule","--area-stencil","--restart","--check"))
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     report = causal_equilibrium_step(args[1:3]...;subdivisions=parse(Int,get(opts,"--subdivisions","1")),
         mode=Symbol(get(opts,"--mode","neutral")),interpolation=Symbol(get(opts,"--interpolation","linear")),
-        area_order=parse(Int,get(opts,"--area-order","0")),restart=get(opts,"--restart",nothing),check)
+        area_order=parse(Int,get(opts,"--area-order","0")),area_rule=Symbol(get(opts,"--area-rule","gauss")),
+        area_stencil=parse(Int,get(opts,"--area-stencil","5")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)
     return 0
 end

@@ -91,6 +91,22 @@ end
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,interpolation=:hermite5)
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,restart="prev")
     end
+    for order in (2,4,6,8,12,16)
+        a = Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order,:midpoint,7)
+        @test a.area_positions==2order
+        @test a.disk==12order*base.single_matrix+1008
+        @test a==Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order,:midpoint,5)
+        if order<=8
+            @test a==Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order,:gauss,7)
+        else
+            @test_throws ArgumentError Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order,:gauss,7)
+        end
+    end
+    for (order,rule,s) in ((0,:gauss,7),(0,:midpoint,5),(2,:bad,7),(2,:midpoint,3),
+            (2,:gauss,5.),(2,:midpoint,true),(10,:midpoint,7),(12,:gauss,5))
+        @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,
+            interpolation=:hermite5,restart="prev",area_rule=rule,area_stencil=s)
+    end
     for order in (true,false,-1,1,2.,3,10)
         @test_throws ArgumentError Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order)
     end
@@ -164,6 +180,30 @@ end
         s = Runner._bdd_causal_restart(root,expected)
         @test s.order==2 && s.mu==-.4 && s.U==[-1.,0.,1.]
         @test s.get(:fresh_n,2,1)==fill(ComplexF64(2),2,2,3)
+        custom = deepcopy(expected)
+        custom["causal"]["area_rule"] = "midpoint"
+        custom["causal"]["area_stencil"] = 7
+        midpoint = Runner.LinkedCore.linked_bdd_causal_nodes(2;area_rule=:midpoint)
+        custom["nodes"] = Runner._equilibrium_plain(midpoint)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,custom)
+        @test Runner._bdd_area_previous(custom,deepcopy(custom))==2
+        for (key,value) in (("area_rule","gauss"),("area_stencil",5),("area_stencil",7.))
+            changed = deepcopy(custom)
+            changed["causal"][key] = value
+            @test_throws ArgumentError Runner._bdd_area_previous(custom,changed)
+            @test_throws ArgumentError Runner._bdd_area_previous(changed,custom)
+        end
+        Runner._bdd_causal_save!(custom,root,(;state...,nodes=midpoint),storage)
+        Runner._equilibrium_publish(root,custom)
+        state2 = Runner._bdd_causal_restart(root,deepcopy(custom))
+        @test state2.area_rule===:midpoint && state2.area_stencil===7
+        @test state2.get(:fresh_p,3,2)==fill(ComplexF64(3),2,2,3)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        custom["causal"]["area_stencil"] = 5
+        Runner._equilibrium_publish(root,custom)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(custom))
+        Runner._bdd_causal_save!(t,root,state,storage)
+        Runner._equilibrium_publish(root,t)
         expected["causal"]["area_order"] = 4
         @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
         expected["causal"]["area_order"] = 2

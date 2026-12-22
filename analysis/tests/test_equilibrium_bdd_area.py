@@ -8,7 +8,9 @@ from qcl_negf_results.equilibrium_bdd_area import (
 from qcl_negf_results.equilibrium_bdd_smooth import hermite_lines
 
 
-def nodes(order):
+def nodes(order, rule="gauss"):
+    if rule == "midpoint":
+        return [dict(phase=(2*i+1-2*order)/(4*order), weight=1/(2*order)) for i in range(2*order)]
     x, w = np.polynomial.legendre.leggauss(order)
     phase, weights = np.r_[-(x[::-1]+1), x+1]/4, np.r_[w[::-1], w]/4
     return [dict(phase=float(a), weight=float(b)) for a, b in zip(phase, weights, strict=True)]
@@ -44,16 +46,18 @@ def test_energy_area_centres():
         np.testing.assert_allclose(actual, ref, rtol=0, atol=1e-11)
 
 
-@pytest.mark.parametrize("old", [0, 2, 4, 6, 8])
-def test_energy_area_exact_density(old):
+@pytest.mark.parametrize("old,rule,stencil", [(q, "gauss", 5) for q in (0, 2, 4, 6, 8)] +
+                         [(2, "gauss", 7), (0, "midpoint", 5), (2, "midpoint", 5),
+                          (2, "midpoint", 7), (12, "midpoint", 7), (16, "midpoint", 7)])
+def test_energy_area_exact_density(old, rule, stencil):
     # Γ равна сумме сдвигов узлового носителя Эрмита. Проверка
     # обеих линий по прямому интегралу от кусочного полинома.
     n, y = 4, .55
-    out = np.array([v["phase"] for v in nodes(old or 6)])
+    out = np.array([v["phase"] for v in nodes(old or 6, rule)])
     phase = out if old else np.array([0.])
     q = len(phase)
     width = (1.7+.3*np.sin(np.arange(n*q))).reshape(n, q, 1, 1).astype(complex)
-    parts, _ = _derivatives(width, phase)
+    parts, _ = _derivatives(width, phase, stencil)
     knots = (np.arange(n)[:, None]+phase).ravel()
     z = np.r_[phase[-1]-1, knots, n+phase[0]]
     a, d, f = (np.r_[0., v.ravel(), 0.] for v in parts)
@@ -90,3 +94,41 @@ def test_quadrature_blocks_plan():
     assert storage["root_buffers"] == 546304
     assert storage["memory"] == 232669456
     assert storage["disk"] == 116810736
+
+
+@pytest.mark.parametrize("rule,stencil", [("gauss", 7), ("midpoint", 5), ("midpoint", 7)])
+def test_area_variants(rule, stencil):
+    for order in (2, 4, 6, 8, 12, 16):
+        op = dict(area_order=order, interpolation="hermite5", area_rule=rule, area_stencil=stencil)
+        t = dict(causal=op, previous_sha256="0"*64, nodes=nodes(order, rule))
+        if rule == "gauss" and order > 8:
+            with pytest.raises(ValueError, match="order"):
+                area_nodes(t)
+            continue
+        assert len(area_nodes(t)) == 2*order
+        for key in ("area_rule", "area_stencil"):
+            value = op.pop(key)
+            with pytest.raises(ValueError, match="options"):
+                area_nodes(t)
+            op[key] = value
+        for key, value in (("area_stencil", False), ("area_stencil", 7.0), ("area_rule", "other")):
+            with pytest.raises(ValueError, match="options"):
+                area_nodes(dict(t, causal=dict(op, **{key: value})))
+        with pytest.raises(ValueError, match="quadrature"):
+            area_nodes(dict(t, nodes=nodes(order, "midpoint" if rule == "gauss" else "gauss")))
+        for key in ("area_rule", "area_stencil"):
+            with pytest.raises(ValueError, match="unexpected"):
+                area_nodes(dict(causal={key: op[key]}))
+
+
+def test_seven_samples_on_regular_lattice():
+    # До ограничителя центральные разности точны на полиноме степени шесть.
+    x = np.arange(-8., 9.)
+    a = (2.+1e-6*x**6).reshape(-1, 1, 1, 1)
+    (_, d, f), factors = _derivatives(a, np.array([0.]), 7)
+    assert np.all(factors[3:-3] == 1.)
+    np.testing.assert_allclose(d[3:-3, 0, 0, 0], 6.e-6*x[3:-3]**5, atol=1e-13)
+    np.testing.assert_allclose(f[3:-3, 0, 0, 0], 30.e-6*x[3:-3]**4, atol=1e-13)
+    for count in (3, 6, 7., False):
+        with pytest.raises(ValueError, match="stencil"):
+            _derivatives(a, np.array([0.]), count)
