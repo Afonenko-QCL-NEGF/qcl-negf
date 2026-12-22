@@ -76,7 +76,23 @@ def _thermal(t, layout, la, poles, workers, threads):
     return dict(memory=memory, dump=dump, sources=sources, history=history, bare=bare, extra=extra)
 
 
-def _run_storage(t, layout):
+def _causal_storage(t, layout, m, threads):
+    """Два полных ядра Коши, две кинетики, участок свёртки и записи одной подстановки."""
+    d = layout["dimensions"]
+    z, r, k = d["cells"], d["rank"], d["rings"]
+    n, pad = layout["working_nodes"]*m, layout["pad"]*m
+    tile = min(n, max(256, 2*pad))+2*pad
+    pairs = z*(z+1)//2
+    groups = t["passport"]["acoustic"]["shifts"]+2
+    matrix = 16*r*r*n*k
+    kernels = 32*n*n
+    work = 16*k*(pairs*(2*tile+k*groups)+(n+2*pad)*(24*r*r+10*z))
+    contacts = 16*(n+2*pad)*(r+2)**2*min(k, threads)+512*z*z*threads
+    return dict(memory=kernels+work+contacts, disk=6*matrix+16*z+32*z*k, single_matrix=matrix,
+                kernels=kernels, work=work, thread_contacts=contacts, tile_rows=tile)
+
+
+def _run_storage(t, layout, *, causal=None):
     from .equilibrium_bdd_field import _storage
 
     cfg, env, d = t["configuration"], t["environment"], layout["dimensions"]
@@ -105,7 +121,14 @@ def _run_storage(t, layout):
     disk = common+thermal["sources"]+2*adaptive
     out = dict(julia_threads=threads, quadrature_memory_bytes=adaptive)
     _require(("field_steps" in cfg) == ("field_storage" in env), "BDD field storage presence")
-    if "field_steps" in cfg:
+    if causal is not None:
+        field = _causal_storage(t, layout, causal, threads)
+        _require(identical(env["field_storage"], field) and "bdd_field_carry_bytes" not in env,
+                 "BDD causal storage")
+        out["field_storage"] = field
+        memory += field["memory"]
+        disk += field["disk"]
+    elif "field_steps" in cfg:
         # В check.toml ещё нет continuation. В v2 действуют все три добавки к расходам.
         rules = dict(zero_rule="free-zero-v1", window_rule="vertex-window-v1", mass_rule="extended-line-v1")
         if "bdd_start" in cfg or "start_work" in env["field_storage"]:
@@ -159,15 +182,17 @@ def _pair(t, layout, out):
     out.update(pair_storage=pair, pair_disk_bytes=total, free_evidence=evidence, evidence_disk_bytes=extra)
 
 
-def verify_plan_storage(t, layout):
+def verify_plan_storage(t, layout, *, causal=None):
     """Сверить резерв плана v2. Состояние машины при запуске проверяет Runner."""
     env = t["environment"]
-    out = _run_storage(t, layout)
+    out = _run_storage(t, layout, causal=causal)
     if "restart_sha256" in t:
         _digest(t["restart_sha256"])
     planned = env.get("source") == "planned_slot"
     keys = {"pair_storage", "pair_disk_bytes", "free_evidence", "evidence_disk_bytes"}
-    if planned or "versions" in t or keys & t.keys():
+    if causal is not None:
+        _require(not planned and not keys & t.keys(), "BDD causal capacity source")
+    elif planned or "versions" in t or keys & t.keys():
         _require(keys <= t.keys() and not (planned and "restart_sha256" in t), "BDD pair storage fields")
         _pair(t, layout, out)
 

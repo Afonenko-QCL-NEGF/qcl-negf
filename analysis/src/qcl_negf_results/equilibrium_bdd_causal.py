@@ -1,0 +1,135 @@
+"""Проверка одной причинной подстановки БДД с исходной карточкой и нижней линией."""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import re
+
+import numpy as np
+
+from .equilibrium import _measure, _require, verify_equilibrium
+from .equilibrium_bdd_causal_direct import causal_direct
+from .equilibrium_bdd_charge import _document
+from .equilibrium_bdd_checkpoint import _digest, identical
+from .equilibrium_bdd_measurement import _array
+from .equilibrium_bdd_storage import verify_plan_storage
+
+_SCHEMA = "qcl-bdd-causal/v1"
+_SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
+         "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256")
+_METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
+
+
+def _rule(base, m):
+    _require(type(m) is int and m in (1, 2, 4), "BDD causal subdivisions")
+    return dict(base, first=base["first"]*m, length=base["length"]*m, pad=base["pad"]*m,
+                step=base["step"]/m, y=base["y"]*m)
+
+
+def _header(t, src, digest, *, plan):
+    _require(t["schema"] == _SCHEMA and t["restart_sha256"] == digest
+             and t["physical_validation"] == "pending" and t["discrete_stationary"] is False
+             and t["process"] == ("checked" if plan else "completed"), "BDD causal origin")
+    for key in ("input_sha256", "identities", "configuration", "channels", "dimensions", "bdd_layout",
+                "passport", "bdd_applied", "mode_endian", "source_identity", "execution_options"):
+        _require(identical(t[key], src[key]), "BDD causal "+key)
+    versions = t["versions"]
+    _require(versions["tree_verified"] is True
+             and all(re.fullmatch("[0-9a-f]{40}", versions[key]) for key in ("core_revision", "core_git_tree_sha1"))
+             and all(versions["runner"][k] == t["source_identity"]["runner"][k] for k in ("uuid", "version")),
+             "BDD causal versions")
+    op = t["causal"]
+    _require(set(op) == {"subdivisions", "mode", "interpolation"} and op["interpolation"] == "linear"
+             and op["mode"] in ("neutral", "free") and (op["mode"] == "neutral" or "previous_sha256" in t),
+             "BDD causal controls")
+    if "previous_sha256" in t:
+        _digest(t["previous_sha256"])
+    m = op["subdivisions"]
+    base = src["matsubara"]["continuation"]["rule"]
+    _require(identical(t["rule"], _rule(base, m)), "BDD causal grid")
+    layout = dict(dimensions=src["dimensions"], working_nodes=base["length"], pad=base["pad"])
+    storage = verify_plan_storage(t, layout, causal=m)
+    if plan:
+        _require(not {"mode_files", "metrics", "causal_sha256", "used_mu", "fresh_mu"} & t.keys(),
+                 "BDD causal check has output")
+    return storage
+
+
+def _arrays(root, t):
+    seal, sha = _document(root, "causal.toml")
+    _require(t["causal_sha256"] == sha and identical(seal, {k: t[k] for k in _SEAL if k in t}),
+             "BDD causal seal")
+    _require(type(t["used_mu"]) is float and identical(t["fresh_mu"], t["used_mu"]), "BDD causal mu")
+    metrics = t["metrics"]
+    _require(set(metrics) == _METRICS and type(metrics["roots"]) is int
+             and (1 <= metrics["roots"] <= 20 if t["causal"]["mode"] == "neutral" else metrics["roots"] == 0)
+             and all(type(v) is float and math.isfinite(v) for k, v in metrics.items() if k != "roots"),
+             "BDD causal metrics")
+    d = t["dimensions"]
+    z, r, k, n = d["cells"], d["rank"], d["rings"], t["rule"]["length"]
+    files = t["mode_files"]
+    _require(len(files) == 12 and {p.stem for p in root.glob("*.bin")} == set(files), "BDD causal file set")
+
+    def load(name, shape, kind):
+        key = "bdd_"+name
+        record = files[key]
+        _require(identical(record["shape"], list(shape)) and record["element"] == kind, "BDD causal shape "+key)
+        return _array(root, key, record, t["mode_endian"])
+
+    def state(prefix, names):
+        out = {name: load(prefix+name, (r, r, n, k), "ComplexF64") for name in names}
+        out["U"] = load(prefix+"U", (z,), "Float64")
+        return out
+
+    used, fresh = state("used_", "rnph"), state("fresh_", "np")
+    data = {key: load(key, (z, k), "Float64") for key in ("T", "D", "I", "FA")}
+    return used, fresh, data
+
+
+def _previous(root, t, src, digest):
+    _require(("previous_sha256" in t) == (root is not None), "BDD causal previous step required")
+    if root is None:
+        return None
+    earlier, sha = _document(root, "summary.toml")
+    _require(t["previous_sha256"] == sha, "BDD causal previous SHA-256")
+    _header(earlier, src, digest, plan=False)
+    for k in ("versions", "rule"):
+        _require(identical(earlier[k], t[k]), "BDD causal changed "+k)
+    _, state, _ = _arrays(root, earlier)
+    return dict(state, mu=earlier["fresh_mu"])
+
+
+def _verify(card, source, step, restart):
+    src, digest = _document(source, "summary.toml")
+    planned = step.is_file()
+    directory, name = (step.parent, step.name) if planned else (step, "summary.toml")
+    t, signature = _document(directory, name)
+    storage = _header(t, src, digest, plan=planned)
+    state = _previous(restart, t, src, digest)
+    old = verify_equilibrium(card, source)
+    out = dict(kind="bdd_causal_plan" if planned else "bdd_causal_step", diagnostic_only=True,
+               physical_validation="pending", source_sha256=digest, summary_sha256=signature, storage=storage,
+               source_status=old["continuation"]["status"], controls=t["causal"], rule=t["rule"])
+    if not planned:
+        used, fresh, data = _arrays(step, t)
+        if state is not None and t["causal"]["mode"] == "free":
+            _require(identical(state["mu"], t["used_mu"]), "BDD causal free mu")
+            for key in ("U", "n", "p"):
+                _require(np.array_equal(used[key], state[key]), "BDD causal free "+key)
+        files = {k: _array(source, k, src["mode_files"][k], src["mode_endian"])
+                 for k in ("bdd_frame", "bdd_diagonal", "bdd_links", "bdd_lower")}
+        measure = _measure(src["configuration"], src["passport"])
+        out.update(checked_arrays=12, used_mu_E0=t["used_mu"],
+                   result=causal_direct(src, t, measure, files, state, used, fresh, data))
+    _require(_document(directory, name)[1] == signature and _document(source, "summary.toml")[1] == digest
+             and (restart is None or _document(restart, "summary.toml")[1] == t["previous_sha256"]),
+             "BDD causal source changed")
+    return out
+
+
+def verify_causal_step(card: Path, source: Path, step: Path, *, restart: Path | None = None) -> dict:
+    """Сверить план TOML или один результат, включая привязку к предыдущей подстановке."""
+    try:
+        return _verify(card, source, step, restart)
+    except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as exc:
+        raise ValueError(f"invalid BDD causal step {exc}") from exc

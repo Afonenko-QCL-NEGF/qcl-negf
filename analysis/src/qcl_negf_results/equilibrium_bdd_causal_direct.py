@@ -1,0 +1,172 @@
+"""Прямое обращение на обеих линиях причинного нуля, без полевой коррекции числа."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .equilibrium import _require
+from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _kinetics, _minimum, _project, _ring
+from .equilibrium_bdd_direct import _scatter, _split
+from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
+from .equilibrium_contour import _grid, _vertices
+from .equilibrium_matsubara import _poisson, _relative
+from .equilibrium_matsubara_sources import operator_source
+
+
+def _hat(x, y):
+    """Интеграл линейной шапки на [-1, 1]. На оси особая часть берётся явно."""
+    if y == 0:
+        def term(a):
+            return a*np.log(np.where(a == 0, 1., abs(a)))
+
+        pv = term(x+1)+term(x-1)-2*term(x)
+        # Вдалеке разность трёх x log x теряет значащие цифры.
+        far = abs(x) > 1
+        z = x[far]
+        pv[far] = z*np.log1p(-1./(z*z))+2*np.arctanh(1./z)
+        return pv/(2*np.pi)-.5j*np.maximum(0., 1-abs(x))
+    z = x+1j*y
+    return ((z+1)*np.log1p(1/z)+(z-1)*np.log1p(-1/z))/(2*np.pi)
+
+
+def _line_errors(width, state, count, y):
+    """Входная Γ расположена на исходной оси или оси предыдущей подстановки."""
+    n, r, _ = width.shape
+    flat = width.reshape(n, r*r)
+    errors = dict(width=0., lower=0., upper=0.)
+    # За раз строим не более 64 строк обоих ядер. Центры делят исходную ячейку.
+    for start in range(0, n*count, 64):
+        stop = min(start+64, n*count)
+        sl = slice(start, stop)
+        dx = (np.arange(start, stop)[:, None]+.5)/count-(np.arange(n)+.5)
+        actual = state["n"][sl]+state["p"][sl]
+        expected = np.maximum(0., 1-abs(dx)) @ flat
+        lower = _hat(dx, 0).real @ flat
+        upper = _hat(dx, y) @ flat
+        for key, a, b in (("width", actual, expected), ("lower", state["r"][sl], lower),
+                          ("upper", state["h"][sl], upper)):
+            d = _relative(np.moveaxis(a, 0, -1), np.moveaxis(b.reshape(a.shape), 0, -1))
+            errors[key] = max(errors[key], float(d.max()))
+    _require(max(errors.values()) <= _MATRIX, "BDD causal Cauchy transform or width")
+    return errors
+
+
+def _defect(n, p, f, fb, jump=None):
+    ref = n+p if jump is None else jump
+    norm = lambda x: np.linalg.norm(x, axis=(1, 2))
+    den = np.maximum(1., norm(ref))
+    vals = (norm(n-f[:, None, None]*ref), norm(p-fb[:, None, None]*ref))
+    return float((np.maximum(*vals)/den).max()), float((norm(n+p-ref)/den).max())
+
+
+def _change(used, fresh, wk):
+    norms = np.zeros((3, 3))
+    for k, weight in enumerate(wk):
+        def parts(a):
+            n, p = a["n"][..., k], a["p"][..., k]
+            return n, p, n+p
+
+        for i, (x, y) in enumerate(zip(parts(used), parts(fresh), strict=True)):
+            norms[i] += weight*np.array([np.vdot(a, a).real for a in (x-y, x, y)])
+    return {key: math.sqrt(d/max(x, y, np.finfo(float).tiny))
+            for key, (d, x, y) in zip(("wn", "wp", "width"), norms, strict=True)}
+
+
+def _injection(src, measure, q, stride, pad, kt, fresh, green):
+    """Обе подстановки с исходными вершинами, включая обе внешние полосы."""
+    vertices = _vertices(src["passport"], src["configuration"], measure, q, kt, stride, source=operator_source(src))
+    inputs = {"n": (green["L"], None, 1), "p": (green["P"], None, -1)}
+    direct, _, _ = _scatter(q, vertices, pad, inputs, paired=False)
+    peak, tails = {}, {}
+    for key in ("n", "p"):
+        peak[key] = tails[key] = 0.
+        for k, rate in enumerate(direct[key]):
+            x, y = fresh[key][..., k], rate.transpose(1, 2, 0)
+            peak[key] = max(peak[key], _checked_peak(_relative(x, y), _MATRIX, "causal injection", key, k))
+            tails[key] = max(tails[key], _checked_peak(_kinetic_relative(x, y), _RATE, "causal tails", key, k))
+    return dict(matrix_error=peak, kinetic_tail_error=tails)
+
+
+def _ring_width(files, earlier, k, rule, m):
+    if earlier is None:
+        lower = files["bdd_lower"][..., k].transpose(2, 0, 1)
+        return 1j*(lower-_adj(lower)), m, rule["y"]/m
+    width = earlier["n"][..., k]+earlier["p"][..., k]
+    return width.transpose(2, 0, 1), 1, rule["y"]
+
+
+def _inspect(t, src, files, measure, earlier, used, fresh):
+    cfg, p = src["configuration"], src["passport"]
+    rule, mu, m = t["rule"], t["used_mu"], t["causal"]["subdivisions"]
+    base, _, _, kt = _grid(src, measure)
+    step, pad, n = rule["step"], rule["pad"], rule["length"]
+    _require(base*m == n, "BDD causal length")
+    # Для нуля нет полевого сдвига, радиальная мера поля не применяется.
+    b = dict(src["matsubara"], continuation=dict(rule=rule, shift=0, voltage=0., potential=used["U"]))
+    q, ends, radius, z, y, _, live = _geometry(b, cfg, measure, files, used)
+    (_, left, window), (_, _, thermal), fb, _ = _split(rule, mu, kt)
+    centre = slice(pad, -pad)
+    f = _fermi((z.real[centre]-mu)/kt)
+    dose = p["sheet_cm2"]*1e4*p["L0_m"]**2
+    wk = measure[3]
+    nz, nk, r = len(q), len(wk), q.shape[1]
+    matrix = (r, r, n, nk)
+    terms = np.zeros((4, nz, nk))
+    metrics = dict(kms=0., jump=0., window=0., psd=np.inf)
+    green = {key: np.empty((nk, len(z), r, r), complex) for key in ("G", "L", "P", "Y")}
+    err = 0.
+    lines = []
+    for k, h in enumerate(live):
+        a = _ring(used, k, matrix)
+        c = {name: fresh[name][..., k].transpose(2, 0, 1) for name in ("n", "p")}
+        width, count, height = _ring_width(files, earlier, k, rule, m)
+        lines.append(_line_errors(width, a, count, height))
+        g = {key: val[k] for key, val in green.items()}
+        upper, _, high = _project(y, h, q, a["h"], ends, radius, 0, step, g["Y"], upper=True)
+        spectral = np.empty((len(z), nz))
+        diag, _, _, _, low = _kinetics(z, h, q, ends, radius, 0, step, a, c, g, spectral=spectral)
+        err = max(err, high, low)
+        l, v = diag[:, centre]
+        terms[:, :, k] = (-2*(thermal[centre] @ upper[centre]).imag,
+                          (fb+left)[centre] @ l-window[centre] @ v,
+                          l.sum(0), window[centre] @ spectral[centre])
+        terms[:, :, k] *= p["spin"]*wk[k]*step/(2*np.pi*dose)
+        gg, ll, pp = (g[key][centre] for key in ("G", "L", "P"))
+        jump = 1j*(gg-_adj(gg))
+        defects = [_defect(u["n"], u["p"], f, fb[centre])[0] for u in (a, c)]
+        kin, identity = _defect(ll, pp, f, fb[centre], jump)
+        integral = np.linalg.norm(step/(2*np.pi)*jump.sum(0)-np.eye(r))/math.sqrt(r)
+        minimum = min(map(_minimum, (a["n"], a["p"], ll, pp, 1j*(a["h"]-_adj(a["h"])), c["n"], c["p"])))
+        metrics.update(kms=max(metrics["kms"], kin, *defects), jump=max(metrics["jump"], identity),
+                       window=max(metrics["window"], float(integral)), psd=min(metrics["psd"], minimum))
+    return terms, metrics, dict(inverse=err, causal_lines=lines), green
+
+
+def causal_direct(src, t, measure, files, earlier, used, fresh, data):
+    """Из обеих резольвент и двух кинетик заново получить число и подстановку."""
+    terms, metrics, report, green = _inspect(t, src, files, measure, earlier, used, fresh)
+    names = ("T", "D", "I", "FA")
+    errors = {key: _gap(data[key], value, key, _NUMBER, summed=True)
+              for key, value in zip(names, terms, strict=True)}
+    th, corr, direct, fa = terms
+    profile = direct.sum(1)
+    delta, gauss = _poisson(src["passport"], used["U"], profile)
+    potential = _gap(fresh["U"], used["U"]+delta, "causal potential", _MATRIX)
+    metrics.update(I=float(direct.sum()), H=float((th+corr).sum()), L1=float(abs(th+corr-direct).sum()),
+                   rP=gauss["r_P"], mean=gauss["mean"], dU=gauss["delta_U"])
+    metrics.update(_change(used, fresh, measure[3]))
+    for key, value in metrics.items():
+        margin = gauss["r_P_roundoff_bound"] if key == "rP" else 0.
+        _gap(t["metrics"][key], value, "causal "+key, _MATRIX+margin)
+    if t["causal"]["mode"] == "neutral":
+        _require(abs(metrics["I"]-1.) <= _NUMBER and abs(metrics["mean"]) <= _MATRIX
+                 and metrics["rP"] <= _MATRIX+gauss["r_P_roundoff_bound"] and metrics["dU"] <= _MATRIX,
+                 "BDD causal neutral root")
+    _, stride, _, kt = _grid(src, measure)
+    inj = _injection(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
+                     t["rule"]["pad"], kt, fresh, green)
+    return dict(report, metrics=metrics, direct_profile=profile.tolist(), potential_error_E0=potential,
+                measure_errors=errors, T_minus_FA=float((th-fa).sum()), T_minus_FA_L1=float(abs(th-fa).sum()),
+                D_plus_FA_minus_I_L1=float(abs(corr+fa-direct).sum()), injection=inj,
+                unverified=["root_iteration_count", "external_spectral_mass"])

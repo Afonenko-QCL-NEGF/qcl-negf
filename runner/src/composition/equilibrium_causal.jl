@@ -1,0 +1,194 @@
+# Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
+# LA и место под сводки проверяются общим допуском до построения операторов.
+function _bdd_causal_storage(input,grid,threads,la,m)
+    !isnothing(grid) && haskey(input.cfg,"field_steps") ||
+        throw(ArgumentError("causal step requires a BDD field card"))
+    z,r,k,n,pad = big.((input.nz,input.cfg["rank"],input.cfg["rings"],grid.length,grid.pad))
+    n,pad = m*n,m*pad
+    pairs = z*(z+1)÷2
+    groups = div(la.kernel,8z^2*(k*(k+1)÷2))+1
+    full = n+2pad
+    rows = min(n,max(256,2pad))+2pad
+    matrix = 16r^2*k*n
+    # Ядра Коши при повторе квадратные. Старая и новая ширина, обе
+    # линии, G, Y, две кинетики, два пространственных буфера рассеяния.
+    kernels = 32n^2
+    work = 16k*(2rows*pairs+pairs*k*groups+full*(24r^2+10z))
+    contacts = 16full*(r+2)^2*min(k,threads)+512z^2*threads
+    memory = kernels+work+contacts
+    disk = 6matrix+16z+32z*k
+    max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD causal storage overflow"))
+    return (;memory=Int(memory),disk=Int(disk),single_matrix=Int(matrix),
+        kernels=Int(kernels),work=Int(work),thread_contacts=Int(contacts),tile_rows=Int(rows))
+end
+
+const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v1"
+
+function _bdd_causal_seal(t)
+    keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
+        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256")
+    return Dict(k=>t[k] for k in keys if haskey(t,k))
+end
+
+function _bdd_causal_restart(previous,report)
+    isnothing(previous) && return nothing
+    root = abspath(previous)
+    path = joinpath(root,"summary.toml")
+    isdir(root) && !islink(root) && isfile(path) && !islink(path) ||
+        throw(ArgumentError("missing BDD causal restart"))
+    raw = read(path)
+    t = TOML.parse(String(copy(raw)))
+    for k in ("schema","identities","input_sha256","configuration","source_identity","versions",
+            "restart_sha256","mode_endian","bdd_layout","bdd_applied","rule","passport")
+        get(t,k,nothing)==report[k] || throw(ArgumentError("different BDD causal restart $k"))
+    end
+    seal = joinpath(root,"causal.toml")
+    isfile(seal) && !islink(seal) && _linked_file_digest(seal)==t["causal_sha256"] &&
+        TOML.parsefile(seal)==_bdd_causal_seal(t) ||
+        throw(ArgumentError("changed BDD causal restart"))
+    op = t["causal"]
+    t["process"]=="completed" && t["physical_validation"]=="pending" &&
+        op["mode"] in ("neutral","free") && op["subdivisions"]===report["causal"]["subdivisions"] &&
+        op["interpolation"]==report["causal"]["interpolation"] &&
+        t["fresh_mu"] isa Float64 && isfinite(t["fresh_mu"]) && t["used_mu"]==t["fresh_mu"] ||
+        throw(ArgumentError("incompatible BDD causal restart"))
+    cfg = t["configuration"]
+    z,r,k = sum(cfg["cells"]),cfg["rank"],cfg["rings"]
+    shape = (r,r,t["rule"]["length"],k)
+    files = t["mode_files"]
+    function load(name,T,size;read_data=false)
+        v = files[name]
+        file = joinpath(root,name*".bin")
+        v["element"]==string(T) && v["shape"]==collect(size) && isfile(file) &&
+            !islink(file) && filesize(file)==sizeof(T)*prod(big,size) ||
+            throw(ArgumentError("malformed BDD causal restart $name"))
+        if read_data
+            a = read!(file,Array{T}(undef,size))
+            all(isfinite,a) && bytes2hex(sha256(reinterpret(UInt8,vec(a))))==v["sha256"] ||
+                throw(ArgumentError("damaged BDD causal restart $name"))
+            return a
+        end
+        _linked_file_digest(file)==v["sha256"] || throw(ArgumentError("changed BDD causal $name"))
+        return nothing
+    end
+    for name in ("r","n","p","h")
+        load("bdd_used_"*name,ComplexF64,shape)
+    end
+    load("bdd_used_U",Float64,(z,))
+    for name in ("T","D","I","FA")
+        load("bdd_"*name,Float64,(z,k))
+    end
+    length(files)==12 || throw(ArgumentError("unexpected BDD causal array"))
+    n = load("bdd_fresh_n",ComplexF64,shape;read_data=true)
+    p = load("bdd_fresh_p",ComplexF64,shape;read_data=true)
+    U = load("bdd_fresh_U",Float64,(z,);read_data=true)
+    report["previous_sha256"] = bytes2hex(sha256(raw))
+    return (;n,p,U,mu=t["fresh_mu"])
+end
+
+function _bdd_causal_save!(report,root,result)
+    files = report["mode_files"] = Dict{String,Any}()
+    _bdd_save_state!(files,root,"used",result.used)
+    for k in (:n,:p,:U)
+        name = "bdd_fresh_$(k)"
+        files[name] = _equilibrium_binary(root,name,result.fresh[k])
+    end
+    for (k,a) in pairs(result.data)
+        name = "bdd_$(k)"
+        files[name] = _equilibrium_binary(root,name,a)
+    end
+    report["metrics"] = _equilibrium_plain(result.metrics)
+    report["used_mu"] = result.used_mu
+    report["fresh_mu"] = result.fresh.mu
+    report["rule"]==_equilibrium_plain(result.rule) || error("different applied BDD causal rule")
+    _equilibrium_publish(root,_bdd_causal_seal(report),"causal.toml")
+    report["causal_sha256"] = _linked_file_digest(joinpath(root,"causal.toml"))
+end
+
+"""
+    causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
+        interpolation=:linear, restart=nothing, check=false)
+
+Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
+БДД и каталог primary или replay с той же версией. Первый шаг определяет
+тепловой корень. При повторе передайте каталог предыдущего шага как
+`restart`. В режиме `:free` обе инжекции, U и μ берутся без поправок.
+Число частей энергетической ячейки 1, 2 или 4. При `check=true` проверить
+ресурсы и исходные массивы без записи и без подстановки.
+"""
+function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
+        subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,check::Bool=false)
+    subdivisions isa Int && subdivisions in (1,2,4) && interpolation===:linear &&
+        (isnothing(restart) || restart isa AbstractString) &&
+        (mode===:neutral || (mode===:free && !isnothing(restart))) ||
+        throw(ArgumentError("invalid causal BDD controls"))
+    root = abspath(directory)
+    report = _run_equilibrium(card,root;check=true,causal=subdivisions)
+    original = _bdd_checkpoint(source,report;measurement=true)
+    report["schema"] = _BDD_CAUSAL_SCHEMA
+    report["versions"] = _bdd_versions()
+    report["versions"]["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver"))
+    options = (;subdivisions,mode,interpolation)
+    report["causal"] = _equilibrium_plain(options)
+    start = time()
+    return _with_execution_threads() do
+        input = _equilibrium_card(abspath(card))
+        input.digest==report["input_sha256"] || throw(ArgumentError("changed BDD card"))
+        point = _equilibrium_point(input)
+        for k in ("study_sha256","device_sha256","resolved_physics","faces_nm","interfaces_nm",
+                "required_faces_nm","donor_cells_cm2","sheet_cm2","spin","k_nm_inv","radial_weights",
+                "lo_meV","E0_eV","L0_m","lattice_K","lo_K","cells")
+            point.witness[k]==report["passport"][k] || throw(ArgumentError("changed BDD input $k"))
+        end
+        (;chain,thermal,problem) = _equilibrium_operators!(report,point)
+        isnothing(thermal) && throw(ArgumentError("BDD quadrature unresolved"))
+        _bdd_applied!(report,chain,thermal)
+        out,initial = _bdd_restore!(report,point,chain,thermal,nothing,original)
+        report["passport"]==original.t["passport"] || throw(ArgumentError("changed BDD passport"))
+        delete!(report,"matsubara")
+        delete!(report,"mode_files")
+        rule,m = initial.rule,subdivisions
+        report["rule"] = _equilibrium_plain((;rule...,length=rule.length*m,first=rule.first*m,
+            pad=rule.pad*m,step=rule.step/m,y=rule.y*m))
+        state = _bdd_causal_restart(restart,report)
+        check && return report
+        cfg = report["configuration"]
+        mkpath(dirname(root))
+        mkdir(root)
+        report["process"] = "started"
+        _equilibrium_publish(root,report)
+        try
+            timed = @timed LinkedCore.linked_bdd_causal_step(problem,chain,out,initial.lower;
+                thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
+                electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
+                grid=Symbol(cfg["matsubara_grid"]),restart=state,options...)
+            _bdd_causal_save!(report,root,timed.value)
+            report["solve_seconds"],report["solve_allocated_bytes"] = timed.time,timed.bytes
+            _linked_file_digest(joinpath(source,"summary.toml"))==report["restart_sha256"] ||
+                throw(ArgumentError("changed BDD source"))
+            isnothing(restart) || _linked_file_digest(joinpath(restart,"summary.toml"))==
+                report["previous_sha256"] || throw(ArgumentError("changed BDD restart"))
+            report["process"] = "completed"
+            return report
+        catch err
+            report["process"] = err isa InterruptException ? "cancelled" : "failed"
+            report["error"] = sprint(showerror,err)
+            rethrow()
+        finally
+            report["maxrss_bytes"],report["elapsed_seconds"] = Sys.maxrss(),time()-start
+            _equilibrium_publish(root,report)
+        end
+    end
+end
+
+function _equilibrium_causal_cli(args)
+    length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
+    opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--restart","--check"))
+    check = haskey(opts,"--check")
+    check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
+    report = causal_equilibrium_step(args[1:3]...;subdivisions=parse(Int,get(opts,"--subdivisions","1")),
+        mode=Symbol(get(opts,"--mode","neutral")),interpolation=Symbol(get(opts,"--interpolation","linear")),
+        restart=get(opts,"--restart",nothing),check)
+    TOML.print(stdout,check ? report : report["metrics"];sorted=true)
+    return 0
+end

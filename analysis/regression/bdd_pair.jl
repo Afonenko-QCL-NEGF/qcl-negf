@@ -59,4 +59,10 @@ else
         """)
     append!(replay,["--state","used","--probes",controls])
 end
-exit(Runner.main(replay))
+rc = Runner.main(replay)
+iszero(rc) || exit(rc)
+if rule == "radial"
+    include("bdd_causal.jl")
+    check_causal(card,joinpath(out,"primary"),root)
+end
+exit(0)

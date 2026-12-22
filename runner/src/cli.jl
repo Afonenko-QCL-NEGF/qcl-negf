@@ -156,6 +156,7 @@ const _CLI_COMMANDS = Dict{String,Function}(
     "linked-freeze" => _linked_freeze_cli,
     "equilibrium" => _equilibrium_cli,
     "equilibrium-replay" => _equilibrium_replay_cli,
+    "equilibrium-causal" => _equilibrium_causal_cli,
     "equilibrium-pair" => _equilibrium_pair_cli,
     "equilibrium-profile" => _equilibrium_profile_cli,
     "equilibrium-compare" => _equilibrium_compare_cli,
@@ -173,6 +174,7 @@ usage: qcl-negf COMMAND
     linked-freeze CARD OUTPUT
     equilibrium CARD OUTPUT [--check true] [--restart RESULT]
     equilibrium-replay CARD RESULT OUTPUT [--mode step] [--state prepared] [--step N] [--probes FILE] [--control FILE] [--check true]
+    equilibrium-causal CARD RESULT OUTPUT [--subdivisions M] [--mode neutral|free] [--interpolation linear] [--restart PREVIOUS] [--check true]
     equilibrium-pair CARD OUTPUT [--check true] [--evidence true]
     equilibrium-profile CARD PRIMARY OUTPUT [--check true] [--evidence true]
     equilibrium-compare OUTPUT [--primary PRIMARY]

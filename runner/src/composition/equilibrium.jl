@@ -8,6 +8,7 @@ include("equilibrium_bdd_start.jl")
 include("equilibrium_resonance.jl")
 include("equilibrium_audit.jl")
 include("equilibrium_replay.jl")
+include("equilibrium_causal.jl")
 
 const _EQUILIBRIUM_SCHEMA = "qcl-negf-equilibrium/v1"
 const _EQUILIBRIUM_RESIDUAL_LIMIT = 1e-8
@@ -568,7 +569,7 @@ function run_equilibrium(card::AbstractString,directory::AbstractString;check::B
     return _run_equilibrium(card,directory;check,observe,restart)
 end
 
-function _run_equilibrium(card,directory;check=false,observe=identity,restart=nothing,expected=nothing,budget=nothing)
+function _run_equilibrium(card,directory;check=false,observe=identity,restart=nothing,expected=nothing,budget=nothing,causal=nothing)
     return _with_execution_threads() do
         start = time()
         output = abspath(directory)
@@ -584,7 +585,7 @@ function _run_equilibrium(card,directory;check=false,observe=identity,restart=no
         point = _equilibrium_point(input)
         input = _bdd_resolved_input(input,point)
         if !isnothing(input.acoustic)
-            environment = _equilibrium_la_admission!(input,point,output;budget)
+            environment = _equilibrium_la_admission!(input,point,output;budget,causal)
         end
         report = _equilibrium_plain(Dict{String,Any}(
             "process"=>check ? "checked" : "started","environment"=>environment,

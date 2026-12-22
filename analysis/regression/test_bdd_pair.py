@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from qcl_negf_results.equilibrium import _card, _measure, _read_modes
 from qcl_negf_results.equilibrium_bdd_assess import assess_bdd
+from qcl_negf_results.equilibrium_bdd_causal import _header, verify_causal_step
 from qcl_negf_results.equilibrium_bdd_field import field_options
 from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan, verify_layout
 from qcl_negf_results.equilibrium_bdd_measurement import verify_measurement
@@ -27,6 +28,63 @@ def test_real_bdd_restart(tmp_path, rule):
         env=dict(os.environ, OPENBLAS_NUM_THREADS="1"), check=True,
     )
     _check_readings(tmp_path, rule)
+    if rule == "radial":
+        _check_causal(tmp_path, tmp_path / "result" / "primary")
+
+
+def _check_causal(root, source):
+    card = root / "field.toml"
+    initial, free = root / "m2", root / "m2-free"
+    plans = [verify_causal_step(card, source, root / f"m{m}.toml") for m in (1, 2, 4)]
+    for key in ("required_memory_bytes", "required_disk_bytes"):
+        sizes = [plan["storage"][key] for plan in plans]
+        assert 0 < sizes[0] < sizes[1] < sizes[2]
+    raw = (source / "summary.toml").read_bytes()
+    src, digest = tomllib.loads(raw.decode()), hashlib.sha256(raw).hexdigest()
+    check = tomllib.loads((root / "m2.toml").read_text())
+    for key in ("faces_nm", "interfaces_nm"):
+        values = check["passport"][key]
+        saved = values[1]
+        values[1] += 1.e-5
+        with pytest.raises(ValueError, match="passport"):
+            _header(check, src, digest, plan=True)
+        values[1] = saved
+    env = check["environment"]
+    env["additional_safe_bytes"] = env["required_memory_bytes"]
+    env["available_memory_bytes"] = env["required_memory_bytes"]+env["safety_margin_bytes"]
+    env["available_disk_bytes"] = env["required_disk_bytes"]
+    _header(check, src, digest, plan=True)
+    env["available_memory_bytes"] -= 1
+    env["additional_safe_bytes"] -= 1
+    with pytest.raises(ValueError, match="memory"):
+        _header(check, src, digest, plan=True)
+    env["additional_safe_bytes"] += 1
+    env["available_memory_bytes"] += 1
+    env["available_disk_bytes"] -= 1
+    with pytest.raises(ValueError, match="disk"):
+        _header(check, src, digest, plan=True)
+    first = verify_causal_step(card, source, initial)
+    second = verify_causal_step(card, source, free, restart=initial)
+    assert first["storage"] == plans[1]["storage"] == second["storage"]
+    assert first["used_mu_E0"] == second["used_mu_E0"]
+    for row in (first, second):
+        assert row["physical_validation"] == "pending" and row["diagnostic_only"]
+        assert row["checked_arrays"] == 12
+        assert max(row["result"]["measure_errors"].values()) <= 1e-10
+        assert max(row["result"]["injection"]["matrix_error"].values()) <= 1e-10
+    assert abs(first["result"]["metrics"]["I"]-1.) <= 1e-10
+    with pytest.raises(ValueError, match="previous step"):
+        verify_causal_step(card, source, free)
+    with TemporaryDirectory() as tmp:
+        clone = Path(tmp) / "copy"
+        shutil.copytree(initial, clone)
+        for key in ("n", "p", "U"):
+            path = clone / f"bdd_fresh_{key}.bin"
+            data = path.read_bytes()
+            path.write_bytes(bytes((data[0] ^ 1,))+data[1:])
+            with pytest.raises(ValueError, match="SHA-256"):
+                verify_causal_step(card, source, free, restart=clone)
+            path.write_bytes(data)
 
 
 def _check_readings(tmp_path, rule):

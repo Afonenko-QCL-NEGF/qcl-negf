@@ -1,0 +1,58 @@
+"""Проверки положительной меры нулевого шага и состава заявки."""
+import numpy as np
+import pytest
+
+from qcl_negf_results.equilibrium_bdd_causal import _rule
+from qcl_negf_results.equilibrium_bdd_causal_direct import _change, _hat, _line_errors
+from qcl_negf_results.equilibrium_bdd_storage import _causal_storage
+
+
+def test_causal_rule_and_storage():
+    base = dict(first=-408, length=776, pad=8, phase=.5, step=.04375, y=5.75, cut=-11.55, tau=.175)
+    layout = dict(dimensions=dict(rank=7, cells=7, rings=4), working_nodes=776, pad=8)
+    source = dict(passport=dict(acoustic=dict(shifts=5)))
+    for m, memory, disk in ((1, 85554944, 14602224), (2, 208631296, 29203440), (4, 570401792, 58405872)):
+        rule = _rule(base, m)
+        for k in ("first", "length", "pad", "y"):
+            assert rule[k]*rule["step"] == base[k]*base["step"]
+        for k in ("phase", "tau", "cut"):
+            assert rule[k] == base[k]
+        storage = _causal_storage(source, layout, m, 2)
+        assert storage["memory"] == memory and storage["disk"] == disk
+        assert storage["tile_rows"] == 256+2*rule["pad"]
+        assert storage["single_matrix"] == 16*7**2*4*rule["length"]
+    for m in (False, True, 2., 0, 3, 5):
+        with pytest.raises(ValueError, match="subdivisions"):
+            _rule(base, m)
+
+
+def test_hat_from_both_sides():
+    x = np.arange(-3, 4)
+    for y in (0., 1., 5.75):
+        c = _hat(x, y)
+        assert np.all(c.imag <= 0.) and np.allclose(c, -c[::-1].conj(), atol=1e-14)
+    c = _hat(x, 0)
+    assert c[3] == -.5j
+    assert c[4] == pytest.approx(np.log(2)/np.pi)
+    # Независимый интеграл верхней линии по обеим половинам шапки.
+    nodes, w = np.polynomial.legendre.leggauss(24)
+    t = (1+nodes)/2
+    z = x[:, None]+5.75j
+    direct = ((1/(z-t)+1/(z+t)) @ (w*(1-t)))/(4*np.pi)
+    np.testing.assert_allclose(_hat(x, 5.75), direct, rtol=2e-13, atol=1e-15)
+
+
+def test_missing_width_at_edge_and_changed_pair():
+    width = np.array([1., 3.])[:, None, None].astype(complex)
+    d = (np.arange(4)[:, None]+.5)/2-(np.arange(2)+.5)
+    gamma = np.array([.75, 1.5, 2.5, 2.25])[:, None, None]
+    state = dict(n=.25*gamma, p=.75*gamma, r=(_hat(d, 0).real @ width[:, 0])[:, :, None],
+                 h=(_hat(d, 5.75) @ width[:, 0])[:, :, None])
+    assert max(_line_errors(width, state, 2, 5.75).values()) == 0.
+    state["p"][-1] = 0.
+    with pytest.raises(ValueError, match="width"):
+        _line_errors(width, state, 2, 5.75)
+    a = dict(n=np.array([[[[1., 0.]]]]), p=np.array([[[[0., 1.]]]]))
+    b = dict(n=a["p"], p=a["n"])
+    changes = _change(a, b, np.array([.2, .8]))
+    assert changes["width"] == 0. and changes["wn"] == changes["wp"] == pytest.approx(np.sqrt(1.25))

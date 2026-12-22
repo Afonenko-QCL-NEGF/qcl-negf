@@ -40,6 +40,10 @@ def main() -> None:
     measurement = commands.add_parser("verify-bdd-measurement", help="проверить повторное измерение БДД")
     for arg in ("card", "source", "measurement"):
         measurement.add_argument(arg, type=Path, metavar=arg.upper())
+    causal = commands.add_parser("verify-bdd-causal", help="проверить нулевой шаг БДД или его план TOML")
+    for arg in ("card", "source", "step"):
+        causal.add_argument(arg, type=Path, metavar=arg.upper())
+    causal.add_argument("--restart", type=Path, metavar="PREVIOUS", help="предыдущий нулевой шаг")
     comparison = commands.add_parser("compare-field-trajectories",
                                      help="compare two verified field trajectories against a direct reference")
     for arg in ("direct_card", "direct_result", "trial_card", "trial_result"):
@@ -83,6 +87,9 @@ def main() -> None:
         elif args.command == "verify-bdd-measurement":
             from .equilibrium_bdd_measurement import verify_measurement
             value = verify_measurement(args.card, args.source, args.measurement)
+        elif args.command == "verify-bdd-causal":
+            from .equilibrium_bdd_causal import verify_causal_step
+            value = verify_causal_step(args.card, args.source, args.step, restart=args.restart)
         elif args.command == "compare-field-trajectories":
             from .field_comparison import compare_field_trajectories
             value = compare_field_trajectories(args.direct_card, args.direct_result, args.trial_card, args.trial_result)

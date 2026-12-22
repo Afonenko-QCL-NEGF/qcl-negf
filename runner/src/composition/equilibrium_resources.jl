@@ -2,7 +2,7 @@
 _equilibrium_threads(budget) = isnothing(budget) ? Threads.nthreads(:default) : budget.cpus
 
 function _equilibrium_admission(input,destination; la_storage=nothing,la_guard_storage=nothing,
-        contour_grid=nothing,budget=nothing,quadrature_plan=nothing)
+        contour_grid=nothing,budget=nothing,quadrature_plan=nothing,causal=nothing)
     (;cfg,nz,ne) = input
     r,np,nk,nb = big.((cfg["rank"],cfg["periods"],cfg["rings"],cfg["modes"]))
     modes = nb*np
@@ -51,8 +51,13 @@ function _equilibrium_admission(input,destination; la_storage=nothing,la_guard_s
         disk += 256ne
     end
     isnothing(la_guard_storage) || (memory += la_guard_storage.peak)
-    field = isnothing(matsubara) ? _equilibrium_field_storage(input,la_storage) :
+    field = if !isnothing(causal)
+        _bdd_causal_storage(input,contour_grid,threads,la_storage,causal)
+    elseif isnothing(matsubara)
+        _equilibrium_field_storage(input,la_storage)
+    else
         _bdd_field_storage(input,contour_grid,threads;la_storage)
+    end
     # Ядра, выгрузка и две сводки уже входят в общую часть. После
     # возврата из теплового решателя его рабочая цепь, QR и собственные
     # буферы контура освобождаются. Остаются десять источников, две G
@@ -104,7 +109,7 @@ end
 
 # Разрешение устройства и осей уже покрыто первым допуском. До построения
 # базиса и любых ковариаций проверяем полный бюджет по фактическому шагу.
-function _equilibrium_la_admission!(input,point,destination;budget=nothing)
+function _equilibrium_la_admission!(input,point,destination;budget=nothing,causal=nothing)
     (;p,n,s,g,witness) = point
     a = input.acoustic
     step,stride = LinkedCore._thermal_spacing(g.ε,scaled_value(p.ħωᴸᴼ,s,:energy))
@@ -132,7 +137,7 @@ function _equilibrium_la_admission!(input,point,destination;budget=nothing)
     contour_grid = get(input.cfg,"matsubara_contour",false) ?
         LinkedCore.linked_contour_grid(stride,scaled_value(p.ħωᴸᴼ,s,:energy),kT) : nothing
     quadrature_plan = _bdd_quadrature_plan(input.cfg,point,a,workers)
-    environment = _equilibrium_admission(input,destination;la_storage,la_guard_storage,contour_grid,budget,quadrature_plan)
+    environment = _equilibrium_admission(input,destination;la_storage,la_guard_storage,contour_grid,budget,quadrature_plan,causal)
     if !isnothing(quadrature_plan)
         environment["quadrature_memory_bytes"] = quadrature_plan.required_bytes
     end
