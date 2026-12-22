@@ -1,9 +1,9 @@
 # При каждой сетке подстановки строится собственное правило, исходная
 # сетка БДД одна. В отчёте --check нет выгрузки матриц.
 function check_causal(card,source,base)
-    for m in (1,2,4)
-        out = joinpath(base,"m$m")
-        options = ["--subdivisions",string(m),"--interpolation","linear"]
+    for (prefix,method) in (("m","linear"),("h","hermite5")), m in (1,2,4)
+        out = joinpath(base,"$prefix$m")
+        options = ["--subdivisions",string(m),"--interpolation",method]
         args = ["equilibrium-causal",card,source,out,options...]
         open(out*".toml","w") do io
             redirect_stdout(io) do
@@ -13,7 +13,7 @@ function check_causal(card,source,base)
         @assert !ispath(out)
         m==2 || continue
         iszero(Runner.main(args)) || error("causal neutral")
-        next = joinpath(base,"m2-free")
+        next = out*"-free"
         iszero(Runner.main(["equilibrium-causal",card,source,next,options...,
             "--restart",out,"--mode","free"])) || error("causal free")
         plan = TOML.parsefile(out*".toml")
@@ -22,11 +22,28 @@ function check_causal(card,source,base)
         for k in ("required_memory_bytes","required_disk_bytes","field_storage")
             @assert plan["environment"][k]==initial["environment"][k]==free["environment"][k]
         end
+        @assert initial["causal"]["interpolation"]==free["causal"]["interpolation"]==method
         @assert initial["metrics"]["roots"]>0 && free["metrics"]["roots"]==0
         @assert initial["fresh_mu"]==free["used_mu"]
         for key in ("n","p","U")
             @assert initial["mode_files"]["bdd_fresh_"*key]==free["mode_files"]["bdd_used_"*key]
         end
+        other = method=="linear" ? :hermite5 : :linear
+        rejected = try
+            Runner.causal_equilibrium_step(card,source,out*"-invalid";subdivisions=m,mode=:free,
+                interpolation=other,restart=out,check=true)
+            false
+        catch err
+            err isa ArgumentError && occursin("incompatible BDD causal restart",sprint(showerror,err))
+        end
+        @assert rejected && !ispath(out*"-invalid")
         flush(stdout)
     end
+    state(name) = TOML.parsefile(joinpath(base,name,"summary.toml"))["mode_files"]
+    @assert state("m2")==state("h2")
+    a,b = state("m2-free"),state("h2-free")
+    for k in ("n","p","U")
+        @assert a["bdd_used_"*k]==b["bdd_used_"*k]
+    end
+    @assert a["bdd_used_r"]!=b["bdd_used_r"] && a["bdd_used_h"]!=b["bdd_used_h"]
 end

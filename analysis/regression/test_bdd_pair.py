@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from qcl_negf_results.equilibrium import _card, _measure, _read_modes
 from qcl_negf_results.equilibrium_bdd_assess import assess_bdd
-from qcl_negf_results.equilibrium_bdd_causal import _header, verify_causal_step
+from qcl_negf_results.equilibrium_bdd_causal import _arrays, _header, _previous, verify_causal_step
 from qcl_negf_results.equilibrium_bdd_field import field_options
 from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan, verify_layout
 from qcl_negf_results.equilibrium_bdd_measurement import verify_measurement
@@ -30,6 +30,7 @@ def test_real_bdd_restart(tmp_path, rule):
     _check_readings(tmp_path, rule)
     if rule == "radial":
         _check_causal(tmp_path, tmp_path / "result" / "primary")
+        _check_smooth(tmp_path, tmp_path / "result" / "primary")
 
 
 def _check_causal(root, source):
@@ -85,6 +86,42 @@ def _check_causal(root, source):
             with pytest.raises(ValueError, match="SHA-256"):
                 verify_causal_step(card, source, free, restart=clone)
             path.write_bytes(data)
+
+
+def _check_smooth(root, source):
+    card = root / "field.toml"
+    initial, free = root / "h2", root / "h2-free"
+    raw = (source / "summary.toml").read_bytes()
+    src, digest = tomllib.loads(raw.decode()), hashlib.sha256(raw).hexdigest()
+    for m in (1, 2, 4):
+        t = tomllib.loads((root / f"h{m}.toml").read_text())
+        assert t["causal"]["interpolation"] == "hermite5"
+        storage = _header(t, src, digest, plan=True)
+        for key in ("seed_kernels", "smooth_buffers"):
+            t["environment"]["field_storage"][key] += 1
+            with pytest.raises(ValueError, match="storage"):
+                _header(t, src, digest, plan=True)
+            t["environment"]["field_storage"][key] -= 1
+        if m == 2:
+            plan = storage
+    first = verify_causal_step(card, source, initial)
+    second = verify_causal_step(card, source, free, restart=initial)
+    assert first["storage"] == plan == second["storage"]
+    assert first["used_mu_E0"] == second["used_mu_E0"]
+    assert "hermite_factors_by_ring" not in first["result"]
+    counts = second["result"]["hermite_factors_by_ring"]
+    assert len(counts) == src["configuration"]["rings"]
+    assert all(sum(c.values()) == second["rule"]["length"] for c in counts)
+    for prefix, other in (("m", "h"), ("h", "m")):
+        current = root / f"{prefix}2-free"
+        with pytest.raises(ValueError, match="previous SHA-256"):
+            verify_causal_step(card, source, current, restart=root / f"{other}2")
+        row = tomllib.loads((current / "summary.toml").read_text())
+        row["causal"]["interpolation"] = "linear" if prefix == "h" else "hermite5"
+        with pytest.raises(ValueError, match="changed interpolation"):
+            _previous(root / f"{prefix}2", row, src, digest)
+        with pytest.raises(ValueError, match="causal seal"):
+            _arrays(current, row)
 
 
 def _check_readings(tmp_path, rule):

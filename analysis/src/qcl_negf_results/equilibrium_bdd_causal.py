@@ -39,7 +39,7 @@ def _header(t, src, digest, *, plan):
              and all(versions["runner"][k] == t["source_identity"]["runner"][k] for k in ("uuid", "version")),
              "BDD causal versions")
     op = t["causal"]
-    _require(set(op) == {"subdivisions", "mode", "interpolation"} and op["interpolation"] == "linear"
+    _require(set(op) == {"subdivisions", "mode", "interpolation"} and op["interpolation"] in ("linear", "hermite5")
              and op["mode"] in ("neutral", "free") and (op["mode"] == "neutral" or "previous_sha256" in t),
              "BDD causal controls")
     if "previous_sha256" in t:
@@ -95,6 +95,8 @@ def _previous(root, t, src, digest):
     _header(earlier, src, digest, plan=False)
     for k in ("versions", "rule"):
         _require(identical(earlier[k], t[k]), "BDD causal changed "+k)
+    _require(earlier["causal"]["interpolation"] == t["causal"]["interpolation"],
+             "BDD causal changed interpolation")
     _, state, _ = _arrays(root, earlier)
     return dict(state, mu=earlier["fresh_mu"])
 

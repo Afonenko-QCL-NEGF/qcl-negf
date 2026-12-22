@@ -11,7 +11,13 @@ import QCLNEGFRunner as Runner
         @test q.memory==memory
         @test q.disk==disk
         @test q.tile_rows==256+2m*grid.pad
+        h = Runner._bdd_causal_storage(input,grid,2,la,m,:hermite5)
+        @test h.seed_kernels==32m*grid.length^2
+        @test h.smooth_buffers==5152m*grid.length+3136
+        @test h.disk==q.disk && h.single_matrix==q.single_matrix
+        @test h.memory==q.memory-q.kernels+max(h.seed_kernels,h.smooth_buffers)
     end
+    @test_throws ArgumentError Runner._bdd_causal_storage(input,grid,2,la,2,:other)
     for m in (true,false,2.,0,3,5)
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";subdivisions=m)
     end
@@ -44,6 +50,17 @@ end
         Runner._equilibrium_publish(root,report)
         @test Runner._bdd_causal_restart(root,expected)==fresh
         @test haskey(expected,"previous_sha256")
+        expected["causal"]["interpolation"] = "hermite5"
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        report["causal"]["interpolation"] = "hermite5"
+        Runner._equilibrium_publish(root,report)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        Runner._bdd_causal_save!(report,root,q)
+        Runner._equilibrium_publish(root,report)
+        @test Runner._bdd_causal_restart(root,expected)==fresh
+        expected["causal"]["interpolation"] = "linear"
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        expected["causal"]["interpolation"] = "hermite5"
         for key in ("n","p","U")
             path = joinpath(root,"bdd_fresh_"*key*".bin")
             saved = read(path)

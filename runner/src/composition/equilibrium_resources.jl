@@ -52,7 +52,7 @@ function _equilibrium_admission(input,destination; la_storage=nothing,la_guard_s
     end
     isnothing(la_guard_storage) || (memory += la_guard_storage.peak)
     field = if !isnothing(causal)
-        _bdd_causal_storage(input,contour_grid,threads,la_storage,causal)
+        _bdd_causal_storage(input,contour_grid,threads,la_storage,causal...)
     elseif isnothing(matsubara)
         _equilibrium_field_storage(input,la_storage)
     else

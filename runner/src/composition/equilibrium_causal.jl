@@ -1,6 +1,6 @@
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
-function _bdd_causal_storage(input,grid,threads,la,m)
+function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear)
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
         throw(ArgumentError("causal step requires a BDD field card"))
     z,r,k,n,pad = big.((input.nz,input.cfg["rank"],input.cfg["rings"],grid.length,grid.pad))
@@ -10,15 +10,27 @@ function _bdd_causal_storage(input,grid,threads,la,m)
     full = n+2pad
     rows = min(n,max(256,2pad))+2pad
     matrix = 16r^2*k*n
-    # Ядра Коши при повторе квадратные. Старая и новая ширина, обе
-    # линии, G, Y, две кинетики, два пространственных буфера рассеяния.
+    # Обе ветви начинают с прямоугольных ядер линейных шапок.
+    # На повторе линейный путь требует двух квадратных ядер, а Эрмит
+    # хранит ядра БПФ, коэффициенты и рабочие массивы каждого потока.
     kernels = 32n^2
+    smooth = (;)
+    if interpolation===:hermite5
+        seed = 32n*grid.length
+        slots = min(k,threads)
+        fft = 16*(14n + slots*(6n+3r^2*n+2r^2)) + 8n*k
+        kernels = max(seed,fft)
+        smooth = (;seed_kernels=seed,smooth_buffers=fft)
+    elseif interpolation!==:linear
+        throw(ArgumentError("unknown causal BDD interpolation"))
+    end
     work = 16k*(2rows*pairs+pairs*k*groups+full*(24r^2+10z))
     contacts = 16full*(r+2)^2*min(k,threads)+512z^2*threads
     memory = kernels+work+contacts
     disk = 6matrix+16z+32z*k
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD causal storage overflow"))
     return (;memory=Int(memory),disk=Int(disk),single_matrix=Int(matrix),
+        map(Int,smooth)...,
         kernels=Int(kernels),work=Int(work),thread_contacts=Int(contacts),tile_rows=Int(rows))
 end
 
@@ -113,17 +125,19 @@ end
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
 тепловой корень. При повторе передайте каталог предыдущего шага как
 `restart`. В режиме `:free` обе инжекции, U и μ берутся без поправок.
+Первый шаг использует линейные шапки. Для пересобранной ширины задайте
+`:linear` или `:hermite5` до начала серии и сохраняйте выбор при повторе.
 Число частей энергетической ячейки 1, 2 или 4. При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
 """
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,check::Bool=false)
-    subdivisions isa Int && subdivisions in (1,2,4) && interpolation===:linear &&
+    subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
         (isnothing(restart) || restart isa AbstractString) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
     root = abspath(directory)
-    report = _run_equilibrium(card,root;check=true,causal=subdivisions)
+    report = _run_equilibrium(card,root;check=true,causal=(subdivisions,interpolation))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()

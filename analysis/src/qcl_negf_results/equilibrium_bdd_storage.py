@@ -77,7 +77,7 @@ def _thermal(t, layout, la, poles, workers, threads):
 
 
 def _causal_storage(t, layout, m, threads):
-    """Два полных ядра Коши, две кинетики, участок свёртки и записи одной подстановки."""
+    """Ядра Коши или БПФ, две кинетики, участок свёртки и записи одной подстановки."""
     d = layout["dimensions"]
     z, r, k = d["cells"], d["rank"], d["rings"]
     n, pad = layout["working_nodes"]*m, layout["pad"]*m
@@ -86,10 +86,17 @@ def _causal_storage(t, layout, m, threads):
     groups = t["passport"]["acoustic"]["shifts"]+2
     matrix = 16*r*r*n*k
     kernels = 32*n*n
+    smooth = {}
+    if t.get("causal", {}).get("interpolation") == "hermite5":
+        seed = 32*n*layout["working_nodes"]
+        per_worker = 16*(6*n+3*r*r*n+2*r*r)
+        buffers = 16*14*n+8*n*k+min(k, threads)*per_worker
+        kernels = max(seed, buffers)
+        smooth = dict(seed_kernels=seed, smooth_buffers=buffers)
     work = 16*k*(pairs*(2*tile+k*groups)+(n+2*pad)*(24*r*r+10*z))
     contacts = 16*(n+2*pad)*(r+2)**2*min(k, threads)+512*z*z*threads
     return dict(memory=kernels+work+contacts, disk=6*matrix+16*z+32*z*k, single_matrix=matrix,
-                kernels=kernels, work=work, thread_contacts=contacts, tile_rows=tile)
+                kernels=kernels, work=work, thread_contacts=contacts, tile_rows=tile, **smooth)
 
 
 def _run_storage(t, layout, *, causal=None):

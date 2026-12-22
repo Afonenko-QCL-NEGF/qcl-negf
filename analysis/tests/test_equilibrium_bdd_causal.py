@@ -56,3 +56,50 @@ def test_missing_width_at_edge_and_changed_pair():
     b = dict(n=a["p"], p=a["n"])
     changes = _change(a, b, np.array([.2, .8]))
     assert changes["width"] == 0. and changes["wn"] == changes["wp"] == pytest.approx(np.sqrt(1.25))
+
+
+def test_smooth_storage_in_both_regimes():
+    for cells, rank, rings, workers in ((7, 7, 4, 2), (72, 23, 23, 8)):
+        layout = dict(dimensions=dict(rank=rank, cells=cells, rings=rings), working_nodes=776, pad=8)
+        source = dict(passport=dict(acoustic=dict(shifts=5)))
+        for m in (1, 2, 4):
+            q = _causal_storage(source, layout, m, workers)
+            smooth = dict(source, causal=dict(interpolation="hermite5"))
+            h = _causal_storage(smooth, layout, m, workers)
+            assert h["seed_kernels"] == 32*m*776**2
+            assert (h["smooth_buffers"] > h["seed_kernels"]) == (rank == 23)
+            assert h["memory"] == q["memory"]-q["kernels"]+max(h["seed_kernels"], h["smooth_buffers"])
+            assert h["disk"] == q["disk"]
+
+
+def test_smooth_pv_and_positive_control_points():
+    from qcl_negf_results.equilibrium_bdd_smooth import _positive_slopes, hermite_lines, smooth_line_errors
+
+    a = np.array([1., 1., 0., 4., .1, 2., 1.])[:, None, None]*np.array([[2., 1j], [-1j, 1.]])
+    for y in (0., -1., np.nan, np.inf, True):
+        with pytest.raises(ValueError, match="axes"):
+            hermite_lines(a, y)
+    r, h, factors = hermite_lines(a, 5.75)
+    d, f, values = _positive_slopes(a)
+    np.testing.assert_array_equal(values, factors)
+    assert factors[2] == 0. and factors.max() == 1. and np.any((factors > 0) & (factors < 1))
+
+    # Прямой интеграл шести контрольных матриц Безье по каждому отрезку.
+    u, weights = np.polynomial.legendre.leggauss(24)
+    u = (1+u)/2
+    bezier = np.array([c*u**j*(1-u)**(5-j) for j, c in enumerate((1, 5, 10, 10, 5, 1))]).T
+    v, b, q = (np.pad(x, ((1, 1), (0, 0), (0, 0))) for x in (a, d, f))
+    control = np.array([v[:-1], (v+b/5)[:-1], (v+2*b/5+q/20)[:-1],
+                        (v-2*b/5+q/20)[1:], (v-b/5)[1:], v[1:]])
+    assert np.linalg.eigvalsh(control).min() >= 0.
+    width = np.einsum("ui,ijrs->jurs", bezier, control)
+    dx = np.arange(len(a))[:, None, None]-np.arange(-1, len(a))[:, None]-u
+    for target, y in ((r, 0.), (h, 5.75)):
+        direct = np.einsum("iju,jurs->irs", weights/(dx+1j*y), width)/(4*np.pi)
+        np.testing.assert_allclose(target, direct, atol=1e-13)
+    state = dict(n=.25*a, p=.75*a, r=r, h=h)
+    errors, counts = smooth_line_errors(a, state, 5.75)
+    assert max(errors.values()) == 0. and sum(counts.values()) == len(a)
+    h[2, 0, 1] += .001
+    with pytest.raises(ValueError, match="Hermite"):
+        smooth_line_errors(a, state, 5.75)

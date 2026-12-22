@@ -9,6 +9,7 @@ from .equilibrium import _require
 from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _kinetics, _minimum, _project, _ring
 from .equilibrium_bdd_direct import _scatter, _split
 from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
+from .equilibrium_bdd_smooth import smooth_line_errors
 from .equilibrium_contour import _grid, _vertices
 from .equilibrium_matsubara import _poisson, _relative
 from .equilibrium_matsubara_sources import operator_source
@@ -116,12 +117,17 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
     metrics = dict(kms=0., jump=0., window=0., psd=np.inf)
     green = {key: np.empty((nk, len(z), r, r), complex) for key in ("G", "L", "P", "Y")}
     err = 0.
-    lines = []
+    lines, limits = [], []
     for k, h in enumerate(live):
         a = _ring(used, k, matrix)
         c = {name: fresh[name][..., k].transpose(2, 0, 1) for name in ("n", "p")}
         width, count, height = _ring_width(files, earlier, k, rule, m)
-        lines.append(_line_errors(width, a, count, height))
+        if earlier is not None and t["causal"]["interpolation"] == "hermite5":
+            errors, counts = smooth_line_errors(width, a, height)
+            limits.append(counts)
+            lines.append(errors)
+        else:
+            lines.append(_line_errors(width, a, count, height))
         g = {key: val[k] for key, val in green.items()}
         upper, _, high = _project(y, h, q, a["h"], ends, radius, 0, step, g["Y"], upper=True)
         spectral = np.empty((len(z), nz))
@@ -140,7 +146,10 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
         minimum = min(map(_minimum, (a["n"], a["p"], ll, pp, 1j*(a["h"]-_adj(a["h"])), c["n"], c["p"])))
         metrics.update(kms=max(metrics["kms"], kin, *defects), jump=max(metrics["jump"], identity),
                        window=max(metrics["window"], float(integral)), psd=min(metrics["psd"], minimum))
-    return terms, metrics, dict(inverse=err, causal_lines=lines), green
+    report = dict(inverse=err, causal_lines=lines)
+    if limits:
+        report["hermite_factors_by_ring"] = limits
+    return terms, metrics, report, green
 
 
 def causal_direct(src, t, measure, files, earlier, used, fresh, data):
