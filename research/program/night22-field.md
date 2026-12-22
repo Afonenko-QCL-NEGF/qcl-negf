@@ -510,3 +510,6 @@ Mᵢ, |ρᵢ| и sinφᵢ во всех шести порядках. На 54 э�
 Описи в `kernel/kuRead/README.md`, `kuRead/negative.csv`, `kvCov/`,
 `kvFFT11/`, `kvFFT13/`, `kvPair/effects.csv`, `kvModes/markers.csv`,
 `kvRead/split.csv` и `kvRead/orders.csv`.
+
+Для проверки собственно усреднения источника отдельно измерена
+[ошибка произведения средних](night22-joint.md).
