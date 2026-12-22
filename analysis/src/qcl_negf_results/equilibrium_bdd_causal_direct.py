@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from .equilibrium import _require
+from .equilibrium_bdd_area import area_lines, area_nodes
 from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _kinetics, _minimum, _project, _ring
 from .equilibrium_bdd_direct import _scatter, _split
 from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
@@ -121,13 +122,14 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
     for k, h in enumerate(live):
         a = _ring(used, k, matrix)
         c = {name: fresh[name][..., k].transpose(2, 0, 1) for name in ("n", "p")}
-        width, count, height = _ring_width(files, earlier, k, rule, m)
-        if earlier is not None and t["causal"]["interpolation"] == "hermite5":
-            errors, counts = smooth_line_errors(width, a, height)
-            limits.append(counts)
-            lines.append(errors)
-        else:
-            lines.append(_line_errors(width, a, count, height))
+        if "nodes" not in t:
+            width, count, height = _ring_width(files, earlier, k, rule, m)
+            if earlier is not None and t["causal"]["interpolation"] == "hermite5":
+                errors, counts = smooth_line_errors(width, a, height)
+                limits.append(counts)
+                lines.append(errors)
+            else:
+                lines.append(_line_errors(width, a, count, height))
         g = {key: val[k] for key, val in green.items()}
         upper, _, high = _project(y, h, q, a["h"], ends, radius, 0, step, g["Y"], upper=True)
         spectral = np.empty((len(z), nz))
@@ -152,9 +154,44 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
     return terms, metrics, report, green
 
 
+def _one(src, t, measure, files, earlier, used, fresh):
+    terms, metrics, report, green = _inspect(t, src, files, measure, earlier, used, fresh)
+    metrics.update(_change(used, fresh, measure[3]))
+    _, stride, _, kt = _grid(src, measure)
+    inj = _injection(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
+                     t["rule"]["pad"], kt, fresh, green)
+    return terms, metrics, report, inj
+
+
+def _quadrature(src, t, measure, files, earlier, used, fresh):
+    report = area_lines(t, earlier, used)
+    report["inverse"] = 0.
+    total, limits, injection = None, {}, {}
+    for j, u in enumerate(area_nodes(t)):
+        def part(state):
+            return {k: a if k == "U" else a[..., j] for k, a in state.items()}
+
+        rule = dict(t["rule"], phase=t["rule"]["phase"]+u["phase"])
+        terms, metrics, current, inj = _one(src, dict(t, rule=rule), measure, files, None,
+                                            part(used), part(fresh))
+        if total is None:
+            total = np.zeros_like(terms)
+        total += u["weight"]*terms
+        report["inverse"] = max(report["inverse"], current["inverse"])
+        for name, value in metrics.items():
+            reduce = min if name == "psd" else max
+            limits[name] = reduce(limits.get(name, value), value)
+        for group, values in inj.items():
+            row = injection.setdefault(group, {})
+            for key, value in values.items():
+                row[key] = max(row.get(key, 0.), value)
+    return total, limits, report, injection
+
+
 def causal_direct(src, t, measure, files, earlier, used, fresh, data):
     """Из обеих резольвент и двух кинетик заново получить число и подстановку."""
-    terms, metrics, report, green = _inspect(t, src, files, measure, earlier, used, fresh)
+    evaluate = _quadrature if area_nodes(t) else _one
+    terms, metrics, report, inj = evaluate(src, t, measure, files, earlier, used, fresh)
     names = ("T", "D", "I", "FA")
     errors = {key: _gap(data[key], value, key, _NUMBER, summed=True)
               for key, value in zip(names, terms, strict=True)}
@@ -164,7 +201,6 @@ def causal_direct(src, t, measure, files, earlier, used, fresh, data):
     potential = _gap(fresh["U"], used["U"]+delta, "causal potential", _MATRIX)
     metrics.update(I=float(direct.sum()), H=float((th+corr).sum()), L1=float(abs(th+corr-direct).sum()),
                    rP=gauss["r_P"], mean=gauss["mean"], dU=gauss["delta_U"])
-    metrics.update(_change(used, fresh, measure[3]))
     for key, value in metrics.items():
         margin = gauss["r_P_roundoff_bound"] if key == "rP" else 0.
         _gap(t["metrics"][key], value, "causal "+key, _MATRIX+margin)
@@ -172,9 +208,6 @@ def causal_direct(src, t, measure, files, earlier, used, fresh, data):
         _require(abs(metrics["I"]-1.) <= _NUMBER and abs(metrics["mean"]) <= _MATRIX
                  and metrics["rP"] <= _MATRIX+gauss["r_P_roundoff_bound"] and metrics["dU"] <= _MATRIX,
                  "BDD causal neutral root")
-    _, stride, _, kt = _grid(src, measure)
-    inj = _injection(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
-                     t["rule"]["pad"], kt, fresh, green)
     return dict(report, metrics=metrics, direct_profile=profile.tolist(), potential_error_E0=potential,
                 measure_errors=errors, T_minus_FA=float((th-fa).sum()), T_minus_FA_L1=float(abs(th-fa).sum()),
                 D_plus_FA_minus_I_L1=float(abs(corr+fa-direct).sum()), injection=inj,

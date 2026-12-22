@@ -1,0 +1,169 @@
+"""Две линии и фактическая ширина на общей положительной квадратуре."""
+from __future__ import annotations
+
+import numpy as np
+
+from .equilibrium import _require
+from .equilibrium_bdd_replay import _MATRIX
+from .equilibrium_matsubara import _relative
+
+
+def area_nodes(t):
+    order = t["causal"].get("area_order")
+    if order is None:
+        _require("area_order" not in t["causal"] and "nodes" not in t, "BDD unexpected quadrature")
+        return ()
+    _require(type(order) is int and order in (2, 4, 6, 8)
+             and t["causal"]["interpolation"] == "hermite5" and "previous_sha256" in t,
+             "BDD quadrature order")
+    x, w = np.polynomial.legendre.leggauss(order)
+    phase, weights = np.r_[-(x[::-1]+1), x+1]/4, np.r_[w[::-1], w]/4
+    nodes = t["nodes"]
+    _require(isinstance(nodes, list) and len(nodes) == 2*order, "BDD quadrature length")
+    for v, delta, weight in zip(nodes, phase, weights, strict=True):
+        _require(set(v) == {"phase", "weight"} and all(type(a) is float for a in v.values())
+                 and abs(v["phase"]-delta) < 3e-15 and abs(v["weight"]-weight) < 3e-15,
+                 "BDD quadrature node")
+    return nodes
+
+
+def _derivatives(w, phase):
+    """Пять физических соседей, один множитель для обеих производных."""
+    n, q, r, _ = w.shape
+    d, f = np.zeros_like(w), np.zeros_like(w)
+    extended = np.pad(w.reshape(-1, r, r), ((2, 2), (0, 0), (0, 0)))
+    for i, t in enumerate(phase):
+        periods, ids = np.divmod(i+np.arange(-2, 3), q)
+        x = phase[ids]+periods-t
+        a = np.linalg.inv(np.vander(x, 5, increasing=True))
+        for j in range(5):
+            values = extended[i+j:i+j+n*q:q]
+            d[:, i] += a[1, j]*values
+            f[:, i] += 2*a[2, j]*values
+    width = np.diff(np.r_[phase, 1.+phase[0]])
+    scales = np.zeros((n, q))
+    for scale in 2.**(-np.arange(7)):
+        e, s = np.where(scales == 0)
+        if not len(e):
+            break
+        for i in range(0, len(e), 512):
+            a, b = e[i:i+512], s[i:i+512]
+            good = np.ones(len(a), dtype=bool)
+            for h in (-width[b-1], width[b]):
+                step = h[:, None, None]
+                slope = step*scale/5*d[a, b]
+                for control in (slope, 2*slope+step**2*scale/20*f[a, b]):
+                    good &= np.linalg.eigvalsh(w[a, b]+control)[:, 0] > 0
+            scales[a[good], b[good]] = scale
+    d *= scales[..., None, None]
+    f *= scales[..., None, None]
+    return (w, d, f), scales
+
+
+def _basis(u):
+    return np.stack((1+3*u+6*u*u, u*(1+3*u), u*u/2), axis=-1)*(1-u[..., None])**3
+
+
+def _half(z, h, x, quadrature):
+    """Интегралы по половине носителя. На полюсе вычитаем значение полинома."""
+    v = z/h
+    b = _basis(x)
+    factors = np.sign(h)*np.array([1., h, h*h])
+    mask = ((v.imag == 0) & (v.real > -.5) & (v.real < 1.5)
+            & (v.real != 0) & (v.real != 1))
+    values = np.empty((len(v), 3), complex)
+    values[~mask] = (quadrature/(v[~mask, None]-x)) @ b
+    if mask.any():
+        a = v[mask].real
+        c = _basis(a)
+        # Полюс может попасть точно в узел вспомогательной квадратуры.
+        # После вычитания остаётся полином степени четыре.
+        coeff = np.array([[1, 0, 0], [0, 1, 0], [0, 0, .5],
+                          [-10, -6, -1.5], [15, 8, 1.5], [-6, -3, -.5]])
+        integrals = c*np.log(abs(a/(1-a)))[:, None]
+        for j in range(1, 6):
+            integrals -= sum(a**k/(j-k) for k in range(j))[:, None]*coeff[j]
+        values[mask] = integrals
+    return values*factors
+
+
+def _kernel(n, phase, output, height):
+    """Базис Коши от неравномерных входных узлов к каждой позиции."""
+    x, weights = np.polynomial.legendre.leggauss(40)
+    x, weights = (x+1)/2, weights/2
+    q = len(phase)
+    gap = np.diff(np.r_[phase, 1.+phase[0]])
+    lag = np.arange(1-n, n)
+    kernel = np.zeros((2*n, len(output), 3, q), complex)
+    for i, u in enumerate(phase):
+        left, right = gap[i-1], gap[i]
+        for j, v in enumerate(output):
+            z = lag+(v-u)+1j*height
+            values = _half(z, -left, x, weights)+_half(z, right, x, weights)
+            # У конечного узла есть общий главный предел с обеих сторон.
+            if u == v and height == 0:
+                values[n-1] = (np.log(left/right), -.4*(left+right), .025*(left**2-right**2))
+            kernel[lag, j, :, i] = values/(2*np.pi)
+    return np.fft.fft(kernel, axis=0)
+
+
+def _line(parts, kernel):
+    """Блочная свёртка в независимых комплексных координатах."""
+    n, q, r, _ = parts[0].shape
+    out = np.empty((n, kernel.shape[1], r*r), complex)
+    for i in range(0, r*r, 16):
+        ix = slice(i, i+16)
+        arr = np.stack([x.reshape(n, q, -1)[:, :, ix] for x in parts], axis=1)
+        data = np.fft.fft(arr, n=2*n, axis=0)
+        tmp = np.einsum("ntds,ndsk->ntk", kernel, data)
+        out[:, :, ix] = np.fft.ifft(tmp, axis=0)[:n]
+    return out.reshape(n, -1, r, r)
+
+
+def _width(parts, target):
+    """Переход с центров на квадратуру без извлечения скачка из Σ."""
+    w, d, f = parts
+    if w.shape[1] > 1:
+        return w
+    n, _, r, _ = w.shape
+    out = np.zeros((n, len(target), r, r), complex)
+    for j, v in enumerate(target):
+        b, c = _basis(np.array([abs(v), 1-abs(v)]))
+        sign = int(np.sign(v))
+        for i, a in enumerate((w, d, f)):
+            out[:, j] += b[i]*sign**i*a[:, 0]
+            x = slice(None, -1) if sign == 1 else slice(1, None)
+            y = slice(1, None) if sign == 1 else slice(None, -1)
+            out[x, j] += c[i]*(-sign)**i*a[y, 0]
+    return out
+
+
+def area_lines(t, earlier, used):
+    """Кольцо за кольцом, не загружая в память полную совокупность матриц."""
+    n, height = t["rule"]["length"], t["rule"]["y"]
+    target = np.array([a["phase"] for a in area_nodes(t)])
+    source = target if earlier["n"].ndim == 5 else np.array([0.])
+    lower = _kernel(n, source, target, 0.)
+    upper = _kernel(n, source, target, height)
+    errors, limited = [], []
+    for k in range(used["n"].shape[3]):
+        def read(state, key):
+            a = state[key][:, :, :, k]
+            if a.ndim == 3:
+                a = a[..., None]
+            return a.transpose(2, 3, 0, 1)
+
+        old = np.ascontiguousarray(read(earlier, "n")+read(earlier, "p"))
+        parts, scales = _derivatives(old, source)
+        limited.append(int(np.count_nonzero(scales < 1)))
+        row = {}
+        def compare(a, b):
+            diff = _relative(a.transpose(2, 3, 0, 1), b.transpose(2, 3, 0, 1))
+            return float(diff.max())
+
+        row["width"] = compare(read(used, "n")+read(used, "p"), _width(parts, target))
+        row["lower"] = compare(read(used, "r"), _line(parts, lower))
+        row["upper"] = compare(read(used, "h"), _line(parts, upper))
+        _require(max(row.values()) <= _MATRIX, "BDD quadrature width or Cauchy transform")
+        errors.append(row)
+    return dict(causal_lines=errors, limited_by_ring=limited)

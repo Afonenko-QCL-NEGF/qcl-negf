@@ -1,6 +1,7 @@
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
-function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear)
+function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0)
+    _bdd_area_control(area_order,interpolation) || throw(ArgumentError("invalid BDD area order"))
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
         throw(ArgumentError("causal step requires a BDD field card"))
     z,r,k,n,pad = big.((input.nz,input.cfg["rank"],input.cfg["rings"],grid.length,grid.pad))
@@ -24,21 +25,39 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear)
     elseif interpolation!==:linear
         throw(ArgumentError("unknown causal BDD interpolation"))
     end
+    positions,retained = 1,0
+    if area_order>0
+        positions = q = 2area_order
+        # Один проход по кольцам. Ядро (3q,3q,2n), поля W,D,F,R,H
+        # и предыдущие R,H, две входные полосы, план БПФ и по два
+        # массива на группу 16 столбцов, матрица проверки и множители.
+        g = min(threads,cld(r*(r+1)÷2,16))
+        lattice = 16*(18n*q^2+(7q+2)*r^2*n+96n*q*(1+2g)+r^2)+8n*q
+        root = 8n*q*(z+4)
+        retained = 2matrix
+        kernels = max(smooth.smooth_buffers,lattice,root)
+        smooth = (;smooth_buffers=smooth.smooth_buffers,area_positions=q,
+            lattice_buffers=lattice,root_buffers=root,retained_inputs=retained)
+    end
     work = 16k*(2rows*pairs+pairs*k*groups+full*(24r^2+10z))
     contacts = 16full*(r+2)^2*min(k,threads)+512z^2*threads
-    memory = kernels+work+contacts
-    disk = 6matrix+16z+32z*k
+    memory = kernels+work+contacts+retained
+    disk = 6matrix*positions+16z+32z*k
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD causal storage overflow"))
     return (;memory=Int(memory),disk=Int(disk),single_matrix=Int(matrix),
         map(Int,smooth)...,
         kernels=Int(kernels),work=Int(work),thread_contacts=Int(contacts),tile_rows=Int(rows))
 end
 
+include("equilibrium_causal_area.jl")
+_bdd_area_control(order,interpolation) = order===0 ||
+    (order isa Int && order in (2,4,6,8) && interpolation===:hermite5)
+
 const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v1"
 
 function _bdd_causal_seal(t)
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
-        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256")
+        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -67,6 +86,8 @@ function _bdd_causal_restart(previous,report)
     cfg = t["configuration"]
     z,r,k = sum(cfg["cells"]),cfg["rank"],cfg["rings"]
     shape = (r,r,t["rule"]["length"],k)
+    order = _bdd_area_previous(t,report)
+    order>0 && (shape = (shape...,2order))
     files = t["mode_files"]
     function load(name,T,size;read_data=false)
         v = files[name]
@@ -91,20 +112,32 @@ function _bdd_causal_restart(previous,report)
         load("bdd_"*name,Float64,(z,k))
     end
     length(files)==12 || throw(ArgumentError("unexpected BDD causal array"))
-    n = load("bdd_fresh_n",ComplexF64,shape;read_data=true)
-    p = load("bdd_fresh_p",ComplexF64,shape;read_data=true)
+    n = load("bdd_fresh_n",ComplexF64,shape;read_data=iszero(order))
+    p = load("bdd_fresh_p",ComplexF64,shape;read_data=iszero(order))
     U = load("bdd_fresh_U",Float64,(z,);read_data=true)
     report["previous_sha256"] = bytes2hex(sha256(raw))
+    if order>0
+        readblock = _bdd_area_store(root,shape;previous=true)
+        return (;get=readblock,U,mu=t["fresh_mu"],order)
+    end
     return (;n,p,U,mu=t["fresh_mu"])
 end
 
-function _bdd_causal_save!(report,root,result)
+function _bdd_causal_save!(report,root,result,storage=nothing)
     files = report["mode_files"] = Dict{String,Any}()
-    _bdd_save_state!(files,root,"used",result.used)
-    for k in (:n,:p,:U)
-        name = "bdd_fresh_$(k)"
-        files[name] = _equilibrium_binary(root,name,result.fresh[k])
+    if isnothing(storage)
+        _bdd_save_state!(files,root,"used",result.used)
+        for k in (:n,:p)
+            name = "bdd_fresh_$(k)"
+            files[name] = _equilibrium_binary(root,name,result.fresh[k])
+        end
+    else
+        isequal(report["nodes"],_equilibrium_plain(result.nodes)) ||
+            error("different applied BDD area rule")
+        merge!(files,storage.records())
+        files["bdd_used_U"] = _equilibrium_binary(root,"bdd_used_U",result.used.U)
     end
+    files["bdd_fresh_U"] = _equilibrium_binary(root,"bdd_fresh_U",result.fresh.U)
     for (k,a) in pairs(result.data)
         name = "bdd_$(k)"
         files[name] = _equilibrium_binary(root,name,a)
@@ -119,7 +152,7 @@ end
 
 """
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
-        interpolation=:linear, restart=nothing, check=false)
+        interpolation=:linear, area_order=0, restart=nothing, check=false)
 
 Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
@@ -127,23 +160,30 @@ end
 `restart`. В режиме `:free` обе инжекции, U и μ берутся без поправок.
 Первый шаг использует линейные шапки. Для пересобранной ширины задайте
 `:linear` или `:hermite5` до начала серии и сохраняйте выбор при повторе.
-Число частей энергетической ячейки 1, 2 или 4. При `check=true` проверить
+Число частей энергетической ячейки 1, 2 или 4. Для `hermite5` можно перейти
+с центров на квадратуру `area_order` 2, 4, 6 или 8 через повторный корень.
+При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
 """
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
-        subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,check::Bool=false)
+        subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,restart=nothing,check::Bool=false)
     subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
+        _bdd_area_control(area_order,interpolation) && (area_order===0 || !isnothing(restart)) &&
         (isnothing(restart) || restart isa AbstractString) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
     root = abspath(directory)
-    report = _run_equilibrium(card,root;check=true,causal=(subdivisions,interpolation))
+    report = _run_equilibrium(card,root;check=true,causal=(subdivisions,interpolation,area_order))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
     report["versions"]["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver"))
     options = (;subdivisions,mode,interpolation)
     report["causal"] = _equilibrium_plain(options)
+    if area_order>0
+        report["causal"]["area_order"] = area_order
+        report["nodes"] = _equilibrium_plain(LinkedCore.linked_bdd_causal_nodes(area_order))
+    end
     start = time()
     return _with_execution_threads() do
         input = _equilibrium_card(abspath(card))
@@ -172,16 +212,25 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         report["process"] = "started"
         _equilibrium_publish(root,report)
         try
+            storage = area_order===0 ? nothing : _bdd_area_store(root,
+                (cfg["rank"],cfg["rank"],report["rule"]["length"],cfg["rings"],2area_order))
             timed = @timed LinkedCore.linked_bdd_causal_step(problem,chain,out,initial.lower;
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-                grid=Symbol(cfg["matsubara_grid"]),restart=state,options...)
-            _bdd_causal_save!(report,root,timed.value)
+                grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,storage,options...)
+            _bdd_causal_save!(report,root,timed.value,storage)
             report["solve_seconds"],report["solve_allocated_bytes"] = timed.time,timed.bytes
             _linked_file_digest(joinpath(source,"summary.toml"))==report["restart_sha256"] ||
                 throw(ArgumentError("changed BDD source"))
             isnothing(restart) || _linked_file_digest(joinpath(restart,"summary.toml"))==
                 report["previous_sha256"] || throw(ArgumentError("changed BDD restart"))
+            if !isnothing(state) && hasproperty(state,:get)
+                prior = TOML.parsefile(joinpath(restart,"summary.toml"))
+                for key in ("bdd_fresh_n","bdd_fresh_p")
+                    _linked_file_digest(joinpath(restart,key*".bin"))==prior["mode_files"][key]["sha256"] ||
+                        throw(ArgumentError("changed BDD area restart $key"))
+                end
+            end
             report["process"] = "completed"
             return report
         catch err
@@ -197,12 +246,12 @@ end
 
 function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
-    opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--restart","--check"))
+    opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order","--restart","--check"))
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     report = causal_equilibrium_step(args[1:3]...;subdivisions=parse(Int,get(opts,"--subdivisions","1")),
         mode=Symbol(get(opts,"--mode","neutral")),interpolation=Symbol(get(opts,"--interpolation","linear")),
-        restart=get(opts,"--restart",nothing),check)
+        area_order=parse(Int,get(opts,"--area-order","0")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)
     return 0
 end

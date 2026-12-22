@@ -31,6 +31,7 @@ def test_real_bdd_restart(tmp_path, rule):
     if rule == "radial":
         _check_causal(tmp_path, tmp_path / "result" / "primary")
         _check_smooth(tmp_path, tmp_path / "result" / "primary")
+        _check_area(tmp_path, tmp_path / "result" / "primary")
 
 
 def _check_causal(root, source):
@@ -122,6 +123,36 @@ def _check_smooth(root, source):
             _previous(root / f"{prefix}2", row, src, digest)
         with pytest.raises(ValueError, match="causal seal"):
             _arrays(current, row)
+
+
+def _check_area(root, source):
+    card = root / "field.toml"
+    raw = (source / "summary.toml").read_bytes()
+    src, digest = tomllib.loads(raw.decode()), hashlib.sha256(raw).hexdigest()
+    for name, old in (("a2", "h2"), ("a2-free", "a2")):
+        current, previous = root / name, root / old
+        t = tomllib.loads((root / (name+".toml")).read_text())
+        plan = _header(t, src, digest, plan=True)
+        for key in ("lattice_buffers", "root_buffers", "area_positions", "retained_inputs"):
+            t["environment"]["field_storage"][key] += 1
+            with pytest.raises(ValueError, match="storage"):
+                _header(t, src, digest, plan=True)
+            t["environment"]["field_storage"][key] -= 1
+        check = verify_causal_step(card, source, current, restart=previous)
+        assert check["storage"] == plan and check["checked_arrays"] == 12
+        assert check["controls"]["area_order"] == 2
+        assert len(check["result"]["limited_by_ring"]) == src["configuration"]["rings"]
+        assert check["physical_validation"] == "pending"
+        row = tomllib.loads((current / "summary.toml").read_text())
+        row["nodes"][0]["phase"] += 1e-8
+        with pytest.raises(ValueError, match="quadrature node"):
+            _header(row, src, digest, plan=False)
+        with pytest.raises(ValueError, match="causal seal"):
+            _arrays(current, row)
+    t = tomllib.loads((root / "a2" / "summary.toml").read_text())
+    t["causal"]["mode"] = "free"
+    with pytest.raises(ValueError, match="changed quadrature"):
+        _previous(root / "h2", t, src, digest)
 
 
 def _check_readings(tmp_path, rule):

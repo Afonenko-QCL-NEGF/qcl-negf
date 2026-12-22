@@ -46,4 +46,34 @@ function check_causal(card,source,base)
         @assert a["bdd_used_"*k]==b["bdd_used_"*k]
     end
     @assert a["bdd_used_r"]!=b["bdd_used_r"] && a["bdd_used_h"]!=b["bdd_used_h"]
+    check_area(card,source,base)
+end
+
+function check_area(card,source,base)
+    centre,area,free = (joinpath(base,name) for name in ("h2","a2","a2-free"))
+    common = ["--subdivisions","2","--interpolation","hermite5","--area-order","2"]
+    for (out,prior,mode) in ((area,centre,"neutral"),(free,area,"free"))
+        args = ["equilibrium-causal",card,source,out,common...,"--restart",prior,"--mode",mode]
+        open(out*".toml","w") do io
+            redirect_stdout(io) do
+                iszero(Runner.main([args...,"--check","true"])) || error("area plan")
+            end
+        end
+        @assert !ispath(out)
+        iszero(Runner.main(args)) || error("area step")
+        plan = TOML.parsefile(out*".toml")
+        result = TOML.parsefile(joinpath(out,"summary.toml"))
+        @assert result["nodes"]==plan["nodes"] && length(result["nodes"])==4
+        @assert result["causal"]["area_order"]==2
+        @assert result["environment"]["field_storage"]==plan["environment"]["field_storage"]
+        @assert result["metrics"]["roots"]>0 ? mode=="neutral" : mode=="free"
+        if mode=="free"
+            old = TOML.parsefile(joinpath(prior,"summary.toml"))
+            @assert result["used_mu"]==old["fresh_mu"]
+            for key in ("n","p","U")
+                @assert result["mode_files"]["bdd_used_"*key]==old["mode_files"]["bdd_fresh_"*key]
+            end
+        end
+        flush(stdout)
+    end
 end

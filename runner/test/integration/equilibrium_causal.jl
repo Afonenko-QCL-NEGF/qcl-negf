@@ -73,4 +73,114 @@ end
         @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
     end
 end
+
+@testset "Площадь. Память и накопление отдельных колец" begin
+    input = (;nz=7,cfg=Dict("rank"=>7,"rings"=>4,"field_steps"=>1050))
+    grid = (;length=776,pad=8)
+    la = (;kernel=23520)
+    base = Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5)
+    @test Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,0)==base
+    for order in (2,4,6,8)
+        a = Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order)
+        @test a.area_positions==2order
+        @test a.single_matrix==base.single_matrix
+        @test a.disk==12order*base.single_matrix+1008
+        @test a.memory==a.work+a.thread_contacts+a.kernels+2a.single_matrix
+        @test a.kernels==max(a.lattice_buffers,a.smooth_buffers,a.root_buffers)
+        @test !haskey(a,:seed_kernels)
+        @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,interpolation=:hermite5)
+        @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,restart="prev")
+    end
+    for order in (true,false,-1,1,2.,3,10)
+        @test_throws ArgumentError Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order)
+    end
+    mktempdir() do root
+        shape = (2,2,3,2,4)
+        storage = Runner._bdd_area_store(root,shape)
+        a = reshape(ComplexF64.(1:prod(shape)),shape)
+        @test_throws ArgumentError storage.records()
+        @test_throws ArgumentError storage.get(:r,1,1)
+        @test_throws ArgumentError storage.put(:r,1,0,a[:,:,:,1,1])
+        @test_throws ArgumentError storage.put(:n,0,1,a[:,:,:,1,1])
+        @test_throws ArgumentError storage.put(:n,4,3,a[:,:,:,1,1])
+        @test_throws ArgumentError storage.put(:p,4,2,fill(complex(NaN),2,2,3))
+        @test_throws ArgumentError storage.get(:other,1,1)
+        for name in Runner._BDD_AREA_NAMES
+            for j in 4:-1:1
+                storage.put(name,j,2,a[:,:,:,2,j])
+                @test_throws ArgumentError storage.get(name,j,0)
+                storage.put(name,j,1,a[:,:,:,1,j])
+                @test storage.get(name,j,0)==a[:,:,:,:,j]
+                storage.put(name,j,0,a[:,:,:,:,j])
+            end
+        end
+        files = storage.records()
+        @test length(files)==6
+        @test files["bdd_used_r"]["shape"]==collect(shape)
+        @test read!(joinpath(root,"bdd_used_r.bin"),similar(a))==a
+        reader = Runner._bdd_area_store(root,shape;previous=true)
+        fill!(reader(:fresh_n,2,1),0)
+        @test reader(:fresh_n,2,1)==a[:,:,:,1,2]
+        @test_throws ArgumentError reader(:n,1,1)
+        write(joinpath(root,"bdd_fresh_n.bin"),UInt8(0))
+        @test_throws ArgumentError reader(:fresh_n,2,1)
+        @test_throws ArgumentError storage.records()
+    end
+end
+
+@testset "Площадь. Подпись узлов и переход с центров" begin
+    mktempdir() do root
+        t = Dict{String,Any}(k=>Dict() for k in ("identities","source_identity","versions",
+            "bdd_layout","bdd_applied","passport"))
+        t["schema"] = Runner._BDD_CAUSAL_SCHEMA
+        t["input_sha256"] = repeat("a",64)
+        t["restart_sha256"] = repeat("b",64)
+        t["previous_sha256"] = repeat("c",64)
+        t["mode_endian"] = "little"
+        t["process"] = "completed"
+        t["physical_validation"] = "pending"
+        t["configuration"] = Dict("cells"=>[2,1],"rank"=>2,"rings"=>2)
+        t["rule"] = Dict("length"=>3)
+        t["causal"] = Dict("mode"=>"neutral","subdivisions"=>2,"interpolation"=>"hermite5","area_order"=>2)
+        nodes = Runner.LinkedCore.linked_bdd_causal_nodes(2)
+        t["nodes"] = Runner._equilibrium_plain(nodes)
+        expected = deepcopy(t)
+        expected["causal"]["mode"] = "free"
+        previous = deepcopy(t)
+        delete!(previous["causal"],"area_order")
+        delete!(previous,"nodes")
+        @test Runner._bdd_area_previous(previous,t)==0
+        @test_throws ArgumentError Runner._bdd_area_previous(previous,expected)
+        @test_throws ArgumentError Runner._bdd_area_previous(t,previous)
+        storage = Runner._bdd_area_store(root,(2,2,3,2,4))
+        for name in Runner._BDD_AREA_NAMES, j in 1:4
+            storage.put(name,j,0,fill(ComplexF64(j),2,2,3,2))
+        end
+        a = zeros(3,2)
+        state = (;used=(;U=zeros(3)),fresh=(;U=[-1.,0.,1.],mu=-.4),used_mu=-.4,
+            data=(;T=a,D=a,I=a,FA=a),rule=(;length=3),metrics=(;I=1.),nodes)
+        Runner._bdd_causal_save!(t,root,state,storage)
+        Runner._equilibrium_publish(root,t)
+        s = Runner._bdd_causal_restart(root,expected)
+        @test s.order==2 && s.mu==-.4 && s.U==[-1.,0.,1.]
+        @test s.get(:fresh_n,2,1)==fill(ComplexF64(2),2,2,3)
+        expected["causal"]["area_order"] = 4
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        expected["causal"]["area_order"] = 2
+        expected["nodes"][1]["weight"] += .001
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        expected["nodes"] = deepcopy(t["nodes"])
+        t["nodes"][1]["phase"] += .001
+        Runner._equilibrium_publish(root,t)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        t["nodes"] = deepcopy(expected["nodes"])
+        Runner._equilibrium_publish(root,t)
+        open(joinpath(root,"bdd_fresh_p.bin"),"r+") do io
+            seekend(io)
+            skip(io,-1)
+            write(io,0xff)
+        end
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+    end
+end
 end

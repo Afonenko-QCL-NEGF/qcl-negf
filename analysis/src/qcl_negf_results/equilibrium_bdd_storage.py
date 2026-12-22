@@ -95,7 +95,17 @@ def _causal_storage(t, layout, m, threads):
         smooth = dict(seed_kernels=seed, smooth_buffers=buffers)
     work = 16*k*(pairs*(2*tile+k*groups)+(n+2*pad)*(24*r*r+10*z))
     contacts = 16*(n+2*pad)*(r+2)**2*min(k, threads)+512*z*z*threads
-    return dict(memory=kernels+work+contacts, disk=6*matrix+16*z+32*z*k, single_matrix=matrix,
+    q, extra = 1, 0
+    if "area_order" in t.get("causal", {}):
+        q = 2*t["causal"]["area_order"]
+        slots = min(threads, (r*(r+1)//2+15)//16)
+        lattice = 16*(18*n*q*q+(7*q+2)*r*r*n+96*n*q*(1+2*slots)+r*r)+8*n*q
+        root = 8*n*q*(z+4)
+        extra = 2*matrix
+        kernels = max(buffers, lattice, root)
+        smooth = dict(smooth_buffers=buffers, area_positions=q, lattice_buffers=lattice,
+                      root_buffers=root, retained_inputs=extra)
+    return dict(memory=kernels+work+contacts+extra, disk=6*q*matrix+16*z+32*z*k, single_matrix=matrix,
                 kernels=kernels, work=work, thread_contacts=contacts, tile_rows=tile, **smooth)
 
 
