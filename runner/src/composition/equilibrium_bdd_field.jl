@@ -50,6 +50,10 @@ function _bdd_field_storage(input,grid,threads=Threads.nthreads(:default))
     disk = 13mat+24nz+2history+16r^2*k*(n+2guard+1)
     # Первая подстановка до переноса: вход r,n,p,h,U, две плотности
     # в координатах, верхняя диагональ и индекс с привязкой к входу.
+    if haskey(cfg,"bdd_radial_order")
+        # Аккумулятор и очередная пара линий при четырёх кинетиках подготовки.
+        memory += 16full*k*(6r^2+9nz+2)+8big(nz)*k*cfg["bdd_radial_order"]
+    end
     capture = haskey(cfg,"bdd_start")
     if capture
         start_work = 32nz*n*k+128nz*k+65536
@@ -154,6 +158,8 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         "checkpoint"=>false,"status"=>"blocked_zero","physical_validation"=>"pending",
         "measure"=>"g_s radial step/(2pi), densities per donor sheet, A/cm2, W/cm2",
         "closure"=>"paired_cauchy","axes"=>"rank,rank,energy,ring")
+    radial = haskey(cfg,"bdd_radial_order") ? (;radial_order=cfg["bdd_radial_order"]) : (;)
+    isempty(radial) || (b["radial_order"] = radial.radial_order)
     capture_start = haskey(cfg,"bdd_start")
     capture_start && (b["start_rule"] = cfg["bdd_start"])
     if !hasproperty(out,:contour) || !out.contour.passed || out.status!==:converged
@@ -213,7 +219,8 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         seed=cfg["seed_meV"]/(1e3*thermal.energy_eV),max_dress=cfg["max_dress"],
         grid=Symbol(cfg["matsubara_grid"]),free_steps=cfg["free_steps"],
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-        observe=progress,checkpoint=save,restart=initial,start...,capture...)
+        observe=progress,checkpoint=save,restart=initial,start...,capture...,radial...)
+    get(z,:radial_order,nothing)===get(b,"radial_order",nothing) || error("changed BDD field measure")
     b["lower"] = _bdd_lower!(files,directory,z.lower)
     merge!(b,_equilibrium_plain((;z.rule,z.shift,z.voltage,z.status,z.history,z.free_count)))
     b["voltage_mV"] = z.voltage*1e3*thermal.energy_eV
@@ -232,7 +239,7 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
             write(path,seal)==sizeof(seal) || error("incomplete diagnostic BDD input")
             b["diagnostic_sha256"] = bytes2hex(sha256(seal))
         end
-        if z.status in (:stationary,:unbalanced)
+        if isempty(radial) && z.status in (:stationary,:unbalanced)
             b["mass"] = _bdd_mass!(files,directory,z.mass)
         end
         if hasproperty(z,:vertex) && !isnothing(z.vertex)
@@ -280,6 +287,7 @@ function _bdd_seal(report;diagnostic=false)
     b = m["continuation"]
     data = Dict(k=>b[k] for k in
         ("mu","potential","rule","shift","stride","closure","lower"))
+    haskey(b,"radial_order") && (data["radial_order"] = b["radial_order"])
     if haskey(report["configuration"],"bdd_start")
         data["start_rule"] = b["start_rule"]
         data["start_origin_sha256"] = b["start_origin_sha256"]
@@ -332,6 +340,8 @@ function _bdd_checkpoint(directory,report;measurement=false)
         b["lower"]["passed"]===true && b["lower"]["free_count"]>=8 &&
         t["mode_endian"]==(Base.ENDIAN_BOM == 0x04030201 ? "little" : "big") ||
         throw(ArgumentError("incomplete or incompatible BDD checkpoint"))
+    get(cfg,"bdd_radial_order",nothing)===get(b,"radial_order",nothing) ||
+        throw(ArgumentError("different BDD field measure"))
     get(cfg,"bdd_start",nothing)==get(b,"start_rule",nothing) ||
         throw(ArgumentError("different BDD first-map rule"))
     haskey(cfg,"bdd_start") && _bdd_verify_start(root,t)
@@ -400,6 +410,7 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
     lower = (;used=array("bdd_lower"),passed=true,free_count=b["lower"]["free_count"],
         history=b["lower"]["history"])
     restored = (;rule=rule(b["rule"]),shift=b["shift"],out.mu,out.potential,lower,prepared)
+    haskey(b,"radial_order") && (restored = (;restored...,radial_order=b["radial_order"]))
     if haskey(b,"start_rule")
         restored = (;restored...,start_origin_sha256=b["start_origin_sha256"])
     end

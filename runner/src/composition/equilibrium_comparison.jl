@@ -50,6 +50,8 @@ function _bdd_route(report)
         b["physical_validation"]==report["physical_validation"]=="pending" &&
         cfg["field_kinetics"]=="direct" && cfg["field_audit_period"]==1 ||
         throw(ArgumentError("unexpected BDD continuation rules"))
+    get(cfg,"bdd_radial_order",nothing)===get(b,"radial_order",nothing) ||
+        throw(ArgumentError("different BDD radial rule"))
     resume = b["resume"]
     rows = get(b,"history",[])
     counts = Dict("direct"=>0,"compressed"=>0,"fallback"=>0)
@@ -118,11 +120,18 @@ function _bdd_route(report)
         route["zero_audit"] = z["zero_audit"]["passed"]
         route["free_zero"] = z["free_zero"]["status"]
     end
+    if haskey(b,"radial_order")
+        route["radial_order"] = b["radial_order"]
+        any(k->haskey(b,k),("mass","vertex","vertex_window","vertex_power")) &&
+            throw(ArgumentError("nodal measurements for an integrated BDD state"))
+    end
     if b["status"] in ("stationary","unbalanced")
+        free==numerical==cfg["free_steps"] && (b["status"]=="stationary")==(tail==free) &&
+            route["bridge"] && route["zero_audit"] && route["optical"] && b["flux_rule"]=="complex-energy-v1" ||
+            throw(ArgumentError("incomplete BDD free steps"))
+        haskey(b,"radial_order") && return route
         w,mass = b["vertex_window"],b["mass"]
-        free==numerical==cfg["free_steps"]==w["count"] &&
-            (b["status"]=="stationary")== (tail==free) && route["bridge"] && route["zero_audit"] &&
-            route["optical"] && b["flux_rule"]=="complex-energy-v1" &&
+        free==w["count"] &&
             mass["kind"]==b["mass_rule"] && mass["source"]=="used" &&
             mass["status"] in ("conditional","unresolved") &&
             all(k->haskey(report["mode_files"],k)==(mass["status"]=="conditional"),
@@ -165,7 +174,8 @@ end
 
 function _bdd_comparison(a,b)
     !a["resume"] && b["resume"] && a["checkpoint_sha256"]==b["checkpoint_sha256"] &&
-        a["rule"]==b["rule"] && a["shift"]==b["shift"] ||
+        a["rule"]==b["rule"] && a["shift"]==b["shift"] &&
+        get(a,"radial_order",nothing)===get(b,"radial_order",nothing) ||
         throw(ArgumentError("BDD replay does not start at the primary checkpoint"))
     rows = a["history"]
     free = filter(r->r["mode"]=="free",rows)
@@ -193,12 +203,14 @@ function _bdd_comparison(a,b)
     if complete && b["status"] in ("stationary","unbalanced")
         for (section,key) in (("mass","status"),("vertex_window","status"),
                 ("vertex_window","passed"),("vertex_window","direct_count"))
+            haskey(a,"radial_order") && continue
             a[section][key]==b[section][key] || push!(issues,"$section.$key")
         end
         errors["profile_N0"] = sum(abs,a["charge"]["profile"]-b["charge"]["profile"])
         for (section,key,unit) in (("currents","current","current_A_cm2"),
                 ("currents","flux","power_W_cm2"),("vertex","current","vertex_A_cm2"),
                 ("vertex_power","flux","power_W_cm2"))
+            haskey(a,"radial_order") && section!="currents" && continue
             errors[unit] = max(errors[unit],maximum(abs,a[section][key]-b[section][key]))
         end
     end

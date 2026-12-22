@@ -126,6 +126,11 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
     isnothing(cache) || (mode===:step && cache isa LinkedCore.LinkedBDDReplayCache) ||
         throw(ArgumentError("expected LinkedBDDReplayCache for a full step"))
     thermal_only = mode in (:basis,:tails,:feedback)
+    radial = get(report["configuration"],"bdd_radial_order",0)
+    if radial>0 && !thermal_only
+        isempty(probes) && isnothing(cache) && mode in (:step,:dyson,:integrate,:poisson) ||
+            throw(ArgumentError("nodal probes, joint replay and cache cannot use an integrated BDD state"))
+    end
     measurement = state===:used || thermal_only
     restart = _bdd_checkpoint(source,report;measurement)
     report["diagnostic_source"] = restart.diagnostic
@@ -199,6 +204,9 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
             writer = mode===:feedback ? _bdd_charge_writer(joinpath(root,"charge"),
                 summary,role,out.mu,problem.nz,problem.nk) : nothing
             callbacks = isnothing(writer) ? (;) : (;writer.observe_step,writer.spectrum)
+            if radial>0 && mode in (:step,:dyson,:integrate)
+                callbacks = (;callbacks...,radial_order=radial)
+            end
             if !isnothing(operator)
                 k = string(only(keys(operator)))
                 report["replacement"] = _equilibrium_binary(root,"replacement_"*k,only(values(operator)))

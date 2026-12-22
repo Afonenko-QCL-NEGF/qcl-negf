@@ -23,6 +23,10 @@ function _bdd_layout(input,point,report)
             orders=cfg["gauss_orders"],faces_t=4π .* [0.;cumsum(axes.k.weights)])
         axes = (;axes...,k,k_prime=deepcopy(k))
     end
+    if haskey(cfg,"bdd_radial_order") && !hasproperty(axes.k,:faces_t)
+        k = (;axes.k...,faces_t=4π .* [0.;cumsum(axes.k.weights)])
+        axes = (;axes...,k,k_prime=deepcopy(k))
+    end
     dim = report["dimensions"]
     rows = Dict{String,Any}()
     function row(name,requested,derived,applied,unit,stage,reason;source="card")
@@ -82,7 +86,7 @@ function _bdd_layout(input,point,report)
     for (name,unit,stage) in (("projection_limit","relative","projection"),
             ("max_dress","steps","thermal"),("free_steps","steps","verification"),
             ("poisson_steps","steps","Poisson"),("field_steps","steps","field"),
-            ("phase","step","energy"))
+            ("bdd_radial_order","nodes","field"),("phase","step","energy"))
         haskey(cfg,name) || continue
         row(name,cfg[name],cfg[name],cfg[name],unit,stage,"direct";
             source=haskey(input.requested,name) ? "card" : "default")

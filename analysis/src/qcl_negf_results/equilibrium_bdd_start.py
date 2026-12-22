@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from .equilibrium import _read_modes, _require, _same, _values
-from .equilibrium_bdd_chain import _fermi, _geometry, _kinetics, _minimum, _project, _ring
+from .equilibrium_bdd_chain import _fermi, _geometry, _live_pair, _minimum, _ring
 from .equilibrium_bdd_checkpoint import _digest, _document, identical
 
 _RULES = {"first-map-v1": "qcl-bdd-start/v1", "first-map-v2": "qcl-bdd-start/v2"}
@@ -170,8 +170,7 @@ def _density(t, cfg, measure, files, x, shape, d):
         if d["source"] == "anchor":
             _from_anchor(files, k, a, fc, fv)
         _require(min(_minimum(a["n"]), _minimum(a["p"])) >= -_LIMIT, "BDD start positivity")
-        upper, _, _ = _project(y, h, q, a["h"], ends, radius, shift, step, out["Y"], upper=True)
-        diag, *_ = _kinetics(z, h, q, ends, radius, shift, step, a, a, out)
+        upper, _, diag, *_ = _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, a, out)
         l, v = diag[:, center]
         stored = [x[key][:, :, k].T for key in ("occupied", "empty", "upper")]
         for actual, expected in zip(stored, (l, v, upper[center]), strict=True):

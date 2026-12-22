@@ -16,7 +16,7 @@ _PEAK = {"L1_J", "L1_E", "work", "hartree", "J_change", "flux_change", "worst_J"
 def window_rule(field):
     """Метка сохраняется и при ранней остановке. Старые отчёты обходятся без окна."""
     new = "window_rule" in field
-    terminal = field["status"] in ("stationary", "unbalanced")
+    terminal = "radial_order" not in field and field["status"] in ("stationary", "unbalanced")
     _require(("vertex_window" in field) == (new and terminal), "BDD vertex window availability")
     if new:
         _require(field["window_rule"] == "vertex-window-v1"

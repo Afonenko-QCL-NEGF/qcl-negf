@@ -1,7 +1,7 @@
 # Отдельный тип нулевой точки внутри equilibrium. Разрешение на
 # продолжение в поле по одному совпадению μ и профиля не выдаётся.
 const _MATSUBARA_KEYS = ("matsubara_grid","bdd_periods","interface_count","matsubara_compress",
-    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","bdd_start")
+    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","bdd_start","bdd_radial_order")
 _is_matsubara(cfg) = haskey(cfg,"matsubara_grid")
 
 function _equilibrium_matsubara_options(cfg)
@@ -30,6 +30,14 @@ function _equilibrium_matsubara_options(cfg)
     contour = get(cfg,"matsubara_contour",false)
     contour isa Bool && (!contour || isdefined(LinkedCore,:linked_contour_grid)) ||
         throw(ArgumentError("matsubara_contour requires a boolean and a solver supporting the contour check"))
+    if haskey(cfg,"bdd_radial_order")
+        order = cfg["bdd_radial_order"]
+        order isa Int && 1<=order<=128 && haskey(cfg,"field_steps") &&
+            isdefined(LinkedCore,:linked_matsubara_field) &&
+            hasmethod(LinkedCore.linked_matsubara_field,Tuple{LinkedCore.LinkedProblem,Any,Any},
+                (:radial_order,)) ||
+            throw(ArgumentError("bdd_radial_order requires an integer in 1:128 and a compatible BDD field"))
+    end
     if haskey(cfg,"bdd_start")
         cfg["bdd_start"]==_BDD_START_RULE && haskey(cfg,"field_steps") &&
             isdefined(LinkedCore,:linked_matsubara_field) &&

@@ -45,7 +45,7 @@ _REQUIRED = {*_INTS, *_REALS, "schema", "study", "roughness", "cells", "fft", "d
 _OPTIONAL = {"gauss_edges", "gauss_orders", "impurity_radial", "angular_depth", "lo_longitudinal",
              "spectral_scatter", "packed_vertices", "packed_kinetics", "poisson_interval", "la_vertex",
              "la_nangle", "la_order", "la_phase_limit", "la_algorithm", "matsubara_compress",
-             "bdd_refinement", "bdd_quadrature", "bdd_start"}
+             "bdd_refinement", "bdd_quadrature", "bdd_start", "bdd_radial_order"}
 
 
 def _card_options(cfg):
@@ -61,6 +61,9 @@ def _card_options(cfg):
                      cfg.get("angular_depth", 14), cfg.get("la_phase_limit", 8.)) > 0
              and 0 <= cfg["projection_limit"] < 1 and 0 < cfg["tolerance"] < 1
              and cfg["mix"] == .5 and cfg["poisson_mix"] == 1, "BDD grid or solver options")
+    if "bdd_radial_order" in cfg:
+        order = cfg["bdd_radial_order"]
+        _require(type(order) is int and 1 <= order <= 128, "BDD radial integration order")
     _gauss_panels(cfg)
     _require(cfg.get("impurity_radial", "node") in ("node", "cell_pair"), "impurity radial rule")
     _require(cfg.get("bdd_start", "first-map-v2") == "first-map-v2", "BDD requested first map")
@@ -70,6 +73,11 @@ def _card_options(cfg):
 def field_options(t, cfg):
     f = t["matsubara"]["continuation"]
     _card_options(cfg)
+    _require(("radial_order" in f) == ("bdd_radial_order" in cfg)
+             and identical(f.get("radial_order"), cfg.get("bdd_radial_order")), "BDD applied radial order")
+    if "radial_order" in f:
+        _require("mass_rule" in f and not {"vertex", "vertex_power", "vertex_window", "mass"} & f.keys(),
+                 "BDD nodal measurements on integrated field")
     _require(identical(t["configuration"], cfg), "BDD field options")
     _require(f["physical_validation"] == "pending" and f["closure"] == "paired_cauchy"
              and f["axes"] == "rank,rank,energy,ring"
@@ -125,6 +133,9 @@ def _storage(env, cfg, n, pad, nz, shift, field, *, detailed=False):
             parts = dict(single_matrix=matrices, factor=factor, thread_contacts=contacts,
                          work=work, vertex=vertex, window=window,
                          history=history, extension=extension, extended_contacts=extended)
+    if "bdd_radial_order" in cfg:
+        extra = 16*full*k*(6*r*r+9*nz+2)+8*nz*k*cfg["bdd_radial_order"]
+        options = tuple(value+extra for value in options)
     if "bdd_start" in cfg:
         _require(field.get("start_rule") == cfg["bdd_start"] == "first-map-v2", "BDD required first map")
     if "start_rule" in field:
@@ -163,6 +174,8 @@ def field_shapes(t, cfg, measure):
     axes = (cfg["rank"], cfg["rank"], n, cfg["rings"])
     real, complex_shapes = {}, {}
     keys = _BASE.copy()
+    if "bdd_radial_order" in cfg:
+        keys.add("radial_order")
     if mass_rule(f):
         keys.add("mass_rule")
         if "mass" in f:
@@ -268,6 +281,8 @@ def field_report(root, t, cfg, measure, files, *, restart=None):
     result = {key: f[key] for key in ("status", "stride", "resume", "free_count", "checkpoint")}
     result.update(numerical_free_count=0, numerical_tail_passed=False, steps=0,
                   physical_validation="pending")
+    if "radial_order" in f:
+        result["radial_order"] = f["radial_order"]
     if "mass_rule" in f:
         result["mass_rule"] = f["mass_rule"]
     if "optical_rule" in f:

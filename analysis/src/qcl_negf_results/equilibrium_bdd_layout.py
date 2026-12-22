@@ -70,6 +70,8 @@ def _axes(cfg, p, measure):
     if 1 in cfg.get("gauss_orders", ()):
         radial.update(panel_edges_t=np.asarray(cfg["gauss_edges"])*(cfg["kmax_nm_inv"]*scale)**2,
                       orders=cfg["gauss_orders"], faces_t=4*math.pi*np.r_[0., np.cumsum(wk)])
+    if "bdd_radial_order" in cfg:
+        radial["faces_t"] = 4*math.pi*np.r_[0., np.cumsum(wk)]
     qz = dict(method=cfg.get("lo_longitudinal", "axis"))
     if qz["method"] == "axis":
         n, q = cfg["qz_nodes"], cfg["qmax_nm_inv"]*scale
@@ -157,7 +159,8 @@ def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
     for key, unit, stage in (("tolerance", "relative", "thermal"), ("poisson_tolerance", "relative", "Poisson"),
                              ("projection_limit", "relative", "projection"), ("max_dress", "steps", "thermal"),
                              ("free_steps", "steps", "verification"), ("poisson_steps", "steps", "Poisson"),
-                             ("field_steps", "steps", "field"), ("seed_meV", "meV", "thermal"),
+                             ("field_steps", "steps", "field"), ("bdd_radial_order", "nodes", "field"),
+                             ("seed_meV", "meV", "thermal"),
                              ("eta_meV", "meV", "thermal"), ("phase", "step", "energy")):
         if key in cfg:
             s[key] = dict(requested=cfg[key], derived=cfg[key], applied=cfg[key], unit=unit,
@@ -219,6 +222,7 @@ def verify_layout(t, given, measure, files=None):
     keys = {"bdd_layout", "identities", "bdd_applied"} & t.keys()
     if not keys and not planned:
         _require(1 not in given.get("gauss_orders", ()), "BDD midpoint layout missing")
+        _require("bdd_radial_order" not in given, "BDD integrated layout missing")
         return None
     expected = {"bdd_layout", "identities"} if planned else {"bdd_layout", "identities", "bdd_applied"}
     _require(keys == expected, "BDD layout fields "+str(sorted(keys ^ expected)))
@@ -227,6 +231,8 @@ def verify_layout(t, given, measure, files=None):
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
     _require(saved["schema"] in (_SCHEMA, _V2_SCHEMA, _CURRENT_SCHEMA), "bdd_layout.schema")
+    if "bdd_radial_order" in given:
+        _require(saved["schema"] == _CURRENT_SCHEMA, "BDD integrated layout version")
     _require(len(saved["axes"]["angular"]["nodes"]) == cfg["angles"] > 0, "bdd_layout.axes.angular.nodes")
     if p["lo_longitudinal"] == "axis":
         _require(len(saved["axes"]["qz"]["nodes"]) == cfg["qz_nodes"] >= 3, "bdd_layout.axes.qz.nodes")

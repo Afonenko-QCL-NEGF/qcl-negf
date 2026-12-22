@@ -69,6 +69,8 @@ def _identity(t):
                    zero_rule=f.get("zero_rule"), optical_rule=f.get("optical_rule"),
                    mass_rule=f.get("mass_rule"),
                    **{"has_"+k: k in f for k in ("vertex", "vertex_power")})
+    if "radial_order" in f:
+        methods["radial_order"] = f["radial_order"]
     workers = {"julia_threads", "gc_threads"}
     tool = {k: v for k, v in t["toolchain"].items() if k not in workers}
     return dict(physics=_hash(physics), methods=_hash(methods), source=t["source_identity"],
@@ -87,7 +89,7 @@ def _check_replay(t, cfg, a):
     _require(comparison_ready(a), "BDD comparison requires a checked numerical tail")
     _require(f.get("mass_rule") == a.get("mass_rule") and ("mass" in f) == ("mass" in a)
              and ("mass" in f) == ("mass_input_sha256" in a), "BDD comparison mass fields")
-    if mass_rule(f):
+    if mass_rule(f) and "radial_order" not in f:
         _require(a["mass_input_sha256"] == mass_input_sha256(t), "BDD comparison mass input")
         m, report = f["mass"], a["mass"]
         if m["status"] == "unresolved":

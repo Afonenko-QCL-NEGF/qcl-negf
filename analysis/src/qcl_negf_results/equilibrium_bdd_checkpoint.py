@@ -77,7 +77,7 @@ def mass_rule(f):
         _require(f["mass_rule"] == "extended-line-v1" and f.get("window_rule") == "vertex-window-v1"
                  and f.get("zero_rule") == "free-zero-v1" and f.get("optical_rule") == "optical-zero-v1"
                  and f.get("screen_rule") == "bdd-physical-v1", "BDD mass rule")
-    terminal = f["status"] in ("stationary", "unbalanced")
+    terminal = "radial_order" not in f and f["status"] in ("stationary", "unbalanced")
     _require(("mass" in f) == (new and terminal), "BDD mass availability")
     return new
 
@@ -134,6 +134,8 @@ def _seal(root, t, names, *, diagnostic=False):
     expected = {k: b[k] for k in ("mu", "potential", "rule", "shift", "stride", "closure", "lower")}
     if "mass_rule" in b:
         expected["mass_rule"] = b["mass_rule"]
+    if "radial_order" in b:
+        expected["radial_order"] = b["radial_order"]
     if "window_rule" in b:
         expected["window_rule"] = b["window_rule"]
     if "optical_rule" in b:
@@ -171,6 +173,7 @@ def _compare(a, b):
 
 def _repeated(source, result, cfg, energy_eV):
     before = source["matsubara"]["continuation"]
+    _require(identical(before.get("radial_order"), result.get("radial_order")), "BDD restart radial order")
     _require(mass_rule(before) == mass_rule(result), "BDD restart mass rule")
     _require(window_rule(before) == window_rule(result), "BDD restart window rule")
     _require(zero_rule(before) == zero_rule(result), "BDD restart zero rule")

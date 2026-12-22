@@ -11,12 +11,13 @@ from tempfile import TemporaryDirectory
 import pytest
 from qcl_negf_results.equilibrium import _card, _measure, _read_modes
 from qcl_negf_results.equilibrium_bdd_assess import assess_bdd
+from qcl_negf_results.equilibrium_bdd_field import field_options
 from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan, verify_layout
 from qcl_negf_results.equilibrium_bdd_measurement import verify_measurement
 from qcl_negf_results.equilibrium_bdd_start import verify_start
 
 
-@pytest.mark.parametrize("rule", ["fixed", "adaptive", "midpoint"])
+@pytest.mark.parametrize("rule", ["fixed", "adaptive", "midpoint", "radial"])
 def test_real_bdd_restart(tmp_path, rule):
     script = Path(__file__).with_name("bdd_pair.jl")
     project = os.environ.get("QCL_NEGF_SOLVER_PROJECT", script.parents[2] / "runner")
@@ -44,7 +45,7 @@ def _check_readings(tmp_path, rule):
                for row in free["rows"])
     assert report["comparison"]["comparable"]
     field_storage = plan["storage"]["field_storage"]
-    enabled = rule in ("fixed", "midpoint")
+    enabled = rule in ("fixed", "midpoint", "radial")
     assert ("start_work" in field_storage) == ("start_disk" in field_storage) == enabled
     if enabled:
         first, replay = (r["field_input"] for r in report["readings"])
@@ -54,7 +55,7 @@ def _check_readings(tmp_path, rule):
         assert first["index_sha256"] == first["origin_sha256"] == replay["origin_sha256"]
         assert first["index_sha256"] != replay["index_sha256"]
         assert "second_start" in report["physical_decision"]["missing"]
-        if rule == "midpoint":
+        if rule in ("midpoint", "radial"):
             _check_initial_density(root / "primary")
             for role in ("primary", "replay"):
                 _check_geometry(card, root / role)
@@ -65,7 +66,24 @@ def _check_readings(tmp_path, rule):
     assert "direct_number" in report["physical_decision"]["confirmed"]
     check = verify_measurement(card, root / "primary", tmp_path / "measurement")
     assert check["physical_validation"] == "pending"
-    if rule == "fixed":
+    if rule == "radial":
+        assert pair["primary"]["radial_order"] == pair["replay"]["radial_order"] == 2
+        for role in ("primary", "replay"):
+            result = tomllib.loads((root / role / "summary.toml").read_text())
+            field = result["matsubara"]["continuation"]
+            assert field["radial_order"] == 2
+            assert not {"vertex", "mass", "vertex_window"} & field.keys()
+            assert "current_power" in field["screen"]["missing"]
+            field["radial_order"] = 1
+            with pytest.raises(ValueError, match="BDD applied radial order"):
+                field_options(result, result["configuration"])
+            field["radial_order"] = 2
+            field["mass"] = {}
+            with pytest.raises(ValueError, match="BDD nodal measurements"):
+                field_options(result, result["configuration"])
+        assert check["result"]["charge_error"] <= 1e-10
+        assert check["result"]["current_error_A_cm2"] <= 1e-6
+    elif rule == "fixed":
         assert check["result"]["k_prime_grid"]["inner_nodes"] == 7
         assert check["result"]["status"] == "conditional"
     else:

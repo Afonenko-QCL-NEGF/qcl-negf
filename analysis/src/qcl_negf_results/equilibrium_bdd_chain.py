@@ -138,7 +138,7 @@ def _occupied(v, surface, rate, feed):
     return .5*(result+_adj(result))
 
 
-def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=None, spectral=None):
+def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=None, spectral=None, repeated=None):
     """Повторяем обе кинетики с новой инжекцией при том же Gᴿ и том же U."""
     rates = tuple(x[name] for x in (used, fresh) for name in ("n", "p"))
     sigma = used["r"]-.5j*(rates[0]+rates[1])
@@ -172,12 +172,68 @@ def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=N
             flow[i, sl] = a.diagonal(1, 1, 2).imag
             source[inside] = rates[i+2][index[inside]]
             b = _occupied(out["G"][sl], trial, source, feeds[i+2])
+            if repeated is not None:
+                repeated[i, sl] = b
             old = out[key][sl][inside]
             residual[i] += np.linalg.norm(old-b[inside])**2, np.linalg.norm(old)**2
         # Нетто-поступление слева и выход справа через контактные скорости.
         n, p = diag[:, sl][:, :, [0, -1]]
         seam[sl] = (feeds[0]*p-feeds[1]*n)*[1., -1.]
     return diag, flow, seam, residual, err
+
+
+def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None, spectral=None):
+    """Решаем физическую цепь на каждом узле до сложения по площади."""
+    order = t["matsubara"]["continuation"].get("radial_order") if shift else None
+    if order is None:
+        upper, anti, high = _project(y, h, q, a["h"], ends, radius, shift, step, g["Y"],
+                                     upper=True, source=source)
+        diag, flow, seam, diff, low = _kinetics(z, h, q, ends, radius, shift, step, a, c, g,
+                                               moments=source, spectral=spectral)
+        return upper, anti, diag, flow, seam, diff, max(high, low)
+    _require(type(order) is int and 1 <= order <= 128 and spectral is None, "BDD integrated field")
+    radial = t["bdd_applied"]["radial"]
+    left, right = radial["faces"][k:k+2]
+    node = radial["nodes"][k]
+    slope = _values(radial["slope"], (len(h),))
+    _require(0 <= left < right and np.all(slope > 0), "BDD radial cell")
+    points, weights = np.polynomial.legendre.leggauss(order)
+    _require(np.all(weights > 0) and abs(weights.sum()-2.) < 1e-13, "BDD radial weights")
+    tmp = {key: np.empty_like(g[key]) for key in ("Y", "G", "L", "P")}
+    moments = None if source is None else np.empty_like(source)
+    if source is not None:
+        source.fill(0.)
+    for key in tmp:
+        g[key].fill(0.)
+    repeat = np.empty((2, *g["G"].shape), complex)
+    trial = np.zeros_like(repeat)
+    values = None
+    err = 0.
+    for point, weight in zip(points, weights/2, strict=True):
+        t2 = (left+right+(right-left)*point)/2
+        live = h+np.diag(slope*(t2-node**2))
+        upper, anti, high = _project(y, live, q, a["h"], ends, radius, shift, step, tmp["Y"],
+                                     upper=True, source=moments)
+        diag, flow, seam, _, low = _kinetics(z, live, q, ends, radius, shift, step, a, c, tmp,
+                                            moments=moments, repeated=repeat)
+        err = max(err, high, low)
+        for key in tmp:
+            g[key] += weight*tmp[key]
+        trial += weight*repeat
+        if source is not None:
+            source += weight*moments
+        sample = upper, anti, diag, flow, seam
+        if values is None:
+            values = [np.zeros_like(x) for x in sample]
+        for total, x in zip(values, sample, strict=True):
+            total += weight*x
+    # В r_K сравниваем две интегральные матрицы одной ячейки.
+    pad = (len(z)-len(a["n"]))//2
+    diff = np.empty((2, 2))
+    for i, key in enumerate(("L", "P")):
+        old = g[key][pad:-pad]
+        diff[i] = np.linalg.norm(old-trial[i, pad:-pad])**2, np.linalg.norm(old)**2
+    return *values, diff, err
 
 
 def _minimum(a):
@@ -350,12 +406,9 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
                 reference = _values(s[:, :, :, k]).transpose(2, 0, 1)
                 _, _, gap = _project(axis, zero[k], q, reference, ends, radius, 0, step, g[key])
                 err = max(err, gap)
-        h = live[k]
-        upper, anti, high_err = _project(y, h, q, a["h"], ends, radius, shift, step, g["Y"],
-                                         upper=True, source=source)
-        diag, flow, seam, diff, low_err = _kinetics(z, h, q, ends, radius, shift, step, a, c, g,
-                                                   moments=source, spectral=spectral)
-        err = max(err, low_err, high_err)
+        upper, anti, diag, flow, seam, diff, gap = _live_pair(
+            t, k, z, y, live[k], q, ends, radius, shift, step, a, c, g, source, spectral)
+        err = max(err, gap)
         resolved = {key: val[centre] for key, val in g.items()}
         gap, spectra[k], mins = _check(resolved, a, c, step, rings)
         ident = max(ident, gap)

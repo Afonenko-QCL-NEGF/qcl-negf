@@ -4,11 +4,11 @@ import QCLNEGFRunner as Runner
 include("../../runner/test/support/equilibrium_pair.jl")
 
 root, rule = ARGS
-rule in ("fixed","adaptive","midpoint") || error("expected fixed, adaptive or midpoint")
+rule in ("fixed","adaptive","midpoint","radial") || error("unknown BDD rule")
 settings = Dict{String,Any}(
     "rings"=>4, "kmax_nm_inv"=>0.4, "max_dress"=>300, "poisson_steps"=>40,
     "la_cutoff_meV"=>19.0, "bdd_periods"=>9, "field_steps"=>1050)
-if rule in ("fixed","midpoint")
+if rule in ("fixed","midpoint","radial")
     settings["bdd_start"] = "first-map-v2"
 end
 if rule == "adaptive"
@@ -18,18 +18,21 @@ if rule == "adaptive"
 else
     settings["angles"] = 64
     settings["qz_nodes"] = 129
-    if rule == "midpoint"
+    if rule in ("midpoint","radial")
         settings["gauss_edges"] = [0.,1/36,1/4,25/36,1.]
         settings["gauss_orders"] = ones(Int,4)
     end
 end
+rule=="radial" && (settings["bdd_radial_order"] = 2)
 card = small_card(root; temperature=300, settings)
 out = joinpath(root,"result")
 rc = Runner.main(["equilibrium-pair",card,out,"--evidence","true"])
 iszero(rc) || exit(rc)
 replay = ["equilibrium-replay",card,joinpath(out,"primary"),joinpath(root,"measurement")]
 controls = joinpath(root,"control.toml")
-if rule == "fixed"
+if rule == "radial"
+    append!(replay,["--state","used"])
+elseif rule == "fixed"
     write(controls,"""
         max_bytes = 1073741824
         max_nodes = 1024

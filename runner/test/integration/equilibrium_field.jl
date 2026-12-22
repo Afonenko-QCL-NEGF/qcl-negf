@@ -246,6 +246,17 @@ end
         verify = Runner.run_equilibrium(card,blocked;check=true)
         old = verify["environment"]["field_storage"]
         @test !haskey(old,"start_work") && !haskey(old,"start_disk")
+        for order in (-1,0,129,true,1.5)
+            write_card(merge(field,Dict("bdd_radial_order"=>order)))
+            @test_throws ArgumentError Runner.run_equilibrium(card,blocked;check=true)
+        end
+        write_card(merge(cfg,Dict("bdd_radial_order"=>2)))
+        @test_throws ArgumentError Runner.run_equilibrium(card,blocked;check=true)
+        write_card(merge(field,Dict("bdd_radial_order"=>2)))
+        radial = Runner.run_equilibrium(card,blocked;check=true)
+        @test radial["bdd_layout"]["settings"]["bdd_radial_order"]["applied"]==2
+        @test radial["environment"]["field_storage"]["memory"]>old["memory"]
+        @test radial["identities"]["algorithm"]!=verify["identities"]["algorithm"]
         for bad in (merge(cfg,Dict("bdd_start"=>"first-map-v2")),
                 merge(field,Dict("bdd_start"=>true)),merge(field,Dict("bdd_start"=>"first-map-v1")))
             write_card(bad)
