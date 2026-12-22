@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from qcl_negf_results.equilibrium import _E, _HBAR
-from qcl_negf_results.equilibrium_bdd_chain import field_chain
+from qcl_negf_results.equilibrium_bdd_chain import _contact_injection, field_chain
 
 
 def _case(shift):
@@ -224,3 +224,14 @@ def test_thermal_probe_on_same_inputs_and_corruption():
     source["r"][0, 0, 0, 0] += .001
     field_chain(**case, zero_probe=probe)
     assert compare_anchor(check, probe)["status"] == "inconsistent"
+
+
+def test_contact_injection_preserves_tiny_orthogonal_residual_and_sign():
+    s, delta, z = 2.**-900, 2.**-31, 1+.5j
+    # Строка контакта равна v†, точная инжекция для ранга один равна s δ².
+    a = np.array([[-z+delta, 1.]]*3).conj()
+    rate = np.array([[[1., z], [z.conjugate(), 1.25]]]*3)*s
+    rate[1, 1, 1] -= s*np.finfo(float).eps
+    rate[2].fill(0.)
+    expected = s*np.array([delta**2, delta**2-np.finfo(float).eps, 0.])
+    np.testing.assert_array_equal(_contact_injection(a, rate), expected)

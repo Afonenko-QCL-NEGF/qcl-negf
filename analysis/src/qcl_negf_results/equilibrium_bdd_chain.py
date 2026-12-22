@@ -52,6 +52,31 @@ def _backward(a, x, rhs):
     return peak
 
 
+def _contact_injection(a, rate):
+    """Пересчитываем плохо обусловленные квадратичные формы по исходным числам."""
+    from decimal import Decimal, localcontext
+
+    value = np.einsum("ei,eij,ej->e", a, rate, a.conj()).real.copy()
+    # Для положительной матрицы tr(A) ||v||² ограничивает сумму модулей.
+    natural = (np.abs(rate.diagonal(axis1=1, axis2=2).real).sum(1)
+               * np.einsum("ei,ei->e", a, a.conj()).real)
+    weak = np.flatnonzero(abs(value) < 64*np.sqrt(_EPS)*natural)
+    if not len(weak):
+        return value
+    with localcontext() as ctx:
+        ctx.prec = 48
+        for e in weak:
+            x = [Decimal(float(u)) for u in a[e].real]
+            y = [Decimal(float(u)) for u in a[e].imag]
+            s = Decimal(0)
+            for i, row in enumerate(rate[e]):
+                for j, b in enumerate(row):
+                    s += (x[i]*x[j]+y[i]*y[j])*Decimal(float(b.real))
+                    s += (x[i]*y[j]-y[i]*x[j])*Decimal(float(b.imag))
+            value[e] = float(s)
+    return value
+
+
 def _contacts(z, h, q, sigma, ends, radius, shift, step, rates):
     """Две строки изолированного периода, затем исключение соседей от стен к центру."""
     ne, nz, r = len(z), *q.shape
@@ -86,8 +111,7 @@ def _contacts(z, h, q, sigma, ends, radius, shift, step, rates):
                     a = toward[lo:hi, 2:]
                     block = slice(lo+delta-pad, hi+delta-pad)
                     for index, rate in enumerate(rates):
-                        previous[index, lo:hi] += np.einsum(
-                            "ei,eij,ej->e", a, rate[block], a.conj()).real
+                        previous[index, lo:hi] += _contact_injection(a, rate[block])
                 previous *= ends[0]**2
         contact[:, i] = wall
     return contact, feeds, err
