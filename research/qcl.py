@@ -212,8 +212,15 @@ def run(a):
 def render(action, result):
     if action == "cycle":
         c = result["cycle"]
+        if lead := c.get("lead"):
+            print("Общее решение", lead["decision"], "·", lead["next"])
+            print("Пробелы внедрения по gates", lead["gaps"])
+            for key in lead["pending"]:
+                print("Свести до повторного claim", key + "@" + lead["versions"][key])
         print(
-            f"Прочитано новых версий {c['added']}, CPU·ч на срез {c['cpu_hours']}, закрыто за интервал {c['metrics']['resolved']}."
+            f"Новых версий {c['added']}, CPU·ч на срез {c['cpu_hours']}, "
+            f"закрыто вопросов за интервал {c['metrics']['resolved']}, "
+            f"переходов к integrated по тем же ID {len(c['metrics']['integration_seconds'])}."
         )
         if not c["budget"]["allow_new"]:
             print("Новые ветви приостановлены.", c["budget"]["exhausted"])

@@ -14,6 +14,34 @@ MINSK = timezone(timedelta(hours=3))
 LIMITS = {"uncached": 12_000_000, "output": 3_000_000, "compactions": 25}
 
 
+def leadership(config, entries):
+    """Сверка версий в общем решении. Не меняет билеты и физические допуски."""
+    if config is None:
+        return None
+    if not isinstance(config, dict) or set(config) != {"decision", "routes"}:
+        raise ValueError("Для lead укажите decision и routes")
+    key, routes = config["decision"], config["routes"]
+    if (
+        not isinstance(key, str)
+        or not isinstance(routes, list)
+        or not routes
+        or not all(isinstance(k, str) for k in routes)
+        or len(set(routes)) != len(routes)
+        or key in routes
+        or not {key, *routes} <= entries.keys()
+    ):
+        raise ValueError("Нужны разные известные ID общего решения и направлений")
+    row = entries[key]
+    versions = {k: fingerprint(entries[k]) for k in routes}
+    references = set(row["finding"].split())
+    return {
+        "decision": key,
+        "next": row["next"],
+        "versions": versions,
+        "pending": [k for k, v in versions.items() if f"{k}@{v}" not in references],
+    }
+
+
 def budget(counters, limits=None):
     if set(limits or {}) - LIMITS.keys():
         raise ValueError("Неизвестный счётчик бюджета")
@@ -128,6 +156,9 @@ def branch(
             ]
             if key in active:
                 return {"state": "duplicate"}
+            lead = leadership(program.get("lead"), entries)
+            if lead and key in lead["pending"]:
+                return {"state": "merge_required", "lead": lead}
             if len(active) >= 3:
                 return {"state": "capacity"}
             topics = set().union(

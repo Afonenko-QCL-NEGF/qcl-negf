@@ -227,7 +227,7 @@ def metrics(db, summary, counters, start, end, ledger):
 
 
 def sync(db, report, spec, catalog, counters, start, end, policy):
-    from .coordination import refresh
+    from .coordination import leadership, refresh
 
     initialize(db)
     s = report["review"]
@@ -286,6 +286,14 @@ def sync(db, report, spec, catalog, counters, start, end, policy):
         "metrics": metrics(db, s, counters, start, end, ledger),
     }
     entries = apply_events(seed(), db)
+    lead = leadership(spec.get("lead"), entries)
+    if lead:
+        status["lead"] = spec["lead"]
+        gaps = {
+            item["id"]: item["first_gap"]
+            for item in report["gates"].get("improvements", [])
+        }
+        lead["gaps"] = {k: gaps.get(k, "experiment") for k in lead["versions"]}
     pending = old.get("pending", {})
     status["pending"] = {
         k: fingerprint(entries.get(k))
@@ -301,6 +309,7 @@ def sync(db, report, spec, catalog, counters, start, end, policy):
     stopped = refresh(db, name, status, now)
     return {
         **ledger,
+        **({"lead": lead} if lead else {}),
         "metrics": status["metrics"],
         "budget": policy,
         "stopped": stopped,

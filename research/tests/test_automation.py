@@ -84,6 +84,45 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(self.task(now=later)["state"], "active")
         self.assertEqual(self.task("other")["state"], "unknown")
 
+    def test_lead_reviews_current_versions_before_repeating_a_route(self):
+        self.spec["lead"] = {"decision": "charge", "routes": ["radial", "angle"]}
+        c, _ = self.update()
+        self.assertEqual(c["lead"]["pending"], ["radial", "angle"])
+        self.assertEqual(c["lead"]["gaps"]["radial"], "experiment")
+        self.assertEqual(self.task("radial")["state"], "merge_required")
+        independent = self.task("pool")["ticket"]
+
+        def update(key, finding):
+            old = memory.load(self.db)[key]
+            memory.record(
+                dict(
+                    old,
+                    previous=memory.fingerprint(old),
+                    finding=finding,
+                    sources=["research/knowledge/cases.toml"],
+                ),
+                self.db,
+            )
+
+        refs = " ".join(f"{k}@{v}" for k, v in c["lead"]["versions"].items())
+        update("charge", "Общий контроль " + refs)
+        self.assertEqual(self.update()[0]["lead"]["pending"], [])
+        ticket = self.task("radial")["ticket"]
+        update("radial", "Изменение опоры")
+        self.assertEqual(self.task(ticket, "poll")["state"], "decision_changed")
+        # Новый результат другой ветви после сводки не теряется даже до cycle.
+        self.assertEqual(self.task("radial")["lead"]["pending"], ["radial"])
+        self.assertEqual(self.task("angle")["state"], "active")
+        self.assertEqual(self.task(independent, "poll")["state"], "active")
+        self.assertEqual(self.update()[0]["lead"]["pending"], ["radial"])
+
+    def test_lead_configuration(self):
+        for routes in ([], "angle", ["charge"], ["missing"], ["angle", "angle"]):
+            with self.subTest(routes=routes), self.assertRaises(ValueError):
+                coordination.leadership(
+                    {"decision": "charge", "routes": routes}, memory.seed()
+                )
+
     def test_known_operation(self):
         self.assertTrue(memory.operations("сверка повторов"))
         for item in memory.read(memory.BOOK.with_name("operations.toml"))["operation"]:

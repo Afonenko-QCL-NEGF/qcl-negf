@@ -33,3 +33,8 @@ source = "lab/next/monitor.py"
 keywords = ["возврат", "квитанц", "получен", "выгруз", "receipt", "receive"]
 command = "python3 research/qcl.py receive"
 source = "research/cycle/delivery.py"
+
+[[operation]]
+keywords = ["внедрен", "сведен", "сверка версий", "ведущ", "merge_required", "lead", "общий шаг"]
+command = "python3 research/qcl.py cycle --spec SPEC --json"
+source = "research/cycle/coordination.py"
