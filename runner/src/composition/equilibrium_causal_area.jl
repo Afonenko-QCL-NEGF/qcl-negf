@@ -70,23 +70,37 @@ function _bdd_area_previous(t,report)
     op,want = t["causal"],report["causal"]
     order,target = get(op,"area_order",0),get(want,"area_order",0)
     for item in (op,want)
+        if haskey(item,"area_refine")
+            item["area_refine"]===true && get(item,"area_rule","")=="midpoint" &&
+                item["mode"]=="neutral" && !haskey(item,"width_mix") &&
+                get(item,"area_order",0) in (4,8,12,16,24) ||
+                throw(ArgumentError("invalid BDD area refinement"))
+        end
         if haskey(item,"width_mix")
             α = item["width_mix"]
             α isa Float64 && 0<α<1 && item["mode"]=="neutral" && order>0 && target>0 ||
                 throw(ArgumentError("mixing requires a repeated neutral BDD quadrature"))
         end
     end
+    refine=haskey(want,"area_refine")
     if order===0
+        refine && throw(ArgumentError("BDD refinement requires previous midpoint quadrature"))
         !haskey(op,"area_order") && !haskey(op,"area_rule") && !haskey(op,"area_stencil") &&
             !haskey(t,"nodes") &&
             (target===0 || want["mode"]=="neutral") ||
             throw(ArgumentError("BDD area starts at neutral centres"))
     else
-        order===target && op["interpolation"]=="hermite5" && haskey(t,"previous_sha256") &&
+        if refine
+            nodes(n)=_equilibrium_plain(LinkedCore.linked_bdd_causal_nodes(n;area_rule=:midpoint))
+            order isa Int && target isa Int && target==2order &&
+                isequal(nodes(order),get(t,"nodes",nothing)) && isequal(nodes(target),report["nodes"]) ||
+                throw(ArgumentError("expected double BDD midpoint quadrature"))
+        end
+        (refine || order===target) && op["interpolation"]=="hermite5" && haskey(t,"previous_sha256") &&
             haskey(op,"area_rule")==haskey(op,"area_stencil")==haskey(want,"area_rule")==haskey(want,"area_stencil") &&
             get(op,"area_rule","gauss")==get(want,"area_rule","gauss") &&
             get(op,"area_stencil",5)===get(want,"area_stencil",5) &&
-            isequal(get(t,"nodes",nothing),report["nodes"]) ||
+            (refine || isequal(get(t,"nodes",nothing),report["nodes"])) ||
             throw(ArgumentError("changed BDD area quadrature"))
     end
     return order

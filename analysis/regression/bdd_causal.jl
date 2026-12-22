@@ -59,10 +59,14 @@ function check_area(card,source,base,name,options)
     common = ["--subdivisions","2","--interpolation","hermite5","--area-order","2",options...]
     cases = [(area,centre,"neutral"),(free,area,"free")]
     if !isempty(options)
-        push!(cases,(area*"-mix",area,"neutral"),(area*"-resume",area*"-mix","free"))
+        push!(cases,(area*"-mix",area,"neutral"),(area*"-resume",area*"-mix","free"),
+            (area*"-double",area,"neutral"),(area*"-next",area*"-double","free"))
     end
     for (out,prior,mode) in cases
         args = ["equilibrium-causal",card,source,out,common...,"--restart",prior,"--mode",mode]
+        order=out in (area*"-double",area*"-next") ? 4 : 2
+        args[findfirst(==("--area-order"),args)+1]=string(order)
+        out==area*"-double" && append!(args,["--area-refine","true"])
         out==area*"-mix" && append!(args,["--width-mix","0.5","--thermal-scattering","real"])
         open(out*".toml","w") do io
             redirect_stdout(io) do
@@ -75,8 +79,9 @@ function check_area(card,source,base,name,options)
         result = TOML.parsefile(joinpath(out,"summary.toml"))
         @assert get(result["causal"],"thermal_scattering","direct")==(out==area*"-mix" ? "real" : "direct")
         @assert get(result["causal"],"width_mix",1.)==(out==area*"-mix" ? .5 : 1.)
-        @assert result["nodes"]==plan["nodes"] && length(result["nodes"])==4
-        @assert result["causal"]==plan["causal"] && result["causal"]["area_order"]==2
+        @assert get(result["causal"],"area_refine",false)==(out==area*"-double")
+        @assert result["nodes"]==plan["nodes"] && length(result["nodes"])==2order
+        @assert result["causal"]==plan["causal"] && result["causal"]["area_order"]==order
         @assert get(result["causal"],"area_rule","gauss")==(isempty(options) ? "gauss" : "midpoint")
         @assert get(result["causal"],"area_stencil",5)==(isempty(options) ? 5 : 7)
         @assert result["environment"]["field_storage"]==plan["environment"]["field_storage"]

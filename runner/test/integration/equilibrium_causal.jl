@@ -111,7 +111,7 @@ end
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,interpolation=:hermite5)
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,restart="prev")
     end
-    for order in (2,4,6,8,12,16)
+    for order in (2,4,6,8,12,16,24)
         a = Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order,:midpoint,7)
         @test a.area_positions==2order
         @test a.disk==12order*base.single_matrix+1008
@@ -220,6 +220,20 @@ end
         custom["nodes"] = Runner._equilibrium_plain(midpoint)
         @test_throws ArgumentError Runner._bdd_causal_restart(root,custom)
         @test Runner._bdd_area_previous(custom,deepcopy(custom))==2
+        doubled=deepcopy(custom)
+        doubled["causal"]["area_order"]=4
+        doubled["causal"]["mode"]="neutral"
+        doubled["nodes"]=Runner._equilibrium_plain(Runner.LinkedCore.linked_bdd_causal_nodes(4;area_rule=:midpoint))
+        @test_throws ArgumentError Runner._bdd_area_previous(custom,doubled)
+        doubled["causal"]["area_refine"]=true
+        @test Runner._bdd_area_previous(custom,doubled)==2
+        @test_throws ArgumentError Runner._bdd_area_previous(previous,doubled)
+        @test_throws ArgumentError Runner._bdd_area_previous(doubled,doubled)
+        for (key,value) in (("width_mix",.5),("mode","free"),("area_refine",1),("area_rule","gauss"))
+            bad=deepcopy(doubled)
+            bad["causal"][key]=value
+            @test_throws ArgumentError Runner._bdd_area_previous(custom,bad)
+        end
         for (key,value) in (("area_rule","gauss"),("area_stencil",5),("area_stencil",7.))
             changed = deepcopy(custom)
             changed["causal"][key] = value

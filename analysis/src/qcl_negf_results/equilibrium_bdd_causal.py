@@ -49,6 +49,8 @@ def _header(t, src, digest, *, plan):
                  "BDD thermal scattering")
     if area_nodes(t):
         fields.add("area_order")
+        if "area_refine" in op:
+            fields.add("area_refine")
         if "width_mix" in op:
             fields.add("width_mix")
         if "area_rule" in op:
@@ -122,7 +124,10 @@ def _previous(root, t, src, digest):
              "BDD causal changed flow")
     before, after = area_nodes(earlier), area_nodes(t)
     transition = not before and bool(after) and t["causal"]["mode"] == "neutral"
-    _require(transition or identical(before, after), "BDD causal changed quadrature")
+    if t["causal"].get("area_refine"):
+        _require(before and len(after) == 2*len(before), "BDD causal expected doubled quadrature")
+    else:
+        _require(transition or identical(before, after), "BDD causal changed quadrature")
     _require(before or "width_mix" not in t["causal"], "BDD mixing requires previous quadrature")
     if before:
         _require(earlier["causal"].get("area_rule") == t["causal"].get("area_rule")

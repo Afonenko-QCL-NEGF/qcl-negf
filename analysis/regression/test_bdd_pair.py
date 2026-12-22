@@ -133,7 +133,8 @@ def _check_area(root, source):
     centered = verify_causal_step(card, source, root / "c2")
     assert centered["controls"]["limiter"] == "continuous"
     for name, old in (("a2", "h2"), ("a2-free", "a2"), ("u2", "c2"), ("u2-free", "u2"),
-                      ("u2-mix", "u2"), ("u2-resume", "u2-mix")):
+                      ("u2-mix", "u2"), ("u2-resume", "u2-mix"),
+                      ("u2-double", "u2"), ("u2-next", "u2-double")):
         current, previous = root / name, root / old
         t = tomllib.loads((root / (name+".toml")).read_text())
         plan = _header(t, src, digest, plan=True)
@@ -144,7 +145,8 @@ def _check_area(root, source):
             t["environment"]["field_storage"][key] -= 1
         check = verify_causal_step(card, source, current, restart=previous)
         assert check["storage"] == plan and check["checked_arrays"] == 12
-        assert check["controls"]["area_order"] == 2
+        assert check["controls"]["area_order"] == (4 if name in ("u2-double", "u2-next") else 2)
+        assert check["controls"].get("area_refine", False) == (name == "u2-double")
         assert "currents" in check["result"] and plan["field_storage"]["flow_buffers"] > 0
         record = tomllib.loads((current / "summary.toml").read_text())
         record["currents"]["direct"][0] += 1.

@@ -18,6 +18,10 @@ def area_nodes(t):
         alpha = op["width_mix"]
         _require("area_order" in op and op.get("mode") == "neutral"
                  and type(alpha) is float and 0 < alpha < 1, "BDD width mixing")
+    if "area_refine" in op:
+        _require(op["area_refine"] is True and op.get("mode") == "neutral" and "width_mix" not in op
+                 and op.get("area_rule") == "midpoint" and op.get("area_order") in (4, 8, 12, 16, 24),
+                 "BDD quadrature refinement")
     if "area_order" not in op:
         _require("nodes" not in t and "area_rule" not in op and "area_stencil" not in op,
                  "BDD unexpected quadrature")
@@ -28,7 +32,7 @@ def area_nodes(t):
     _require(("area_rule" in op) == ("area_stencil" in op) == custom
              and rule in ("gauss", "midpoint") and type(stencil) is int and stencil in (5, 7),
              "BDD quadrature options")
-    _require(type(order) is int and (order in (2, 4, 6, 8) or (rule == "midpoint" and order in (12, 16)))
+    _require(type(order) is int and (order in (2, 4, 6, 8) or (rule == "midpoint" and order in (12, 16, 24)))
              and op["interpolation"] == "hermite5" and "previous_sha256" in t,
              "BDD quadrature order")
     if rule == "midpoint":
@@ -172,6 +176,15 @@ def area_lines(t, earlier, used):
     source = target if repeated else np.array([0.])
     # Из центров в позиции дисперсия всегда строится по пяти узлам.
     stencil = t["causal"].get("area_stencil", 5) if repeated else 5
+    # При удвоении используем шаг прежних узлов. Оба смещения
+    # симметричны относительно прежнего центра. Высоту переводим в
+    # те же единицы. В подынтегральном выражении PV вычисляет _half.
+    refine = t["causal"].get("area_refine", False)
+    if refine:
+        _require(repeated and earlier["n"].shape[-1]*2 == len(target), "BDD previous area dimension")
+        q = earlier["n"].shape[-1]
+        n, height = n*q, height*q
+        source, target = np.array([0.]), np.array([-.25, .25])
     lower = _kernel(n, source, target, 0.)
     upper = _kernel(n, source, target, height)
     errors, limited = [], []
@@ -189,10 +202,14 @@ def area_lines(t, earlier, used):
             old *= alpha
             for key in ("n", "p"):
                 old += (1-alpha)*read(earlier["previous"], key)
+        if refine:
+            old = old.reshape(n, 1, *old.shape[-2:])
         parts, scales = _derivatives(old, source, stencil, t["causal"].get("limiter", "dyadic"))
         limited.append(int(np.count_nonzero(scales < 1)))
         row = {}
         def compare(a, b):
+            if refine:
+                b = b.reshape(a.shape)
             diff = _relative(a.transpose(2, 3, 0, 1), b.transpose(2, 3, 0, 1))
             return float(diff.max())
 

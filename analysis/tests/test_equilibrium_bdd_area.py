@@ -98,7 +98,7 @@ def test_quadrature_blocks_plan():
 
 @pytest.mark.parametrize("rule,stencil", [("gauss", 7), ("midpoint", 5), ("midpoint", 7)])
 def test_area_variants(rule, stencil):
-    for order in (2, 4, 6, 8, 12, 16):
+    for order in (2, 4, 6, 8, 12, 16, 24):
         op = dict(area_order=order, interpolation="hermite5", area_rule=rule, area_stencil=stencil)
         t = dict(causal=op, previous_sha256="0"*64, nodes=nodes(order, rule))
         if rule == "gauss" and order > 8:
@@ -165,3 +165,32 @@ def test_area_mix_reads_input_and_output():
     incoming["p"][0, 0, 3, 0, 2] += .001
     with pytest.raises(ValueError, match="Cauchy"):
         area_lines(t, fresh, used)
+
+
+def test_energy_area_doubled_midpoints():
+    from qcl_negf_results.equilibrium_bdd_area import area_lines
+
+    op = dict(area_order=4, interpolation="hermite5", mode="neutral", area_refine=True,
+              area_rule="midpoint", area_stencil=7)
+    t = dict(causal=op, previous_sha256="0"*64, nodes=nodes(4, "midpoint"), rule=dict(length=7, y=.57))
+    for k, v in (("area_refine", 1), ("mode", "free"), ("width_mix", .5), ("area_rule", "gauss"),
+                 ("area_order", 6)):
+        with pytest.raises(ValueError, match="refinement"):
+            area_nodes(dict(t, causal=dict(op, **{k: v})))
+    # Независимая запись по четырём исходным позициям, без перехода
+    # к единицам узла внутри ячейки. Каждую половину проверьте отдельно.
+    source = np.array([a["phase"] for a in nodes(2, "midpoint")])
+    target = np.array([a["phase"] for a in area_nodes(t)])
+    w = (1+.1*np.sin(np.arange(28))).reshape(7, 4, 1, 1).astype(complex)
+    parts, _ = _derivatives(w, source, 7)
+    earlier = dict(n=.2*w.reshape(1, 1, 7, 1, 4), p=.8*w.reshape(1, 1, 7, 1, 4))
+    shape = (1, 1, 7, 1, 8)
+    fine = _width([a.reshape(28, 1, 1, 1)/4**i for i, a in enumerate(parts)], np.array([-.25, .25]))
+    used = dict(n=.3*fine.reshape(shape), p=.7*fine.reshape(shape))
+    for name, height in (("r", 0.), ("h", .57)):
+        used[name] = _line(parts, _kernel(7, source, target, height)).reshape(shape)
+    result = area_lines(t, earlier, used)
+    assert max(result["causal_lines"][0].values()) < 1e-11
+    used["n"][0, 0, 3, 0, 4] += .001
+    with pytest.raises(ValueError, match="Cauchy"):
+        area_lines(t, earlier, used)

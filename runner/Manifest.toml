@@ -2,7 +2,7 @@
 
 julia_version = "1.13.5"
 manifest_format = "2.1"
-project_hash = "82ce1348631ec74512786e9f552a20fa7cbd68e6"
+project_hash = "c69056cc8045cf48c3007a2484346ddf6c88ec59"
 
 [[deps.AbstractFFTs]]
 deps = ["LinearAlgebra"]
@@ -362,8 +362,8 @@ version = "1.11.0"
 
 [[deps.QCLNEGF]]
 deps = ["FFTW", "LinearAlgebra", "Logging", "PrecompileTools", "Roots", "SHA", "SparseArrays", "Unitful"]
-git-tree-sha1 = "5106268586b6fc832898cfecd60879b1f4ae25b3"
-repo-rev = "2698f08d741c7779a355d40ba984376b7dc419f4"
+git-tree-sha1 = "4b02059e9b6dc41aaf106c494fe3744ddaf88b3d"
+repo-rev = "6027641392a33dc1009f9c35c9921216881d61c4"
 repo-url = "https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl.git"
 uuid = "25d1ffa8-5cfa-41e3-b02e-8fca5bf51027"
 version = "0.2.0"

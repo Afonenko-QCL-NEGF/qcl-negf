@@ -67,7 +67,7 @@ include("equilibrium_causal_area.jl")
 function _bdd_area_control(order,interpolation,rule,stencil)
     order===0 && return rule===:gauss && stencil===5
     return order isa Int && interpolation===:hermite5 && rule isa Symbol && rule in (:gauss,:midpoint) &&
-        (order in (2,4,6,8) || (rule===:midpoint && order in (12,16))) &&
+        (order in (2,4,6,8) || (rule===:midpoint && order in (12,16,24))) &&
         stencil isa Int && stencil in (5,7)
 end
 
@@ -183,7 +183,7 @@ end
 """
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
-        width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, restart=nothing, check=false)
+        width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false, restart=nothing, check=false)
 
 Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
@@ -194,13 +194,17 @@ end
 Число частей энергетической ячейки 1, 2 или 4. Для `hermite5` можно перейти
 с центров на квадратуру `area_order` 2, 4, 6 или 8 через повторный корень.
 Позиции задаёт `area_rule` (`:gauss` или `:midpoint`). Для равномерных
-позиций допустимы также порядки 12 и 16. На повторе с позиций используются
+позиций допустимы также порядки 12, 16 и 24. На повторе с позиций используются
 5 или 7 соседей (`area_stencil`), при переходе с центров всегда 5.
 Для `hermite5` можно задать `limiter=:continuous` уже при первом вызове.
 Значение ограничителя сохраняется при всех последующих рестартах.
 В тепловой подготовке `thermal_scattering=:real` вычисляет свежую
 пару инжекций по сумме проверенных кинетик. Свободный шаг требует
 обычную прямую свёртку `:direct`.
+При `area_refine=true` на повторном тепловом шаге удвойте порядок
+равномерной меры без смешивания. Оба контура и новая Γ строятся по
+одной и той же исходной ширине. При последующем рестарте сохраните
+новый порядок и выключите уточнение.
 На повторном тепловом шаге `width_mix` задаёт долю свежей Γ.
 По умолчанию переносится вся Γ. Для `:free` смешивание запрещено.
 При `check=true` проверить
@@ -209,13 +213,15 @@ end
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
-        limiter=:dyadic,restart=nothing,check::Bool=false)
+        limiter=:dyadic,area_refine=false,restart=nothing,check::Bool=false)
     subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
         _bdd_area_control(area_order,interpolation,area_rule,area_stencil) && (area_order===0 || !isnothing(restart)) &&
         (limiter===:dyadic || (limiter===:continuous && interpolation===:hermite5)) &&
         (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) &&
         width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (area_order>0 && mode===:neutral)) &&
+        area_refine isa Bool && (!area_refine || (width_mix==1. && mode===:neutral &&
+            area_rule===:midpoint && area_order in (4,8,12,16,24))) &&
         (isnothing(restart) || restart isa AbstractString) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
@@ -232,6 +238,7 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
     thermal_scattering===:real && (report["causal"]["thermal_scattering"]="real")
     if area_order>0
         report["causal"]["area_order"] = area_order
+        area_refine && (report["causal"]["area_refine"]=true)
         width_mix<1 && (report["causal"]["width_mix"] = width_mix)
         if area_rule!==:gauss || area_stencil!=5
             report["causal"]["area_rule"] = String(area_rule)
@@ -273,11 +280,12 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
                 grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,area_rule,area_stencil,storage,
-                width_mix,thermal_scattering,limiter,options...)
+                width_mix,thermal_scattering,limiter,area_refine,options...)
             get(timed.value,:limiter,:dyadic)===limiter &&
                 get(timed.value.fresh,:limiter,:dyadic)===limiter || error("changed BDD limiter")
             get(timed.value,:thermal_scattering,:direct)===thermal_scattering ||
                 error("changed BDD thermal scattering")
+            get(timed.value,:area_refine,false)===area_refine || error("changed BDD area refinement")
             get(timed.value,:width_mix,1.)===width_mix || error("changed BDD width mixing")
             _bdd_causal_save!(report,root,timed.value,storage)
             report["solve_seconds"],report["solve_allocated_bytes"] = timed.time,timed.bytes
@@ -310,13 +318,16 @@ end
 function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
-        "--area-rule","--area-stencil","--width-mix","--thermal-scattering","--limiter","--restart","--check"))
+        "--area-rule","--area-stencil","--area-refine","--width-mix","--thermal-scattering","--limiter","--restart","--check"))
+    haskey(opts,"--area-refine") && opts["--area-refine"]!="true" &&
+        throw(ArgumentError("--area-refine only accepts true"))
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     report = causal_equilibrium_step(args[1:3]...;subdivisions=parse(Int,get(opts,"--subdivisions","1")),
         mode=Symbol(get(opts,"--mode","neutral")),interpolation=Symbol(get(opts,"--interpolation","linear")),
         area_order=parse(Int,get(opts,"--area-order","0")),area_rule=Symbol(get(opts,"--area-rule","gauss")),
         area_stencil=parse(Int,get(opts,"--area-stencil","5")),
+        area_refine=haskey(opts,"--area-refine"),
         width_mix=parse(Float64,get(opts,"--width-mix","1")),
         limiter=Symbol(get(opts,"--limiter","dyadic")),
         thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
