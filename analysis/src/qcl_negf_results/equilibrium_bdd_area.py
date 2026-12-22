@@ -10,6 +10,10 @@ from .equilibrium_matsubara import _relative
 
 def area_nodes(t):
     op = t["causal"]
+    if "width_mix" in op:
+        alpha = op["width_mix"]
+        _require("area_order" in op and op.get("mode") == "neutral"
+                 and type(alpha) is float and 0 < alpha < 1, "BDD width mixing")
     if "area_order" not in op:
         _require("nodes" not in t and "area_rule" not in op and "area_stencil" not in op,
                  "BDD unexpected quadrature")
@@ -170,6 +174,12 @@ def area_lines(t, earlier, used):
             return a.transpose(2, 3, 0, 1)
 
         old = np.ascontiguousarray(read(earlier, "n")+read(earlier, "p"))
+        if "width_mix" in t["causal"]:
+            _require(repeated and "previous" in earlier, "BDD missing previous width")
+            alpha = t["causal"]["width_mix"]
+            old *= alpha
+            for key in ("n", "p"):
+                old += (1-alpha)*read(earlier["previous"], key)
         parts, scales = _derivatives(old, source, stencil)
         limited.append(int(np.count_nonzero(scales < 1)))
         row = {}

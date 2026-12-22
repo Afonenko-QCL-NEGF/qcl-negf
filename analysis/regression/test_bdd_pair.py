@@ -129,7 +129,8 @@ def _check_area(root, source):
     card = root / "field.toml"
     raw = (source / "summary.toml").read_bytes()
     src, digest = tomllib.loads(raw.decode()), hashlib.sha256(raw).hexdigest()
-    for name, old in (("a2", "h2"), ("a2-free", "a2"), ("u2", "h2"), ("u2-free", "u2")):
+    for name, old in (("a2", "h2"), ("a2-free", "a2"), ("u2", "h2"), ("u2-free", "u2"),
+                      ("u2-mix", "u2"), ("u2-resume", "u2-mix")):
         current, previous = root / name, root / old
         t = tomllib.loads((root / (name+".toml")).read_text())
         plan = _header(t, src, digest, plan=True)
@@ -141,6 +142,7 @@ def _check_area(root, source):
         check = verify_causal_step(card, source, current, restart=previous)
         assert check["storage"] == plan and check["checked_arrays"] == 12
         assert check["controls"]["area_order"] == 2
+        assert check["controls"].get("width_mix", 1.) == (.5 if name == "u2-mix" else 1.)
         if name.startswith("u"):
             assert check["controls"]["area_rule"] == "midpoint" and check["controls"]["area_stencil"] == 7
         else:

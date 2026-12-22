@@ -3,13 +3,14 @@
 const _BDD_AREA_NAMES = (:r,:n,:p,:h,:fresh_n,:fresh_p)
 _bdd_area_file(name) = name in (:fresh_n,:fresh_p) ? "bdd_$name" : "bdd_used_$name"
 
-function _bdd_area_store(root,shape;previous=false)
+function _bdd_area_store(root,shape;previous=false,mixed=false)
     r,c,n,nk,q = shape
     r==c && all(>(0),shape) && 16prod(big,shape)<=typemax(Int) ||
         throw(ArgumentError("invalid BDD area dimensions"))
     bytes = 16prod(shape)
     block = 16r^2*n
-    names = previous ? (:fresh_n,:fresh_p) : _BDD_AREA_NAMES
+    readable = mixed ? (:n,:p,:fresh_n,:fresh_p) : (:fresh_n,:fresh_p)
+    names = previous ? readable : _BDD_AREA_NAMES
     written = Dict(name=>fill(previous,nk,q) for name in names)
     path(name) = joinpath(root,_bdd_area_file(name)*".bin")
     if !previous
@@ -68,6 +69,13 @@ end
 function _bdd_area_previous(t,report)
     op,want = t["causal"],report["causal"]
     order,target = get(op,"area_order",0),get(want,"area_order",0)
+    for item in (op,want)
+        if haskey(item,"width_mix")
+            α = item["width_mix"]
+            α isa Float64 && 0<α<1 && item["mode"]=="neutral" && order>0 && target>0 ||
+                throw(ArgumentError("mixing requires a repeated neutral BDD quadrature"))
+        end
+    end
     if order===0
         !haskey(op,"area_order") && !haskey(op,"area_rule") && !haskey(op,"area_stencil") &&
             !haskey(t,"nodes") &&

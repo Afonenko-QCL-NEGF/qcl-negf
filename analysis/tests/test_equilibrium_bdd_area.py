@@ -132,3 +132,36 @@ def test_seven_samples_on_regular_lattice():
     for count in (3, 6, 7., False):
         with pytest.raises(ValueError, match="stencil"):
             _derivatives(a, np.array([0.]), count)
+
+
+def test_area_mix_controls():
+    op = dict(area_order=2, interpolation="hermite5", mode="neutral", width_mix=.5)
+    t = dict(causal=op, previous_sha256="0"*64, nodes=nodes(2))
+    assert len(area_nodes(t)) == 4
+    for value in (0., -.2, 1., 1.5, True, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="mixing"):
+            area_nodes(dict(t, causal=dict(op, width_mix=value)))
+    with pytest.raises(ValueError, match="mixing"):
+        area_nodes(dict(t, causal=dict(op, mode="free")))
+    del op["area_order"]
+    with pytest.raises(ValueError, match="mixing"):
+        area_nodes(t)
+
+
+def test_area_mix_reads_input_and_output():
+    from qcl_negf_results.equilibrium_bdd_area import area_lines
+
+    t = dict(causal=dict(area_order=2, interpolation="hermite5", mode="neutral", width_mix=.25,
+                         area_rule="midpoint", area_stencil=5),
+             rule=dict(length=6, y=.57), previous_sha256="0"*64, nodes=nodes(2, "midpoint"))
+    shape = (1, 1, 6, 1, 4)
+    incoming = dict(n=np.full(shape, .1+0j), p=np.full(shape, .3+0j))
+    fresh = dict(n=np.full(shape, .2+0j), p=np.full(shape, .6+0j), previous=incoming)
+    r, h, _ = hermite_lines(np.full((24, 1, 1), .5+0j), 4*.57)
+    used = dict(n=np.full(shape, .25+0j), p=np.full(shape, .25+0j),
+                r=r.reshape(shape), h=h.reshape(shape))
+    report = area_lines(t, fresh, used)
+    assert max(report["causal_lines"][0].values()) < 1e-11
+    incoming["p"][0, 0, 3, 0, 2] += .001
+    with pytest.raises(ValueError, match="Cauchy"):
+        area_lines(t, fresh, used)

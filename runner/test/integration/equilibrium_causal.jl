@@ -107,6 +107,13 @@ end
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,
             interpolation=:hermite5,restart="prev",area_rule=rule,area_stencil=s)
     end
+    for α in (true,-.5,0.,1.001,NaN,Inf)
+        @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=2,
+            interpolation=:hermite5,restart="prev",width_mix=α)
+    end
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";width_mix=.5)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=2,mode=:free,
+        interpolation=:hermite5,restart="prev",width_mix=.5)
     for order in (true,false,-1,1,2.,3,10)
         @test_throws ArgumentError Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order)
     end
@@ -180,6 +187,12 @@ end
         s = Runner._bdd_causal_restart(root,expected)
         @test s.order==2 && s.mu==-.4 && s.U==[-1.,0.,1.]
         @test s.get(:fresh_n,2,1)==fill(ComplexF64(2),2,2,3)
+        mixed=deepcopy(t)
+        mixed["causal"]["width_mix"]=.5
+        @test_throws ArgumentError Runner._bdd_area_previous(previous,mixed)
+        @test Runner._bdd_causal_restart(root,mixed).get(:n,2,1)==fill(ComplexF64(2),2,2,3)
+        mixed["causal"]["mode"]="free"
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,mixed)
         custom = deepcopy(expected)
         custom["causal"]["area_rule"] = "midpoint"
         custom["causal"]["area_stencil"] = 7

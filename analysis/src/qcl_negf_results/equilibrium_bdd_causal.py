@@ -43,6 +43,8 @@ def _header(t, src, digest, *, plan):
     fields = {"subdivisions", "mode", "interpolation"}
     if area_nodes(t):
         fields.add("area_order")
+        if "width_mix" in op:
+            fields.add("width_mix")
         if "area_rule" in op:
             fields.update(("area_rule", "area_stencil"))
     _require(set(op) == fields and op["interpolation"] in ("linear", "hermite5")
@@ -109,11 +111,14 @@ def _previous(root, t, src, digest):
     before, after = area_nodes(earlier), area_nodes(t)
     transition = not before and bool(after) and t["causal"]["mode"] == "neutral"
     _require(transition or identical(before, after), "BDD causal changed quadrature")
+    _require(before or "width_mix" not in t["causal"], "BDD mixing requires previous quadrature")
     if before:
         _require(earlier["causal"].get("area_rule") == t["causal"].get("area_rule")
                  and earlier["causal"].get("area_stencil") == t["causal"].get("area_stencil"),
                  "BDD causal changed quadrature options")
-    _, state, _ = _arrays(root, earlier)
+    inputs, state, _ = _arrays(root, earlier)
+    if "width_mix" in t["causal"]:
+        state = dict(state, previous=inputs)
     return dict(state, mu=earlier["fresh_mu"])
 
 

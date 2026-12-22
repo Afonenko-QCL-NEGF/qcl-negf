@@ -53,8 +53,13 @@ end
 function check_area(card,source,base,name,options)
     centre,area,free = (joinpath(base,step) for step in ("h2",name,name*"-free"))
     common = ["--subdivisions","2","--interpolation","hermite5","--area-order","2",options...]
-    for (out,prior,mode) in ((area,centre,"neutral"),(free,area,"free"))
+    cases = [(area,centre,"neutral"),(free,area,"free")]
+    if !isempty(options)
+        push!(cases,(area*"-mix",area,"neutral"),(area*"-resume",area*"-mix","free"))
+    end
+    for (out,prior,mode) in cases
         args = ["equilibrium-causal",card,source,out,common...,"--restart",prior,"--mode",mode]
+        out==area*"-mix" && append!(args,["--width-mix","0.5"])
         open(out*".toml","w") do io
             redirect_stdout(io) do
                 iszero(Runner.main([args...,"--check","true"])) || error("area plan")
@@ -64,6 +69,7 @@ function check_area(card,source,base,name,options)
         iszero(Runner.main(args)) || error("area step")
         plan = TOML.parsefile(out*".toml")
         result = TOML.parsefile(joinpath(out,"summary.toml"))
+        @assert get(result["causal"],"width_mix",1.)==(out==area*"-mix" ? .5 : 1.)
         @assert result["nodes"]==plan["nodes"] && length(result["nodes"])==4
         @assert result["causal"]==plan["causal"] && result["causal"]["area_order"]==2
         @assert get(result["causal"],"area_rule","gauss")==(isempty(options) ? "gauss" : "midpoint")

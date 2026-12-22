@@ -122,7 +122,7 @@ function _bdd_causal_restart(previous,report)
     U = load("bdd_fresh_U",Float64,(z,);read_data=true)
     report["previous_sha256"] = bytes2hex(sha256(raw))
     if order>0
-        readblock = _bdd_area_store(root,shape;previous=true)
+        readblock = _bdd_area_store(root,shape;previous=true,mixed=haskey(report["causal"],"width_mix"))
         state = (;get=readblock,U,mu=t["fresh_mu"],order)
         haskey(op,"area_rule") || return state
         return (;state...,area_rule=Symbol(op["area_rule"]),area_stencil=op["area_stencil"])
@@ -160,7 +160,7 @@ end
 """
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
-        restart=nothing, check=false)
+        width_mix=1.0, restart=nothing, check=false)
 
 Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
@@ -173,14 +173,18 @@ end
 Позиции задаёт `area_rule` (`:gauss` или `:midpoint`). Для равномерных
 позиций допустимы также порядки 12 и 16. На повторе с позиций используются
 5 или 7 соседей (`area_stencil`), при переходе с центров всегда 5.
+На повторном тепловом шаге `width_mix` задаёт долю свежей Γ.
+По умолчанию переносится вся Γ. Для `:free` смешивание запрещено.
 При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
 """
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
-        area_rule=:gauss,area_stencil=5,restart=nothing,check::Bool=false)
+        area_rule=:gauss,area_stencil=5,width_mix=1.0,restart=nothing,check::Bool=false)
     subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
         _bdd_area_control(area_order,interpolation,area_rule,area_stencil) && (area_order===0 || !isnothing(restart)) &&
+        width_mix isa Float64 && 0<width_mix<=1 &&
+        (width_mix==1 || (area_order>0 && mode===:neutral)) &&
         (isnothing(restart) || restart isa AbstractString) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
@@ -194,6 +198,7 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
     report["causal"] = _equilibrium_plain(options)
     if area_order>0
         report["causal"]["area_order"] = area_order
+        width_mix<1 && (report["causal"]["width_mix"] = width_mix)
         if area_rule!==:gauss || area_stencil!=5
             report["causal"]["area_rule"] = String(area_rule)
             report["causal"]["area_stencil"] = area_stencil
@@ -233,7 +238,9 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
             timed = @timed LinkedCore.linked_bdd_causal_step(problem,chain,out,initial.lower;
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-                grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,area_rule,area_stencil,storage,options...)
+                grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,area_rule,area_stencil,storage,
+                width_mix,options...)
+            get(timed.value,:width_mix,1.)===width_mix || error("changed BDD width mixing")
             _bdd_causal_save!(report,root,timed.value,storage)
             report["solve_seconds"],report["solve_allocated_bytes"] = timed.time,timed.bytes
             _linked_file_digest(joinpath(source,"summary.toml"))==report["restart_sha256"] ||
@@ -242,7 +249,9 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
                 report["previous_sha256"] || throw(ArgumentError("changed BDD restart"))
             if !isnothing(state) && hasproperty(state,:get)
                 prior = TOML.parsefile(joinpath(restart,"summary.toml"))
-                for key in ("bdd_fresh_n","bdd_fresh_p")
+                inputs = width_mix<1 ? ("bdd_used_n","bdd_used_p","bdd_fresh_n","bdd_fresh_p") :
+                    ("bdd_fresh_n","bdd_fresh_p")
+                for key in inputs
                     _linked_file_digest(joinpath(restart,key*".bin"))==prior["mode_files"][key]["sha256"] ||
                         throw(ArgumentError("changed BDD area restart $key"))
                 end
@@ -263,13 +272,14 @@ end
 function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
-        "--area-rule","--area-stencil","--restart","--check"))
+        "--area-rule","--area-stencil","--width-mix","--restart","--check"))
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     report = causal_equilibrium_step(args[1:3]...;subdivisions=parse(Int,get(opts,"--subdivisions","1")),
         mode=Symbol(get(opts,"--mode","neutral")),interpolation=Symbol(get(opts,"--interpolation","linear")),
         area_order=parse(Int,get(opts,"--area-order","0")),area_rule=Symbol(get(opts,"--area-rule","gauss")),
-        area_stencil=parse(Int,get(opts,"--area-stencil","5")),restart=get(opts,"--restart",nothing),check)
+        area_stencil=parse(Int,get(opts,"--area-stencil","5")),
+        width_mix=parse(Float64,get(opts,"--width-mix","1")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)
     return 0
 end
