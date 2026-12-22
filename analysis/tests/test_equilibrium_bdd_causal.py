@@ -70,6 +70,13 @@ def test_smooth_storage_in_both_regimes():
             assert (h["smooth_buffers"] > h["seed_kernels"]) == (rank == 23)
             assert h["memory"] == q["memory"]-q["kernels"]+max(h["seed_kernels"], h["smooth_buffers"])
             assert h["disk"] == q["disk"]
+            op = dict(smooth["causal"], thermal_scattering="real")
+            real = _causal_storage(dict(source, causal=op), layout, m, workers)
+            assert real["disk"] == h["disk"]
+            rows = h["tile_rows"]*cells*(cells+1)//2
+            buffers = 8*rings*(rows+2*rank**2*784*m)+48*776*m*7+512*workers*(rings+1)
+            assert real["real_buffers"] == buffers
+            assert real["memory"] == h["memory"]-32*rings*rows+buffers
 
 
 def test_smooth_pv_and_positive_control_points():

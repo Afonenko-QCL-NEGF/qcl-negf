@@ -129,7 +129,9 @@ def _check_area(root, source):
     card = root / "field.toml"
     raw = (source / "summary.toml").read_bytes()
     src, digest = tomllib.loads(raw.decode()), hashlib.sha256(raw).hexdigest()
-    for name, old in (("a2", "h2"), ("a2-free", "a2"), ("u2", "h2"), ("u2-free", "u2"),
+    centered = verify_causal_step(card, source, root / "c2")
+    assert centered["controls"]["limiter"] == "continuous"
+    for name, old in (("a2", "h2"), ("a2-free", "a2"), ("u2", "c2"), ("u2-free", "u2"),
                       ("u2-mix", "u2"), ("u2-resume", "u2-mix")):
         current, previous = root / name, root / old
         t = tomllib.loads((root / (name+".toml")).read_text())
@@ -143,7 +145,14 @@ def _check_area(root, source):
         assert check["storage"] == plan and check["checked_arrays"] == 12
         assert check["controls"]["area_order"] == 2
         assert check["controls"].get("width_mix", 1.) == (.5 if name == "u2-mix" else 1.)
+        assert check["controls"].get("thermal_scattering", "direct") == ("real" if name == "u2-mix" else "direct")
+        if name == "u2-mix":
+            assert plan["field_storage"]["real_buffers"] > 0
+            t["causal"]["mode"] = "free"
+            with pytest.raises(ValueError, match="thermal scattering"):
+                _header(t, src, digest, plan=True)
         if name.startswith("u"):
+            assert check["controls"]["limiter"] == "continuous"
             assert check["controls"]["area_rule"] == "midpoint" and check["controls"]["area_stencil"] == 7
         else:
             assert "area_rule" not in check["controls"] and "area_stencil" not in check["controls"]
@@ -156,6 +165,10 @@ def _check_area(root, source):
         with pytest.raises(ValueError, match="causal seal"):
             _arrays(current, row)
     t = tomllib.loads((root / "u2-free" / "summary.toml").read_text())
+    t["causal"].pop("limiter")
+    with pytest.raises(ValueError, match="changed limiter"):
+        _previous(root / "u2", t, src, digest)
+    t["causal"]["limiter"] = "continuous"
     t["causal"]["area_stencil"] = 5
     with pytest.raises(ValueError, match="changed quadrature options"):
         _previous(root / "u2", t, src, digest)

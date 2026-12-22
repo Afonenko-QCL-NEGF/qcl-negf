@@ -12,12 +12,22 @@ import QCLNEGFRunner as Runner
         @test q.disk==disk
         @test q.tile_rows==256+2m*grid.pad
         h = Runner._bdd_causal_storage(input,grid,2,la,m,:hermite5)
+        real = Runner._bdd_causal_storage(input,grid,2,la,m,:hermite5,0,:gauss,5,:real)
+        @test real.disk==h.disk && real.kernels==h.kernels
+        @test real.real_buffers==32*(28h.tile_rows+98m*784)+48m*776*7+512*2*5
+        @test real.memory==h.memory-128*28*h.tile_rows+real.real_buffers
         @test h.seed_kernels==32m*grid.length^2
         @test h.smooth_buffers==5152m*grid.length+3136
         @test h.disk==q.disk && h.single_matrix==q.single_matrix
         @test h.memory==q.memory-q.kernels+max(h.seed_kernels,h.smooth_buffers)
     end
     @test_throws ArgumentError Runner._bdd_causal_storage(input,grid,2,la,2,:other)
+    @test_throws ArgumentError Runner._bdd_causal_storage(input,grid,2,la,2,:linear,0,:gauss,5,:unknown)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";thermal_scattering=:unknown)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";thermal_scattering=:real,
+        mode=:free,restart="prev")
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";limiter=:unknown,interpolation=:hermite5)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";limiter=:continuous)
     for m in (true,false,2.,0,3,5)
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";subdivisions=m)
     end
@@ -212,6 +222,15 @@ end
         @test state2.area_rule===:midpoint && state2.area_stencil===7
         @test state2.get(:fresh_p,3,2)==fill(ComplexF64(3),2,2,3)
         @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        marked = deepcopy(custom)
+        marked["causal"]["limiter"]="continuous"
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,marked)
+        Runner._bdd_causal_save!(marked,root,(;state...,nodes=midpoint),storage)
+        Runner._equilibrium_publish(root,marked)
+        @test Runner._bdd_causal_restart(root,deepcopy(marked)).limiter===:continuous
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,custom)
+        Runner._bdd_causal_save!(custom,root,(;state...,nodes=midpoint),storage)
+        Runner._equilibrium_publish(root,custom)
         custom["causal"]["area_stencil"] = 5
         Runner._equilibrium_publish(root,custom)
         @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(custom))

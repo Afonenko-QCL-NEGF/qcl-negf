@@ -47,11 +47,15 @@ function check_causal(card,source,base)
     end
     @assert a["bdd_used_r"]!=b["bdd_used_r"] && a["bdd_used_h"]!=b["bdd_used_h"]
     check_area(card,source,base,"a2",String[])
-    check_area(card,source,base,"u2",["--area-rule","midpoint","--area-stencil","7"])
+    center=joinpath(base,"c2")
+    iszero(Runner.main(["equilibrium-causal",card,source,center,"--subdivisions","2",
+        "--interpolation","hermite5","--limiter","continuous"])) || error("continuous centre")
+    @assert state("h2")==state("c2")
+    check_area(card,source,base,"u2",["--area-rule","midpoint","--area-stencil","7","--limiter","continuous"])
 end
 
 function check_area(card,source,base,name,options)
-    centre,area,free = (joinpath(base,step) for step in ("h2",name,name*"-free"))
+    centre,area,free = (joinpath(base,step) for step in (isempty(options) ? "h2" : "c2",name,name*"-free"))
     common = ["--subdivisions","2","--interpolation","hermite5","--area-order","2",options...]
     cases = [(area,centre,"neutral"),(free,area,"free")]
     if !isempty(options)
@@ -59,7 +63,7 @@ function check_area(card,source,base,name,options)
     end
     for (out,prior,mode) in cases
         args = ["equilibrium-causal",card,source,out,common...,"--restart",prior,"--mode",mode]
-        out==area*"-mix" && append!(args,["--width-mix","0.5"])
+        out==area*"-mix" && append!(args,["--width-mix","0.5","--thermal-scattering","real"])
         open(out*".toml","w") do io
             redirect_stdout(io) do
                 iszero(Runner.main([args...,"--check","true"])) || error("area plan")
@@ -69,6 +73,7 @@ function check_area(card,source,base,name,options)
         iszero(Runner.main(args)) || error("area step")
         plan = TOML.parsefile(out*".toml")
         result = TOML.parsefile(joinpath(out,"summary.toml"))
+        @assert get(result["causal"],"thermal_scattering","direct")==(out==area*"-mix" ? "real" : "direct")
         @assert get(result["causal"],"width_mix",1.)==(out==area*"-mix" ? .5 : 1.)
         @assert result["nodes"]==plan["nodes"] && length(result["nodes"])==4
         @assert result["causal"]==plan["causal"] && result["causal"]["area_order"]==2

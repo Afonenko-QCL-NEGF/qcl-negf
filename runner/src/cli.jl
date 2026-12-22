@@ -174,7 +174,7 @@ usage: qcl-negf COMMAND
     linked-freeze CARD OUTPUT
     equilibrium CARD OUTPUT [--check true] [--restart RESULT]
     equilibrium-replay CARD RESULT OUTPUT [--mode step] [--state prepared] [--step N] [--probes FILE] [--control FILE] [--check true]
-    equilibrium-causal CARD RESULT OUTPUT [--subdivisions M] [--mode neutral|free] [--interpolation linear|hermite5] [--area-order N] [--area-rule gauss|midpoint] [--area-stencil 5|7] [--width-mix ALPHA] [--restart PREVIOUS] [--check true]
+    equilibrium-causal CARD RESULT OUTPUT [--subdivisions M] [--mode neutral|free] [--interpolation linear|hermite5] [--area-order N] [--area-rule gauss|midpoint] [--area-stencil 5|7] [--width-mix ALPHA] [--thermal-scattering direct|real] [--limiter dyadic|continuous] [--restart PREVIOUS] [--check true]
     equilibrium-pair CARD OUTPUT [--check true] [--evidence true]
     equilibrium-profile CARD PRIMARY OUTPUT [--check true] [--evidence true]
     equilibrium-compare OUTPUT [--primary PRIMARY]

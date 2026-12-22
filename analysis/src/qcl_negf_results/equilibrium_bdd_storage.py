@@ -105,6 +105,10 @@ def _causal_storage(t, layout, m, threads):
         kernels = max(buffers, lattice, root)
         smooth = dict(smooth_buffers=buffers, area_positions=q, lattice_buffers=lattice,
                       root_buffers=root, retained_inputs=extra)
+    if t.get("causal", {}).get("thermal_scattering") == "real":
+        buffers = 8*k*(pairs*tile+2*r*r*(n+pad))+48*n*groups+512*threads*(k+1)
+        work += buffers-32*k*tile*pairs
+        smooth["real_buffers"] = buffers
     return dict(memory=kernels+work+contacts+extra, disk=6*q*matrix+16*z+32*z*k, single_matrix=matrix,
                 kernels=kernels, work=work, thread_contacts=contacts, tile_rows=tile, **smooth)
 

@@ -41,6 +41,12 @@ def _header(t, src, digest, *, plan):
              "BDD causal versions")
     op = t["causal"]
     fields = {"subdivisions", "mode", "interpolation"}
+    if "limiter" in op:
+        fields.add("limiter")
+    if "thermal_scattering" in op:
+        fields.add("thermal_scattering")
+        _require(op["thermal_scattering"] == "real" and op.get("mode") == "neutral",
+                 "BDD thermal scattering")
     if area_nodes(t):
         fields.add("area_order")
         if "width_mix" in op:
@@ -108,6 +114,8 @@ def _previous(root, t, src, digest):
         _require(identical(earlier[k], t[k]), "BDD causal changed "+k)
     _require(earlier["causal"]["interpolation"] == t["causal"]["interpolation"],
              "BDD causal changed interpolation")
+    _require(earlier["causal"].get("limiter") == t["causal"].get("limiter"),
+             "BDD causal changed limiter")
     before, after = area_nodes(earlier), area_nodes(t)
     transition = not before and bool(after) and t["causal"]["mode"] == "neutral"
     _require(transition or identical(before, after), "BDD causal changed quadrature")

@@ -5,11 +5,15 @@ import numpy as np
 
 from .equilibrium import _require
 from .equilibrium_bdd_replay import _MATRIX
+from .equilibrium_bdd_smooth import _continuous_factor
 from .equilibrium_matsubara import _relative
 
 
 def area_nodes(t):
     op = t["causal"]
+    if "limiter" in op:
+        _require(op["limiter"] == "continuous" and op.get("interpolation") == "hermite5",
+                 "BDD Hermite limiter")
     if "width_mix" in op:
         alpha = op["width_mix"]
         _require("area_order" in op and op.get("mode") == "neutral"
@@ -42,9 +46,10 @@ def area_nodes(t):
     return nodes
 
 
-def _derivatives(w, phase, stencil=5):
+def _derivatives(w, phase, stencil=5, limiter="dyadic"):
     """Разности по пяти или семи узлам, один множитель для обеих производных."""
     _require(type(stencil) is int and stencil in (5, 7), "BDD derivative stencil")
+    _require(limiter in ("dyadic", "continuous"), "BDD Hermite limiter")
     radius = stencil//2
     n, q, r, _ = w.shape
     d, f = np.zeros_like(w), np.zeros_like(w)
@@ -72,6 +77,10 @@ def _derivatives(w, phase, stencil=5):
                 for control in (slope, 2*slope+step**2*scale/20*f[a, b]):
                     good &= np.linalg.eigvalsh(w[a, b]+control)[:, 0] > 0
             scales[a[good], b[good]] = scale
+        if limiter == "continuous":
+            for j, k in zip(*np.where(scales == 0), strict=True):
+                scales[j, k] = _continuous_factor(w[j, k], d[j, k], f[j, k], width[k-1], width[k])
+            break
     d *= scales[..., None, None]
     f *= scales[..., None, None]
     return (w, d, f), scales
@@ -180,7 +189,7 @@ def area_lines(t, earlier, used):
             old *= alpha
             for key in ("n", "p"):
                 old += (1-alpha)*read(earlier["previous"], key)
-        parts, scales = _derivatives(old, source, stencil)
+        parts, scales = _derivatives(old, source, stencil, t["causal"].get("limiter", "dyadic"))
         limited.append(int(np.count_nonzero(scales < 1)))
         row = {}
         def compare(a, b):

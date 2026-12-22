@@ -1,7 +1,7 @@
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
-        area_rule=:gauss,area_stencil=5)
+        area_rule=:gauss,area_stencil=5,thermal_scattering=:direct)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
         throw(ArgumentError("causal step requires a BDD field card"))
@@ -41,6 +41,16 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
             lattice_buffers=lattice,root_buffers=root,retained_inputs=retained)
     end
     work = 16k*(2rows*pairs+pairs*k*groups+full*(24r^2+10z))
+    if thermal_scattering===:real
+        # Один вещественный треугольник вместо двух комплексных.
+        # A на внешней сетке, новая Γ в полосе, обе пары таблиц
+        # сдвигов при смене типа и участки из 64 строк на поток.
+        real_buffers = 8k*(rows*pairs+r^2*(full+n))+48n*groups+512threads*(k+1)
+        work += real_buffers-32k*rows*pairs
+        smooth = (;smooth...,real_buffers)
+    elseif thermal_scattering!==:direct
+        throw(ArgumentError("unknown BDD thermal scattering"))
+    end
     contacts = 16full*(r+2)^2*min(k,threads)+512z^2*threads
     memory = kernels+work+contacts+retained
     disk = 6matrix*positions+16z+32z*k
@@ -83,11 +93,16 @@ function _bdd_causal_restart(previous,report)
         TOML.parsefile(seal)==_bdd_causal_seal(t) ||
         throw(ArgumentError("changed BDD causal restart"))
     op = t["causal"]
+    !haskey(op,"thermal_scattering") || (op["thermal_scattering"]=="real" && op["mode"]=="neutral") ||
+        throw(ArgumentError("incompatible BDD thermal scattering"))
     t["process"]=="completed" && t["physical_validation"]=="pending" &&
         op["mode"] in ("neutral","free") && op["subdivisions"]===report["causal"]["subdivisions"] &&
         op["interpolation"]==report["causal"]["interpolation"] &&
         t["fresh_mu"] isa Float64 && isfinite(t["fresh_mu"]) && t["used_mu"]==t["fresh_mu"] ||
         throw(ArgumentError("incompatible BDD causal restart"))
+    get(op,"limiter",nothing)==get(report["causal"],"limiter",nothing) &&
+        (!haskey(op,"limiter") || (op["limiter"]=="continuous" && op["interpolation"]=="hermite5")) ||
+        throw(ArgumentError("changed BDD causal limiter"))
     cfg = t["configuration"]
     z,r,k = sum(cfg["cells"]),cfg["rank"],cfg["rings"]
     shape = (r,r,t["rule"]["length"],k)
@@ -124,10 +139,13 @@ function _bdd_causal_restart(previous,report)
     if order>0
         readblock = _bdd_area_store(root,shape;previous=true,mixed=haskey(report["causal"],"width_mix"))
         state = (;get=readblock,U,mu=t["fresh_mu"],order)
-        haskey(op,"area_rule") || return state
-        return (;state...,area_rule=Symbol(op["area_rule"]),area_stencil=op["area_stencil"])
+        if haskey(op,"area_rule")
+            state = (;state...,area_rule=Symbol(op["area_rule"]),area_stencil=op["area_stencil"])
+        end
+    else
+        state = (;n,p,U,mu=t["fresh_mu"])
     end
-    return (;n,p,U,mu=t["fresh_mu"])
+    return haskey(op,"limiter") ? (;state...,limiter=Symbol(op["limiter"])) : state
 end
 
 function _bdd_causal_save!(report,root,result,storage=nothing)
@@ -160,7 +178,7 @@ end
 """
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
-        width_mix=1.0, restart=nothing, check=false)
+        width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, restart=nothing, check=false)
 
 Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
@@ -173,6 +191,11 @@ end
 Позиции задаёт `area_rule` (`:gauss` или `:midpoint`). Для равномерных
 позиций допустимы также порядки 12 и 16. На повторе с позиций используются
 5 или 7 соседей (`area_stencil`), при переходе с центров всегда 5.
+Для `hermite5` можно задать `limiter=:continuous` уже при первом вызове.
+Значение ограничителя сохраняется при всех последующих рестартах.
+В тепловой подготовке `thermal_scattering=:real` вычисляет свежую
+пару инжекций по сумме проверенных кинетик. Свободный шаг требует
+обычную прямую свёртку `:direct`.
 На повторном тепловом шаге `width_mix` задаёт долю свежей Γ.
 По умолчанию переносится вся Γ. Для `:free` смешивание запрещено.
 При `check=true` проверить
@@ -180,22 +203,28 @@ end
 """
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
-        area_rule=:gauss,area_stencil=5,width_mix=1.0,restart=nothing,check::Bool=false)
+        area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
+        limiter=:dyadic,restart=nothing,check::Bool=false)
     subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
         _bdd_area_control(area_order,interpolation,area_rule,area_stencil) && (area_order===0 || !isnothing(restart)) &&
+        (limiter===:dyadic || (limiter===:continuous && interpolation===:hermite5)) &&
+        (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) &&
         width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (area_order>0 && mode===:neutral)) &&
         (isnothing(restart) || restart isa AbstractString) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
     root = abspath(directory)
-    report = _run_equilibrium(card,root;check=true,causal=(subdivisions,interpolation,area_order,area_rule,area_stencil))
+    report = _run_equilibrium(card,root;check=true,
+        causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
     report["versions"]["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver"))
     options = (;subdivisions,mode,interpolation)
     report["causal"] = _equilibrium_plain(options)
+    limiter===:continuous && (report["causal"]["limiter"]="continuous")
+    thermal_scattering===:real && (report["causal"]["thermal_scattering"]="real")
     if area_order>0
         report["causal"]["area_order"] = area_order
         width_mix<1 && (report["causal"]["width_mix"] = width_mix)
@@ -239,7 +268,11 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
                 grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,area_rule,area_stencil,storage,
-                width_mix,options...)
+                width_mix,thermal_scattering,limiter,options...)
+            get(timed.value,:limiter,:dyadic)===limiter &&
+                get(timed.value.fresh,:limiter,:dyadic)===limiter || error("changed BDD limiter")
+            get(timed.value,:thermal_scattering,:direct)===thermal_scattering ||
+                error("changed BDD thermal scattering")
             get(timed.value,:width_mix,1.)===width_mix || error("changed BDD width mixing")
             _bdd_causal_save!(report,root,timed.value,storage)
             report["solve_seconds"],report["solve_allocated_bytes"] = timed.time,timed.bytes
@@ -272,14 +305,16 @@ end
 function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
-        "--area-rule","--area-stencil","--width-mix","--restart","--check"))
+        "--area-rule","--area-stencil","--width-mix","--thermal-scattering","--limiter","--restart","--check"))
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     report = causal_equilibrium_step(args[1:3]...;subdivisions=parse(Int,get(opts,"--subdivisions","1")),
         mode=Symbol(get(opts,"--mode","neutral")),interpolation=Symbol(get(opts,"--interpolation","linear")),
         area_order=parse(Int,get(opts,"--area-order","0")),area_rule=Symbol(get(opts,"--area-rule","gauss")),
         area_stencil=parse(Int,get(opts,"--area-stencil","5")),
-        width_mix=parse(Float64,get(opts,"--width-mix","1")),restart=get(opts,"--restart",nothing),check)
+        width_mix=parse(Float64,get(opts,"--width-mix","1")),
+        limiter=Symbol(get(opts,"--limiter","dyadic")),
+        thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)
     return 0
 end

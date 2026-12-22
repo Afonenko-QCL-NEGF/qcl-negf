@@ -8,7 +8,25 @@ from .equilibrium_bdd_replay import _MATRIX
 from .equilibrium_matsubara import _relative
 
 
-def _positive_slopes(a):
+def _continuous_factor(a, d, f, left, right):
+    """Граница положительности по собственным значениям, без бисекции."""
+    eig, vectors = np.linalg.eigh(a)
+    if eig[0] <= 0:
+        return 0.
+    # В этих координатах Γ равна единичной матрице.
+    normal = vectors/np.sqrt(eig)
+    edge = 1.
+    for h in (-left, right):
+        slope = (h/5)*d
+        for change in (slope, 2*slope+(h*h/20)*f):
+            lowest = np.linalg.eigvalsh(normal.conj().T @ change @ normal)[0]
+            if lowest < -1:
+                edge = min(edge, -1/lowest)
+    return edge*(1-1.e-10)
+
+
+def _positive_slopes(a, limiter="dyadic"):
+    _require(limiter in ("dyadic", "continuous"), "BDD Hermite limiter")
     # Γ равна нулю за обоими краями. Ограничиваем один параметр
     # узла для соседей с обеих сторон по спектру матриц Безье.
     z = np.pad(a, ((2, 2), (0, 0), (0, 0)))
@@ -26,6 +44,10 @@ def _positive_slopes(a):
                 good &= np.linalg.eigvalsh(v)[:, 0] > 0
         factors[ids[good]] = scale
         ids = ids[~good]
+        if limiter == "continuous":
+            for j in ids:
+                factors[j] = _continuous_factor(a[j], d[j], f[j], 1., 1.)
+            break
     return d*factors[:, None, None], f*factors[:, None, None], factors
 
 
@@ -42,13 +64,13 @@ def _hermite_kernels(n, height, order=40):
     return values
 
 
-def hermite_lines(a, y):
+def hermite_lines(a, y, limiter="dyadic"):
     """Отдельная свёртка от первых принципов на одном кольце."""
     _require(a.ndim == 3 and a.shape[0] >= 2 and a.shape[1] == a.shape[2] > 0
              and np.isfinite(a).all() and type(y) is float and np.isfinite(y) and y > 0,
              "BDD Hermite axes")
     size = 1 << (3*len(a)-3).bit_length()
-    d, f, factors = _positive_slopes(a)
+    d, f, factors = _positive_slopes(a, limiter)
     out = []
     for height in (0., y):
         kernel = _hermite_kernels(len(a), height)
@@ -61,9 +83,9 @@ def hermite_lines(a, y):
     return (*out, factors)
 
 
-def smooth_line_errors(width, state, y):
+def smooth_line_errors(width, state, y, limiter="dyadic"):
     """На рестарте новая дисперсия должна сохранить Γ в каждом узле."""
-    r, h, factors = hermite_lines(width, y)
+    r, h, factors = hermite_lines(width, y, limiter)
     errors = {}
     for key, x, ref in (("width", state["n"]+state["p"], width), ("lower", state["r"], r),
                         ("upper", state["h"], h)):

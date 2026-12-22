@@ -125,7 +125,8 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
         if "nodes" not in t:
             width, count, height = _ring_width(files, earlier, k, rule, m)
             if earlier is not None and t["causal"]["interpolation"] == "hermite5":
-                errors, counts = smooth_line_errors(width, a, height)
+                limiter = t["causal"].get("limiter", "dyadic")
+                errors, counts = smooth_line_errors(width, a, height, limiter)
                 limits.append(counts)
                 lines.append(errors)
             else:
