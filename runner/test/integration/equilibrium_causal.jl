@@ -8,7 +8,8 @@ import QCLNEGFRunner as Runner
     la = (;kernel=23520)
     for (m,memory,disk) in ((1,85554944,14602224),(2,208631296,29203440),(4,570401792,58405872))
         q = Runner._bdd_causal_storage(input,grid,2,la,m)
-        @test q.memory==memory
+        @test q.flow_buffers==8*(7*4*2+12m*776+64*7+128)
+        @test q.memory==memory+q.flow_buffers
         @test q.disk==disk
         @test q.tile_rows==256+2m*grid.pad
         h = Runner._bdd_causal_storage(input,grid,2,la,m,:hermite5)
@@ -55,11 +56,20 @@ end
         fresh = (;n=3n,p=4n,U=[-1.,0.,1.],mu=-.4)
         a = zeros(3,2)
         data = (;T=a,D=a,I=a,FA=a)
-        q = (;used,fresh,data,used_mu=fresh.mu,rule=(;length=3),metrics=(;I=1.))
+        q = (;used,fresh,data,used_mu=fresh.mu,rule=(;length=3),metrics=(;I=1.),currents=(;current=zeros(4)))
         Runner._bdd_causal_save!(report,root,q)
         Runner._equilibrium_publish(root,report)
         @test Runner._bdd_causal_restart(root,expected)==fresh
         @test haskey(expected,"previous_sha256")
+        @test report["currents"]["current"]==zeros(4)
+        damaged=deepcopy(report)
+        damaged["currents"]["current"][2]=1.
+        Runner._equilibrium_publish(root,damaged)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        delete!(damaged,"currents")
+        Runner._equilibrium_publish(root,damaged)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        Runner._equilibrium_publish(root,report)
         expected["causal"]["interpolation"] = "hermite5"
         @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
         report["causal"]["interpolation"] = "hermite5"
@@ -95,7 +105,7 @@ end
         @test a.area_positions==2order
         @test a.single_matrix==base.single_matrix
         @test a.disk==12order*base.single_matrix+1008
-        @test a.memory==a.work+a.thread_contacts+a.kernels+2a.single_matrix
+        @test a.memory==a.work+a.thread_contacts+a.kernels+2a.single_matrix+a.flow_buffers
         @test a.kernels==max(a.lattice_buffers,a.smooth_buffers,a.root_buffers)
         @test !haskey(a,:seed_kernels)
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";area_order=order,interpolation=:hermite5)
@@ -191,7 +201,7 @@ end
         end
         a = zeros(3,2)
         state = (;used=(;U=zeros(3)),fresh=(;U=[-1.,0.,1.],mu=-.4),used_mu=-.4,
-            data=(;T=a,D=a,I=a,FA=a),rule=(;length=3),metrics=(;I=1.),nodes)
+            data=(;T=a,D=a,I=a,FA=a),rule=(;length=3),metrics=(;I=1.),nodes,currents=(;current=zeros(4)))
         Runner._bdd_causal_save!(t,root,state,storage)
         Runner._equilibrium_publish(root,t)
         s = Runner._bdd_causal_restart(root,expected)

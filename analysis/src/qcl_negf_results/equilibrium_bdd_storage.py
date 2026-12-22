@@ -109,6 +109,9 @@ def _causal_storage(t, layout, m, threads):
         buffers = 8*k*(pairs*tile+2*r*r*(n+pad))+48*n*groups+512*threads*(k+1)
         work += buffers-32*k*tile*pairs
         smooth["real_buffers"] = buffers
+    if "flow_buffers" in t.get("environment", {}).get("field_storage", {}):
+        smooth["flow_buffers"] = 8*(z*k*threads+12*n+64*z+128)
+        extra += smooth["flow_buffers"]
     return dict(memory=kernels+work+contacts+extra, disk=6*q*matrix+16*z+32*z*k, single_matrix=matrix,
                 kernels=kernels, work=work, thread_contacts=contacts, tile_rows=tile, **smooth)
 

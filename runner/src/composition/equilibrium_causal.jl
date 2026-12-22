@@ -52,12 +52,15 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         throw(ArgumentError("unknown BDD thermal scattering"))
     end
     contacts = 16full*(r+2)^2*min(k,threads)+512z^2*threads
-    memory = kernels+work+contacts+retained
+    # Локальный источник на ячейку, кольцо и поток, интегралы
+    # и буферы балансов для одной позиции энергетической меры.
+    flow = 8*(z*k*threads+12n+64z+128)
+    memory = kernels+work+contacts+retained+flow
     disk = 6matrix*positions+16z+32z*k
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD causal storage overflow"))
     return (;memory=Int(memory),disk=Int(disk),single_matrix=Int(matrix),
         map(Int,smooth)...,
-        kernels=Int(kernels),work=Int(work),thread_contacts=Int(contacts),tile_rows=Int(rows))
+        flow_buffers=Int(flow),kernels=Int(kernels),work=Int(work),thread_contacts=Int(contacts),tile_rows=Int(rows))
 end
 
 include("equilibrium_causal_area.jl")
@@ -72,7 +75,7 @@ const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v1"
 
 function _bdd_causal_seal(t)
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
-        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes")
+        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","currents")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -92,6 +95,7 @@ function _bdd_causal_restart(previous,report)
     isfile(seal) && !islink(seal) && _linked_file_digest(seal)==t["causal_sha256"] &&
         TOML.parsefile(seal)==_bdd_causal_seal(t) ||
         throw(ArgumentError("changed BDD causal restart"))
+    haskey(t,"currents") || throw(ArgumentError("missing BDD causal currents"))
     op = t["causal"]
     !haskey(op,"thermal_scattering") || (op["thermal_scattering"]=="real" && op["mode"]=="neutral") ||
         throw(ArgumentError("incompatible BDD thermal scattering"))
@@ -168,6 +172,7 @@ function _bdd_causal_save!(report,root,result,storage=nothing)
         files[name] = _equilibrium_binary(root,name,a)
     end
     report["metrics"] = _equilibrium_plain(result.metrics)
+    report["currents"] = _equilibrium_plain(result.currents)
     report["used_mu"] = result.used_mu
     report["fresh_mu"] = result.fresh.mu
     report["rule"]==_equilibrium_plain(result.rule) || error("different applied BDD causal rule")

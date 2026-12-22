@@ -109,6 +109,7 @@ def _check_smooth(root, source):
     second = verify_causal_step(card, source, free, restart=initial)
     assert first["storage"] == plan == second["storage"]
     assert first["used_mu_E0"] == second["used_mu_E0"]
+    assert "currents" in first["result"] and "currents" in second["result"]
     assert "hermite_factors_by_ring" not in first["result"]
     counts = second["result"]["hermite_factors_by_ring"]
     assert len(counts) == src["configuration"]["rings"]
@@ -144,6 +145,14 @@ def _check_area(root, source):
         check = verify_causal_step(card, source, current, restart=previous)
         assert check["storage"] == plan and check["checked_arrays"] == 12
         assert check["controls"]["area_order"] == 2
+        assert "currents" in check["result"] and plan["field_storage"]["flow_buffers"] > 0
+        record = tomllib.loads((current / "summary.toml").read_text())
+        record["currents"]["direct"][0] += 1.
+        with pytest.raises(ValueError, match="causal seal"):
+            _arrays(current, record)
+        del record["currents"]
+        with pytest.raises(ValueError, match="flow presence"):
+            _header(record, src, digest, plan=False)
         assert check["controls"].get("width_mix", 1.) == (.5 if name == "u2-mix" else 1.)
         assert check["controls"].get("thermal_scattering", "direct") == ("real" if name == "u2-mix" else "direct")
         if name == "u2-mix":

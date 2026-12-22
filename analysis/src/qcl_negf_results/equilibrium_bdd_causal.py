@@ -17,7 +17,7 @@ from .equilibrium_bdd_storage import verify_plan_storage
 
 _SCHEMA = "qcl-bdd-causal/v1"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
-         "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes")
+         "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "currents")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -63,6 +63,8 @@ def _header(t, src, digest, *, plan):
     _require(identical(t["rule"], _rule(base, m)), "BDD causal grid")
     layout = dict(dimensions=src["dimensions"], working_nodes=base["length"], pad=base["pad"])
     storage = verify_plan_storage(t, layout, causal=m)
+    flow = "flow_buffers" in storage["field_storage"]
+    _require(("currents" in t) == (flow and not plan), "BDD causal flow presence")
     if plan:
         _require(not {"mode_files", "metrics", "causal_sha256", "used_mu", "fresh_mu"} & t.keys(),
                  "BDD causal check has output")
@@ -116,6 +118,8 @@ def _previous(root, t, src, digest):
              "BDD causal changed interpolation")
     _require(earlier["causal"].get("limiter") == t["causal"].get("limiter"),
              "BDD causal changed limiter")
+    _require(("currents" in earlier) == ("flow_buffers" in t["environment"]["field_storage"]),
+             "BDD causal changed flow")
     before, after = area_nodes(earlier), area_nodes(t)
     transition = not before and bool(after) and t["causal"]["mode"] == "neutral"
     _require(transition or identical(before, after), "BDD causal changed quadrature")

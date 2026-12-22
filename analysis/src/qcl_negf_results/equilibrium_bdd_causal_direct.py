@@ -7,6 +7,7 @@ import numpy as np
 
 from .equilibrium import _require
 from .equilibrium_bdd_area import area_lines, area_nodes
+from .equilibrium_bdd_causal_flow import add_ring, finish_flow, fold_flow, verify_flow, zero_flow
 from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _kinetics, _minimum, _project, _ring
 from .equilibrium_bdd_direct import _scatter, _split
 from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
@@ -119,6 +120,7 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
     green = {key: np.empty((nk, len(z), r, r), complex) for key in ("G", "L", "P", "Y")}
     err = 0.
     lines, limits = [], []
+    flow = zero_flow(rule, mu, kt, p, files["bdd_links"]) if "currents" in t else None
     for k, h in enumerate(live):
         a = _ring(used, k, matrix)
         c = {name: fresh[name][..., k].transpose(2, 0, 1) for name in ("n", "p")}
@@ -132,9 +134,13 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
             else:
                 lines.append(_line_errors(width, a, count, height))
         g = {key: val[k] for key, val in green.items()}
-        upper, _, high = _project(y, h, q, a["h"], ends, radius, 0, step, g["Y"], upper=True)
+        upper, anti, high = _project(y, h, q, a["h"], ends, radius, 0, step, g["Y"], upper=True)
         spectral = np.empty((len(z), nz))
-        diag, _, _, _, low = _kinetics(z, h, q, ends, radius, 0, step, a, c, g, spectral=spectral)
+        moments = None if flow is None else flow["moments"]
+        diag, bonds, seam, _, low = _kinetics(z, h, q, ends, radius, 0, step, a, c, g,
+                                              spectral=spectral, moments=moments)
+        if flow is not None:
+            add_ring(flow, wk[k], anti, bonds, seam, g, a, c)
         err = max(err, high, low)
         l, v = diag[:, centre]
         terms[:, :, k] = (-2*(thermal[centre] @ upper[centre]).imag,
@@ -150,6 +156,8 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
         metrics.update(kms=max(metrics["kms"], kin, *defects), jump=max(metrics["jump"], identity),
                        window=max(metrics["window"], float(integral)), psd=min(metrics["psd"], minimum))
     report = dict(inverse=err, causal_lines=lines)
+    if flow is not None:
+        report["currents"] = finish_flow(flow)
     if limits:
         report["hermite_factors_by_ring"] = limits
     return terms, metrics, report, green
@@ -178,6 +186,8 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
         if total is None:
             total = np.zeros_like(terms)
         total += u["weight"]*terms
+        if "currents" in current:
+            report["currents"] = fold_flow(report.get("currents"), current["currents"], u["weight"])
         report["inverse"] = max(report["inverse"], current["inverse"])
         for name, value in metrics.items():
             reduce = min if name == "psd" else max
@@ -193,6 +203,8 @@ def causal_direct(src, t, measure, files, earlier, used, fresh, data):
     """Из обеих резольвент и двух кинетик заново получить число и подстановку."""
     evaluate = _quadrature if area_nodes(t) else _one
     terms, metrics, report, inj = evaluate(src, t, measure, files, earlier, used, fresh)
+    if "currents" in t:
+        report["currents"] = verify_flow(t["currents"], report["currents"])
     names = ("T", "D", "I", "FA")
     errors = {key: _gap(data[key], value, key, _NUMBER, summed=True)
               for key, value in zip(names, terms, strict=True)}
