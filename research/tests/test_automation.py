@@ -95,7 +95,12 @@ class AutomationTests(unittest.TestCase):
         def update(key, finding):
             old = memory.load(self.db)[key]
             memory.record(
-                dict(old, previous=memory.fingerprint(old), finding=finding),
+                dict(
+                    old,
+                    previous=memory.fingerprint(old),
+                    finding=finding,
+                    sources=["research/knowledge/cases.toml"],
+                ),
                 self.db,
             )
 
