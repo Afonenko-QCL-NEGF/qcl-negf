@@ -1,13 +1,19 @@
 """Длительная проверка свободного участка через команду Runner и чтение Analysis."""
+import hashlib
 import os
+import shutil
+import struct
 import subprocess
 import tomllib
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
+from qcl_negf_results.equilibrium import _card, _measure, _read_modes
 from qcl_negf_results.equilibrium_bdd_assess import assess_bdd
-from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan
+from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan, verify_layout
 from qcl_negf_results.equilibrium_bdd_measurement import verify_measurement
+from qcl_negf_results.equilibrium_bdd_start import verify_start
 
 
 @pytest.mark.parametrize("rule", ["fixed", "adaptive", "midpoint"])
@@ -19,8 +25,12 @@ def test_real_bdd_restart(tmp_path, rule):
          f"--project={project}", script, tmp_path, rule],
         env=dict(os.environ, OPENBLAS_NUM_THREADS="1"), check=True,
     )
+    _check_readings(tmp_path, rule)
+
+
+def _check_readings(tmp_path, rule):
     card, root = tmp_path / "field.toml", tmp_path / "result"
-    verify_bdd_plan(card, root / "check.toml")
+    plan = verify_bdd_plan(card, root / "check.toml")
     pair = tomllib.loads((root / "pair.toml").read_text())
     assert pair["versions"]["tree_verified"]
     assert pair["comparison"]["verdict"] == "matched"
@@ -33,6 +43,23 @@ def test_real_bdd_restart(tmp_path, rule):
     assert all(max(row["different_bytes"].values(), default=0.) <= free["matrix_limit"]
                for row in free["rows"])
     assert report["comparison"]["comparable"]
+    field_storage = plan["storage"]["field_storage"]
+    enabled = rule in ("fixed", "midpoint")
+    assert ("start_work" in field_storage) == ("start_disk" in field_storage) == enabled
+    if enabled:
+        first, replay = (r["field_input"] for r in report["readings"])
+        assert first["rule"] == replay["rule"] == "first-map-v2"
+        assert first["source"] in ("anchor", "fresh")
+        assert replay["source"] == "prepared"
+        assert first["index_sha256"] == first["origin_sha256"] == replay["origin_sha256"]
+        assert first["index_sha256"] != replay["index_sha256"]
+        assert "second_start" in report["physical_decision"]["missing"]
+        if rule == "midpoint":
+            _check_initial_density(root / "primary")
+            for role in ("primary", "replay"):
+                _check_geometry(card, root / role)
+    else:
+        assert all("field_input" not in row for row in report["readings"])
     assert report["physical_validation"] == "pending"
     assert report["physical_decision"]["verdict"] == "rejected"
     assert "direct_number" in report["physical_decision"]["confirmed"]
@@ -48,3 +75,56 @@ def test_real_bdd_restart(tmp_path, rule):
         for change in comparison["changes"]:
             assert change["source_error"] <= 1e-10
             assert "measurement_change" in change and "solution_change" in change
+
+
+def _check_geometry(card, root):
+    """Коэффициенты H и грани восстанавливаются независимо для каждой роли."""
+    _, given, _ = _card(card)
+    t = tomllib.loads((root / "summary.toml").read_text())
+    measure = _measure(t["configuration"], t["passport"])
+    size = len(t["bdd_applied"]["moment"])
+    files = {"matsubara_moment": _read_modes(root, t, "matsubara_moment", (size,), real=True)}
+    verify_layout(t, given, measure, files)
+    for key in ("base", "slope", "faces", "nodes", "weights"):
+        values = t["bdd_applied"]["radial"][key]
+        original = values[1]
+        values[1] += 1.e-5
+        with pytest.raises(ValueError, match="bdd_applied.radial." + key):
+            verify_layout(t, given, measure, files)
+        values[1] = original
+
+
+def _check_initial_density(root):
+    """Даже при согласованных SHA вход должен воспроизводить обе плотности."""
+    t = tomllib.loads((root / "summary.toml").read_text())
+    cfg = t["configuration"]
+    f = t["matsubara"]["continuation"]
+    measure = _measure(cfg, t["passport"])
+    z, r, k = len(measure[1]), cfg["rank"], cfg["rings"]
+    shape = r, r, f["rule"]["length"], k
+    dims = {"bdd_frame": (z, r), "bdd_links": (z - 1,), "bdd_diagonal": (z, k),
+            "bdd_lower": shape, "contour_1_used": shape}
+    files = {key: _read_modes(root, t, key, size, real=len(size) < 4) for key, size in dims.items()}
+    start = verify_start(root, t, cfg, measure, files)
+    checks = {"occupied": "BDD initial densities", "U": "BDD zero to field potential"}
+    if start["source"] == "anchor":
+        checks["n"] = "BDD anchor source n"
+    for key, reason in checks.items():
+        t = tomllib.loads((root / "summary.toml").read_text())
+        f = t["matsubara"]["continuation"]
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            for file in root.glob("bdd_start*"):
+                shutil.copyfile(file, target / file.name)
+            blob = target / f"bdd_start_{key}.bin"
+            data = bytearray(blob.read_bytes())
+            expected = hashlib.sha256(data).hexdigest()
+            scalar = struct.Struct("<d" if t["mode_endian"] == "little" else ">d")
+            scalar.pack_into(data, 0, scalar.unpack_from(data)[0] + 1.)
+            blob.write_bytes(data)
+            index = target / "bdd_start.toml"
+            index.write_text(index.read_text().replace(expected, hashlib.sha256(data).hexdigest()))
+            f["start_sha256"] = f["start_origin_sha256"] = hashlib.sha256(index.read_bytes()).hexdigest()
+            f["zero_transfer"] = tomllib.loads(index.read_text())["zero_transfer"]
+            with pytest.raises(ValueError, match=reason):
+                verify_start(target, t, cfg, measure, files)

@@ -644,8 +644,12 @@ def _read(root, t, cfg, p, measure, count):
         complex_shapes.update(field_complex)
         present = {x.name for x in root.iterdir() if x.name.endswith(".bin")
                    and x.name.startswith(("bdd_", "matsubara_", "contour_"))}
-        _require(present == {key+".bin" for key in real.keys() | complex_shapes.keys()},
-                 "BDD binary file set")
+        blocks = real.keys() | complex_shapes.keys()
+        if "start_sha256" in b["continuation"]:
+            from .equilibrium_bdd_start import START_FILES
+
+            blocks.update(START_FILES)
+        _require(present == {key+".bin" for key in blocks}, "BDD binary file set")
     _require(t["mode_files"].keys() == real.keys() | complex_shapes.keys(), "Matsubara data set")
     files = {}
     for key, shape in (real | complex_shapes).items():

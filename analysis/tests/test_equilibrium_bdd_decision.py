@@ -125,7 +125,8 @@ def test_restart_is_not_a_second_start_and_foreign_control_cannot_transfer():
     assert "restart" in _batch(a, _report("other", origin="stranger"))["missing"]
     assert "second_start" in _batch(a, _report("seed", card="seed", seed=1.))["missing"]
     different = _report("seed", card="seed", seed=1., anchor="y")
-    assert "second_start" not in _batch(a, different)["missing"]
+    # Даже два различных исторических хеша опоры не подтверждают вход поля.
+    assert "second_start" in _batch(a, different)["missing"]
     assert "second_start" in _batch(b, different)["missing"]
 
 

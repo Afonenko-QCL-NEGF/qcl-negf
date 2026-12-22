@@ -48,8 +48,18 @@ function _bdd_field_storage(input,grid,threads=Threads.nthreads(:default))
     # Σ нуля, подготовленный вход, последний вход и полный выход,
     # самоэнергия расширенной оси и центральный интеграл каждого кольца.
     disk = 13mat+24nz+2history+16r^2*k*(n+2guard+1)
+    # Первая подстановка до переноса: вход r,n,p,h,U, две плотности
+    # в координатах, верхняя диагональ и индекс с привязкой к входу.
+    capture = haskey(cfg,"bdd_start")
+    if capture
+        start_work = 32nz*n*k+128nz*k+65536
+        start_disk = 4mat+8nz+start_work
+        memory += start_work
+        disk += start_disk
+    end
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD field exceeds address space"))
-    return (;memory=Int(memory),disk=Int(disk),single_matrix=Int(mat),factor=Int(factor),
+    start = capture ? (;start_work=Int(start_work),start_disk=Int(start_disk)) : (;)
+    return (;memory=Int(memory),disk=Int(disk),start...,single_matrix=Int(mat),factor=Int(factor),
         thread_contacts=Int(contacts),work=Int(work),vertex=Int(vertex),window=Int(window),
         history=Int(history),extension=Int(extended),extended_contacts=Int(extended_contacts))
 end
@@ -144,6 +154,8 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         "checkpoint"=>false,"status"=>"blocked_zero","physical_validation"=>"pending",
         "measure"=>"g_s radial step/(2pi), densities per donor sheet, A/cm2, W/cm2",
         "closure"=>"paired_cauchy","axes"=>"rank,rank,energy,ring")
+    capture_start = haskey(cfg,"bdd_start")
+    capture_start && (b["start_rule"] = cfg["bdd_start"])
     if !hasproperty(out,:contour) || !out.contour.passed || out.status!==:converged
         b["screen"] = _bdd_screen(b)
         return
@@ -170,7 +182,21 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         report["solve_seconds"] = time()-t
         _equilibrium_publish(directory,report)
     end
-    isnothing(initial) || save(initial)
+    if !isnothing(initial)
+        if capture_start
+            b["start_origin_sha256"] = initial.start_origin_sha256
+        else
+            save(initial)
+        end
+    end
+    function zero_record(q)
+        haskey(b,"zero_transfer") && error("repeated BDD zero transfer")
+        b["zero_transfer"] = _bdd_zero_transfer(q)
+    end
+    function start_record(q)
+        _bdd_start!(directory,report,q)
+        isnothing(initial) || save(initial)
+    end
     function progress(q)
         if q.stage===:bridge
             hasproperty(q,:free_zero) || error("отсутствует проверка свободного нуля")
@@ -181,17 +207,19 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
     end
     capture = observe isa _BDDEvidence ?
         (;free_record=(step,state,final)->_bdd_capture!(observe,step,state,final)) : (;)
+    start = capture_start ? (;start_record,zero_record) : (;)
     z = LinkedCore.linked_matsubara_field(thermal.problem,chain,out;
         thermal.thermal_energy,thermal.phonon_energy,stride,steps=cfg["field_steps"],
         seed=cfg["seed_meV"]/(1e3*thermal.energy_eV),max_dress=cfg["max_dress"],
         grid=Symbol(cfg["matsubara_grid"]),free_steps=cfg["free_steps"],
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-        observe=progress,checkpoint=save,restart=initial,capture...)
+        observe=progress,checkpoint=save,restart=initial,start...,capture...)
     b["lower"] = _bdd_lower!(files,directory,z.lower)
     merge!(b,_equilibrium_plain((;z.rule,z.shift,z.voltage,z.status,z.history,z.free_count)))
     b["voltage_mV"] = z.voltage*1e3*thermal.energy_eV
     if hasproperty(z,:state)
         state = z.state
+        capture_start && _bdd_verify_start(directory,report)
         _bdd_save_state!(files,directory,"used",state.used)
         _bdd_save_state!(files,directory,"fresh",state.fresh)
         merge!(b,_equilibrium_plain((;state.charge,state.gauss,state.currents)))
@@ -252,6 +280,10 @@ function _bdd_seal(report;diagnostic=false)
     b = m["continuation"]
     data = Dict(k=>b[k] for k in
         ("mu","potential","rule","shift","stride","closure","lower"))
+    if haskey(report["configuration"],"bdd_start")
+        data["start_rule"] = b["start_rule"]
+        data["start_origin_sha256"] = b["start_origin_sha256"]
+    end
     for (name,_) in _BDD_CONTINUATION_RULES
         data[name] = b[name]
     end
@@ -300,6 +332,9 @@ function _bdd_checkpoint(directory,report;measurement=false)
         b["lower"]["passed"]===true && b["lower"]["free_count"]>=8 &&
         t["mode_endian"]==(Base.ENDIAN_BOM == 0x04030201 ? "little" : "big") ||
         throw(ArgumentError("incomplete or incompatible BDD checkpoint"))
+    get(cfg,"bdd_start",nothing)==get(b,"start_rule",nothing) ||
+        throw(ArgumentError("different BDD first-map rule"))
+    haskey(cfg,"bdd_start") && _bdd_verify_start(root,t)
     spec = _bdd_inputs(report;diagnostic)
     for (name,(T,shape)) in spec
         v = get(t["mode_files"],name,nothing)
@@ -364,5 +399,9 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
     prepared = restart.diagnostic ? nothing : NamedTuple{_BDD_STATE_KEYS}(Tuple(array("bdd_prepared_$(k)") for k in _BDD_STATE_KEYS))
     lower = (;used=array("bdd_lower"),passed=true,free_count=b["lower"]["free_count"],
         history=b["lower"]["history"])
-    return out,(;rule=rule(b["rule"]),shift=b["shift"],out.mu,out.potential,lower,prepared)
+    restored = (;rule=rule(b["rule"]),shift=b["shift"],out.mu,out.potential,lower,prepared)
+    if haskey(b,"start_rule")
+        restored = (;restored...,start_origin_sha256=b["start_origin_sha256"])
+    end
+    return out,restored
 end

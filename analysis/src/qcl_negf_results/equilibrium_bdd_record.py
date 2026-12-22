@@ -196,6 +196,13 @@ def _record(t, cfg, measure, files, field, summary_sha256):
                   observation=dict(mu_meV=f["mu"]*p["E0_eV"]*1e3, potential_meV=u.tolist(),
                                    profile=profile.tolist(), current=currents, charge=r["charge"],
                                    boundary=r["boundary"], power=r["balance"], channels=r["channels"]))
+    if "start_rule" in f:
+        s = field["field_input"]
+        _require(s["rule"] == f["start_rule"] and s["index_sha256"] == f["start_sha256"]
+                 and s["origin_sha256"] == f["start_origin_sha256"]
+                 and s["source"] == ("prepared" if f["resume"] else zero["field_start"]),
+                 "BDD initial reading")
+        result["field_input"] = s
     # Отдельная копия без ссылок в результат чтения, с защитой от случайной подмены полей.
     return dict(json.loads(_encode(result)), record_sha256=_hash(result))
 
@@ -224,6 +231,17 @@ def bind_bdd_report(root: Path, report: dict, *, expected_summary_sha256: str):
         nz = len(measure[0])-1
         files = {"bdd_used_U": _read_modes(root, t, "bdd_used_U", (nz,), real=True),
                  "bdd_frame": _read_modes(root, t, "bdd_frame", (nz, cfg["rank"]), real=True)}
+        f = t["matsubara"]["continuation"]
+        if "start_rule" in f:
+            from .equilibrium_bdd_start import start_keys, verify_start
+
+            start_keys(f, True)
+            shape = cfg["rank"], cfg["rank"], f["rule"]["length"], cfg["rings"]
+            for key, dims in (("bdd_links", (nz-1,)), ("bdd_diagonal", (nz, cfg["rings"])),
+                              ("bdd_lower", shape), ("contour_1_used", shape)):
+                files[key] = _read_modes(root, t, key, dims, real=len(dims) < 4)
+            checked = verify_start(root, t, cfg, measure, files)
+            _require(identical(checked, report["continuation"].get("field_input")), "BDD changed start")
         record = make_bdd_record(t, cfg, measure, files, report["continuation"],
                                  summary_sha256=expected_summary_sha256)
         if "comparison_record" in report or "mass_rule" in t["matsubara"]["continuation"]:

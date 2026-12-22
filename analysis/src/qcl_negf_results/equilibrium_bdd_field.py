@@ -23,6 +23,7 @@ from .equilibrium_bdd_mass import replay_mass
 from .equilibrium_bdd_optical import optical_rule
 from .equilibrium_bdd_replay import replay_field
 from .equilibrium_bdd_screen import check_rule, verify_screen
+from .equilibrium_bdd_start import start_keys, verify_start
 from .equilibrium_bdd_vertex import verify_vertex
 from .equilibrium_bdd_vertex_power import verify_power
 from .equilibrium_bdd_vertex_window import verify_window, window_rule, window_support
@@ -44,7 +45,7 @@ _REQUIRED = {*_INTS, *_REALS, "schema", "study", "roughness", "cells", "fft", "d
 _OPTIONAL = {"gauss_edges", "gauss_orders", "impurity_radial", "angular_depth", "lo_longitudinal",
              "spectral_scatter", "packed_vertices", "packed_kinetics", "poisson_interval", "la_vertex",
              "la_nangle", "la_order", "la_phase_limit", "la_algorithm", "matsubara_compress",
-             "bdd_refinement", "bdd_quadrature"}
+             "bdd_refinement", "bdd_quadrature", "bdd_start"}
 
 
 def _card_options(cfg):
@@ -62,6 +63,7 @@ def _card_options(cfg):
              and cfg["mix"] == .5 and cfg["poisson_mix"] == 1, "BDD grid or solver options")
     _gauss_panels(cfg)
     _require(cfg.get("impurity_radial", "node") in ("node", "cell_pair"), "impurity radial rule")
+    _require(cfg.get("bdd_start", "first-map-v2") == "first-map-v2", "BDD requested first map")
     field_defaults(cfg)
 
 
@@ -123,6 +125,14 @@ def _storage(env, cfg, n, pad, nz, shift, field, *, detailed=False):
             parts = dict(single_matrix=matrices, factor=factor, thread_contacts=contacts,
                          work=work, vertex=vertex, window=window,
                          history=history, extension=extension, extended_contacts=extended)
+    if "bdd_start" in cfg:
+        _require(field.get("start_rule") == cfg["bdd_start"] == "first-map-v2", "BDD required first map")
+    if "start_rule" in field:
+        start_work = 32*nz*n*k+128*nz*k+65536
+        start_disk = 4*matrices+8*nz+start_work
+        parts.update(start_work=start_work, start_disk=start_disk)
+        options = tuple(value+start_work for value in options)
+        disk += start_disk
     _require((not detailed or (parts and "window_rule" in field and "zero_rule" in field))
              and any(identical(env["field_storage"], dict(memory=value, disk=disk, **parts))
                      and value <= env["required_memory_bytes"] for value in options)
@@ -202,6 +212,7 @@ def field_shapes(t, cfg, measure):
         keys.add("checkpoint_sha256")
     elif status == "budget" and "diagnostic_sha256" in f:
         keys.add("diagnostic_sha256")
+    keys.update(start_keys(f, status in _ACTIVE))
     _require(set(f) == keys, "BDD continuation metadata")
     prefixes = ["used", "fresh"] if status in _ACTIVE else []
     if f["checkpoint"]:
@@ -284,6 +295,11 @@ def field_report(root, t, cfg, measure, files, *, restart=None):
     result.update(checkpoint(root, t, cfg, files, restart))
     if f["checkpoint"]:
         result["prepared_minimum_psd"] = _prepared(files, cfg, f)
+    if "start_rule" in f and f["status"] in _ACTIVE:
+        result["field_input"] = verify_start(root, t, cfg, measure, files)
+    else:
+        _require(not (root/"bdd_start.toml").exists() and not any(root.glob("bdd_start_*.bin")),
+                 "BDD unexpected first input")
     return result
 
 

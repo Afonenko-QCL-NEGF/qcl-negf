@@ -8,6 +8,9 @@ rule in ("fixed","adaptive","midpoint") || error("expected fixed, adaptive or mi
 settings = Dict{String,Any}(
     "rings"=>4, "kmax_nm_inv"=>0.4, "max_dress"=>300, "poisson_steps"=>40,
     "la_cutoff_meV"=>19.0, "bdd_periods"=>9, "field_steps"=>1050)
+if rule in ("fixed","midpoint")
+    settings["bdd_start"] = "first-map-v2"
+end
 if rule == "adaptive"
     settings["bdd_quadrature"] = Dict{String,Any}(
         "atol"=>1e-6, "rtol"=>0.01, "max_depth"=>3,

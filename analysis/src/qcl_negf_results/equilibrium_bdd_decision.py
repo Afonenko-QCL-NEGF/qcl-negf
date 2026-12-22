@@ -12,6 +12,7 @@ from .equilibrium_bdd_free import verify_free_field, verify_free_metrics, verify
 from .equilibrium_bdd_history import AMPS, POWER
 from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER
+from .equilibrium_bdd_start import compare_starts
 from .resolution import LIMITS
 
 # Обязательные независимые проверки из research/archive/thursday.md, «Приёмка».
@@ -262,6 +263,7 @@ def _verified(data):
         _require("physical_decision" not in data, "BDD unbound physical decision")
         return None
     _require(isinstance(field, dict) and record["reading_sha256"] == _hash(field), "BDD changed reading")
+    _require(identical(record.get("field_input"), field.get("field_input")), "BDD changed first input")
     verify_free_record(field, record)
     decision = decide_field(field)
     _require(identical(decision, data.get("physical_decision")), "BDD changed physical decision")
@@ -307,6 +309,14 @@ def _direction(axis, a, b):
     return axis in keys and x[keys[axis]] < y[keys[axis]]
 
 
+def _after_zero(data):
+    z = data["continuation"].get("free_zero", {})
+    return (z.get("passed") is True and z.get("field_start") == "fresh" and z.get("anchor_agrees") is True
+            and z.get("integral_agrees") is True and z.get("measured_count") == 5
+            and len(z.get("checked_integrals", ())) == 6 and z.get("numerical_passed") is True
+            and data["comparison_record"]["field_input"]["source"] == "fresh")
+
+
 def decide_controls(reference, trials, pairs):
     """Все контроли относятся к одному исходному отчёту. Ошибка другой ветви его не отвергает."""
     result = _verified(reference)
@@ -339,22 +349,20 @@ def decide_controls(reference, trials, pairs):
             else:
                 missing.discard("restart")
                 entry["measured"] = True
+        elif kind == "same_input" or (kind == "single" and pair["axes"] == ["zero_seed"]):
+            entry["start_difference"] = delta = compare_starts(base, trial)
+            if delta and delta["distinct"]:
+                entry["reproduction"] = _reproduction(pair, base, trial)
+                entry["measured"] = not entry["reproduction"]["disagreement"]
+                if (entry["measured"] and _after_zero(reference) and _after_zero(data)
+                        and not other["confirmed"] and not result["confirmed"]):
+                    missing.discard("second_start")
         elif kind == "single":
             if trial["state_sha256"] in used:
                 continue
             used.add(trial["state_sha256"])
             axis, = pair["axes"]
-            if axis == "zero_seed":
-                # Другой старт нижней линии ещё не доказывает изменения начального X поля.
-                a, b = base.get("anchor_sha256"), trial.get("anchor_sha256")
-                entry["distinct_anchor"] = bool(a and b and a != b and base.get("frame_sha256")
-                                                and base["frame_sha256"] == trial.get("frame_sha256"))
-                if entry["distinct_anchor"]:
-                    entry["reproduction"] = _reproduction(pair, base, trial)
-                    entry["measured"] = not entry["reproduction"]["disagreement"]
-                    if entry["measured"]:
-                        missing.discard("second_start")
-            elif _direction(axis, base, trial):
+            if _direction(axis, base, trial):
                 refinements.add("quadrature" if axis.endswith("_quadrature") else axis)
                 entry["measured"] = True
         # same_input без другого проверенного старта остаётся обычным повтором.

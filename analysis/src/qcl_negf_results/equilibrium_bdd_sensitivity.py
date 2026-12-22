@@ -11,6 +11,7 @@ import numpy as np
 from .equilibrium import _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_record import _digest, _hash
+from .equilibrium_bdd_start import compare_starts
 
 # Ключи, способные изменить численную ось в штатном варианте.
 _K = {"rings", "kmax_nm_inv", "gauss_edges", "gauss_orders"}
@@ -247,6 +248,10 @@ def analyze_bdd_pair(left, right):
                 or trial["checkpoint_sha256"] != source["checkpoint_sha256"]):
             issues.append("restart_origin")
     same_state = a["state_sha256"] == b["state_sha256"]
+    # Идентичный конечный X допустим при двух проверенных разных входах.
+    if (not issues and not equal and (not changed or axes == ["zero_seed"])
+            and (compare_starts(a, b) or {}).get("distinct")):
+        same_state = False
     if changed and (same_state or a["checkpoint_sha256"] == b["checkpoint_sha256"]
                     or (ar and ar == br)):
         issues.append("reused_state")

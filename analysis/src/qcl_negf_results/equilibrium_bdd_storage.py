@@ -108,6 +108,8 @@ def _run_storage(t, layout):
     if "field_steps" in cfg:
         # В check.toml ещё нет continuation. В v2 действуют все три добавки к расходам.
         rules = dict(zero_rule="free-zero-v1", window_rule="vertex-window-v1", mass_rule="extended-line-v1")
+        if "bdd_start" in cfg or "start_work" in env["field_storage"]:
+            rules["start_rule"] = "first-map-v2"
         _storage(env, cfg, layout["working_nodes"], layout["pad"], z, layout["shift"], rules, detailed=True)
         field = out["field_storage"] = env["field_storage"]
         memory += field["memory"]

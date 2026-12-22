@@ -244,6 +244,20 @@ end
         write_card(field)
         blocked = joinpath(directory,"blocked")
         verify = Runner.run_equilibrium(card,blocked;check=true)
+        old = verify["environment"]["field_storage"]
+        @test !haskey(old,"start_work") && !haskey(old,"start_disk")
+        for bad in (merge(cfg,Dict("bdd_start"=>"first-map-v2")),
+                merge(field,Dict("bdd_start"=>true)),merge(field,Dict("bdd_start"=>"first-map-v1")))
+            write_card(bad)
+            @test_throws ArgumentError Runner.run_equilibrium(card,blocked;check=true)
+        end
+        write_card(merge(field,Dict("bdd_start"=>"first-map-v2")))
+        recorded = Runner.run_equilibrium(card,blocked;check=true)
+        marked = recorded["environment"]["field_storage"]
+        @test marked["memory"]-old["memory"]==marked["start_work"]>0
+        @test marked["disk"]-old["disk"]==marked["start_disk"]==
+            4*old["single_matrix"]+8*sum(field["cells"])+marked["start_work"]
+        write_card(field)
         @test verify["configuration"]["field_audit_period"]==1
         @test verify["configuration"]["field_kinetics"]=="direct"
         @test verify["environment"]["field_storage"]["memory"]>0
@@ -252,6 +266,7 @@ end
         first_pass = TOML.parsefile(joinpath(blocked,"summary.toml"))
         start = first_pass["matsubara"]["continuation"]
         @test start["status"]=="blocked_zero" && !start["checkpoint"]
+        @test !haskey(start,"start_rule") && !isfile(joinpath(blocked,"bdd_start.toml"))
         @test start["window_rule"]=="vertex-window-v1"
         @test start["screen_rule"]=="bdd-physical-v1"
         @test start["zero_rule"]=="free-zero-v1"
@@ -489,4 +504,86 @@ end
     end
 end
 
+
+@testset "Переданное состояние нуля и первое измерение поля" begin
+    function example(source)
+        resume = source===:prepared
+        zero = Dict("field_start"=>source===:anchor ? "anchor" : "fresh",
+            "passed"=>source!==:anchor,"history"=>fill(0,source===:anchor ? 0 : 5))
+        b = Dict{String,Any}("resume"=>resume,"mu"=>.1,"start_rule"=>Runner._BDD_START_RULE,
+            "bridge"=>Dict("passed"=>true,"free_zero"=>zero))
+        t = Dict{String,Any}("matsubara"=>Dict("continuation"=>b),
+            "source_identity"=>Dict("core"=>repeat("a",64)),"input_sha256"=>repeat("b",64),
+            "identities"=>Dict("model"=>repeat("c",64)),"mode_endian"=>"little",
+            "passport"=>Dict("E0_eV"=>.1),"mode_files"=>Dict{String,Any}(
+                "bdd_frame"=>Dict("sha256"=>repeat("d",64))),
+            "configuration"=>Dict("cells"=>[2,1],"rank"=>2,"rings"=>2))
+        if resume
+            t["restart_sha256"]=repeat("e",64)
+            b["start_origin_sha256"]=repeat("f",64)
+        end
+        a = ones(ComplexF64,2,2,4,2)
+        x = (;r=a,n=2a,p=3a,h=4a,U=[-.01,0.,.01])
+        other = (;x...,U=x.U .+ .05)
+        z = (;step=length(zero["history"]),anchor=source===:anchor ? x : other,
+            used=x,fresh=source===:fresh ? x : other)
+        b["zero_transfer"]=Runner._bdd_zero_transfer(z)
+        occupied = ones(3,4,2)
+        state = (;used=x,fresh=(;x...,U=2x.U),transfer=(;before=0.,amount=0.,response=0.),
+            errors=(;r_n=1.e-6))
+        if resume
+            for (k,v) in Runner._bdd_start_hashes(x)
+                t["mode_files"]["bdd_prepared_$k"]=Dict("sha256"=>v)
+            end
+        end
+        q = (;source,step=1,mode=resume ? :replay : :prepare,rule=(;length=4),shift=1,
+            input=x,occupied,empty=2occupied,upper=complex.(occupied),state,
+            raw=(;profile=fill(1/3,3),by_ring=fill(1/6,3,2)))
+        return t,b,q
+    end
+    for source in (:anchor,:fresh,:prepared)
+        mktempdir() do root
+            t,b,q=example(source)
+            wrong=(;q...,source=source===:fresh ? :anchor : :fresh)
+            @test_throws ArgumentError Runner._bdd_start!(root,t,wrong)
+            if source!==:prepared
+                wrongx=(;q...,input=(;q.input...,U=2q.input.U))
+                @test_throws ArgumentError Runner._bdd_start!(root,t,wrongx)
+            end
+            @test isempty(readdir(root))
+            Runner._bdd_start!(root,t,q)
+            z=b["zero_transfer"]
+            z["step"]+=1
+            @test_throws ArgumentError Runner._bdd_verify_start(root,t)
+            z["step"]-=1
+            @test_throws ErrorException Runner._bdd_start!(root,t,q)
+            rec=Runner._bdd_verify_start(root,t)
+            @test rec["source"]==string(source)
+            @test length(rec["files"])==8
+            @test rec["used_sha256"]["U"]!=rec["fresh_sha256"]["U"]
+            @test rec["resume"]==(source===:prepared)
+            @test (b["start_origin_sha256"]==b["start_sha256"])==!rec["resume"]
+            b["history"]=[Dict("step"=>1,"mode"=>string(q.mode),"before"=>0.,"amount"=>0.,"r_n"=>1.e-6)]
+            @test Runner._bdd_verify_start(root,t)==rec
+            first(b["history"])["r_n"]=1.e-5
+            @test_throws ArgumentError Runner._bdd_verify_start(root,t)
+            first(b["history"])["r_n"]=1.e-6
+            t["input_sha256"]=repeat("0",64)
+            @test_throws ArgumentError Runner._bdd_verify_start(root,t)
+            t["input_sha256"]=repeat("b",64)
+            for name in keys(rec["files"])
+                path=joinpath(root,name*".bin")
+                bytes=read(path)
+                write(path,bytes[1:end-1])
+                @test_throws ArgumentError Runner._bdd_verify_start(root,t)
+                write(path,bytes)
+            end
+            @test Runner._bdd_verify_start(root,t)==rec
+            open(joinpath(root,"bdd_start.toml"),"a") do io
+                write(io,"\n")
+            end
+            @test_throws ArgumentError Runner._bdd_verify_start(root,t)
+        end
+    end
+end
 end
