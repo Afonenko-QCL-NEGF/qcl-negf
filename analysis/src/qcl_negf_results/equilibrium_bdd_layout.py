@@ -7,13 +7,13 @@ import tomllib
 
 import numpy as np
 
-from .equilibrium import _E, _EPS, _HBAR, _KB, _card, _measure, _require, _unit
+from .equilibrium import _E, _EPS, _HBAR, _KB, _M0, _card, _measure, _require, _unit
 from .equilibrium_bdd_checkpoint import identical, mass_guard, source_identity
 from .equilibrium_bdd_identity import identities
 from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_bdd_quadrature import verify_quadrature
 from .equilibrium_contour import _grid, contour_dimensions
-from .equilibrium_matsubara import _GRIDS, _control_indices, _mesh
+from .equilibrium_matsubara import _GRIDS, _bdd, _control_indices, _mesh
 
 _SCHEMA = "qcl-negf-bdd-layout/v1"
 _V2_SCHEMA = "qcl-negf-bdd-layout/v2"
@@ -67,6 +67,9 @@ def _axes(cfg, p, measure):
     kt = _KB*p["lattice_K"]/(_E*p["E0_eV"])
     ne, na, lo = len(p["energy_meV"]), cfg["angles"], cfg["lo_steps"]
     radial = dict(nodes=np.asarray(p["k_nm_inv"])*scale, weights=wk, measure="k_dk_over_2pi")
+    if 1 in cfg.get("gauss_orders", ()):
+        radial.update(panel_edges_t=np.asarray(cfg["gauss_edges"])*(cfg["kmax_nm_inv"]*scale)**2,
+                      orders=cfg["gauss_orders"], faces_t=4*math.pi*np.r_[0., np.cumsum(wk)])
     qz = dict(method=cfg.get("lo_longitudinal", "axis"))
     if qz["method"] == "axis":
         n, q = cfg["qz_nodes"], cfg["qmax_nm_inv"]*scale
@@ -215,6 +218,7 @@ def verify_layout(t, given, measure, files=None):
     planned = files is None
     keys = {"bdd_layout", "identities", "bdd_applied"} & t.keys()
     if not keys and not planned:
+        _require(1 not in given.get("gauss_orders", ()), "BDD midpoint layout missing")
         return None
     expected = {"bdd_layout", "identities"} if planned else {"bdd_layout", "identities", "bdd_applied"}
     _require(keys == expected, "BDD layout fields "+str(sorted(keys ^ expected)))
@@ -267,6 +271,14 @@ def verify_layout(t, given, measure, files=None):
     applied = dict(rank=cfg["rank"], periods=cfg["bdd_periods"], maximum_mode_loss=p["projection_loss"],
                    nangle=a["nangle"], order=a["order"], la_groups=len(a["emission"]),
                    active_la=a["active"], moment=files["matsubara_moment"])
+    if "faces_t" in axes["k"]:
+        base, _, _, _ = _bdd(p, measure)
+        layers = p["resolved_physics"]["physical"]["layers"]
+        mass = np.repeat([row["transverse_relative_mass"] for row in layers], p["cells"])
+        slope = _HBAR**2/(2*_M0*_E*p["E0_eV"]*p["L0_m"]**2*mass)
+        k = axes["k"]
+        applied["radial"] = dict(base=base, slope=slope, faces=k["faces_t"],
+                                 nodes=k["nodes"], weights=k["weights"])
     if "contour" in t["matsubara"]:
         applied["window"] = _window(t, measure, axes)
         w = applied["window"]

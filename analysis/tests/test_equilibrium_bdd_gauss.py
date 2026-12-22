@@ -13,9 +13,9 @@ from qcl_negf_results.equilibrium_matsubara_sources import _pairs
 
 
 def _analytic(orders):
-    # Независимые формулы на [-1, 1] для порядков 2 и 3.
+    # Независимые формулы на [-1, 1] для порядков 1, 2 и 3.
     d, q = 1/math.sqrt(3), math.sqrt(3/5)
-    rule = {2: ((-d, d), (1., 1.)), 3: ((-q, 0., q), (5/9, 8/9, 5/9))}
+    rule = {1: ((0.,), (2.,)), 2: ((-d, d), (1., 1.)), 3: ((-q, 0., q), (5/9, 8/9, 5/9))}
     edges = [0., 1/36, 1/9, 1/4, 1.]
     x, w = [], []
     for a, b, order in zip(edges[:-1], edges[1:], orders, strict=True):
@@ -25,7 +25,7 @@ def _analytic(orders):
     return edges, orders, np.array(x), np.array(w)
 
 
-@pytest.mark.parametrize("orders", [[2, 2, 2, 3], [3, 3, 3, 3]])
+@pytest.mark.parametrize("orders", [[1, 1, 1, 1], [1, 2, 1, 3], [2, 2, 2, 3], [3, 3, 3, 3]])
 def test_panel_moments_and_first_ring_angles(orders):
     edges, _, x, w = _analytic(orders)
     kmax = .6
@@ -57,7 +57,7 @@ def test_panel_moments_and_first_ring_angles(orders):
     {"gauss_edges": [False, 1.], "gauss_orders": [2]},
     {"gauss_edges": [0., 1.], "gauss_orders": [2.]},
     {"gauss_edges": [0., 1.], "gauss_orders": [3]},
-    {"gauss_edges": [0., .5, 1.], "gauss_orders": [1, 1]},
+    {"gauss_edges": [0., .5, 1.], "gauss_orders": [0, 2]},
     {"gauss_edges": [0., .5], "gauss_orders": [2]},
 ])
 def test_bad_gauss_card(invalid):

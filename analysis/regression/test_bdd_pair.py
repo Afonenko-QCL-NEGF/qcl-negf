@@ -10,7 +10,7 @@ from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan
 from qcl_negf_results.equilibrium_bdd_measurement import verify_measurement
 
 
-@pytest.mark.parametrize("rule", ["fixed", "adaptive"])
+@pytest.mark.parametrize("rule", ["fixed", "adaptive", "midpoint"])
 def test_real_bdd_restart(tmp_path, rule):
     script = Path(__file__).with_name("bdd_pair.jl")
     project = os.environ.get("QCL_NEGF_SOLVER_PROJECT", script.parents[2] / "runner")

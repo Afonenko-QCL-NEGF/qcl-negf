@@ -16,6 +16,13 @@ function _bdd_layout(input,point,report)
         a.order,a.nangle,a.phase_limit,vertex=Symbol(a.vertex),longitudinal=method,
         impurity=Symbol(get(cfg,"impurity_radial","node")),periods=cfg["bdd_periods"],
         stride=get(cfg,"field_stride",0))
+    if 1 in get(cfg,"gauss_orders",())
+        # Грани панели с несколькими узлами и грани ячеек меры различны.
+        cutoff = cfg["kmax_nm_inv"] * (point.s.L₀_m*1e9)
+        k = (;axes.k...,panel_edges_t=cutoff^2 .* cfg["gauss_edges"],
+            orders=cfg["gauss_orders"],faces_t=4π .* [0.;cumsum(axes.k.weights)])
+        axes = (;axes...,k,k_prime=deepcopy(k))
+    end
     dim = report["dimensions"]
     rows = Dict{String,Any}()
     function row(name,requested,derived,applied,unit,stage,reason;source="card")
@@ -127,6 +134,12 @@ function _bdd_applied!(report,chain,thermal)
         chain.periods==a["periods"] && p.r==report["dimensions"]["rank"] &&
         p.v.la.order==order && p.v.la.nangle==angles ||
         throw(ArgumentError("built BDD operators differ from the planned axes"))
+    if haskey(a["k"],"faces_t")
+        q = chain.radial
+        q.faces==a["k"]["faces_t"] && q.nodes==a["k"]["nodes"] && q.weights==p.wk ||
+            throw(ArgumentError("геометрия БДД не совпадает с планом"))
+        applied["radial"] = _equilibrium_plain((;q.base,q.slope,q.faces,q.nodes,q.weights))
+    end
     merge!(applied,_equilibrium_plain((;rank=p.r,chain.periods,chain.maximum_mode_loss,
         nangle=p.v.la.nangle,order=p.v.la.order,la_groups=length(p.v.la.emission),
         active_la=report["passport"]["acoustic"]["active"])))

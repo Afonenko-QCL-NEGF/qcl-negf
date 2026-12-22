@@ -51,7 +51,7 @@ def _gauss_panels(cfg):
              and all(type(v) in (int, float) and math.isfinite(v) for v in edges)
              and edges[0] == 0 and edges[-1] == 1
              and all(a < b for a, b in zip(edges[:-1], edges[1:], strict=True))
-             and all(type(v) is int and v >= 2 for v in orders)
+             and all(type(v) is int and v >= 1 for v in orders)
              and sum(orders) == cfg["rings"], "Gauss panels")
     return edges, orders
 

@@ -4,7 +4,7 @@ import QCLNEGFRunner as Runner
 include("../../runner/test/support/equilibrium_pair.jl")
 
 root, rule = ARGS
-rule in ("fixed","adaptive") || error("expected fixed or adaptive")
+rule in ("fixed","adaptive","midpoint") || error("expected fixed, adaptive or midpoint")
 settings = Dict{String,Any}(
     "rings"=>4, "kmax_nm_inv"=>0.4, "max_dress"=>300, "poisson_steps"=>40,
     "la_cutoff_meV"=>19.0, "bdd_periods"=>9, "field_steps"=>1050)
@@ -15,6 +15,10 @@ if rule == "adaptive"
 else
     settings["angles"] = 64
     settings["qz_nodes"] = 129
+    if rule == "midpoint"
+        settings["gauss_edges"] = [0.,1/36,1/4,25/36,1.]
+        settings["gauss_orders"] = ones(Int,4)
+    end
 end
 card = small_card(root; temperature=300, settings)
 out = joinpath(root,"result")

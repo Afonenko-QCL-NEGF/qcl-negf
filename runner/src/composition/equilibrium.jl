@@ -138,7 +138,7 @@ function _equilibrium_card(path)
     if haskey(cfg,"gauss_edges") || haskey(cfg,"gauss_orders")
         edges,orders = get(cfg,"gauss_edges",nothing),get(cfg,"gauss_orders",nothing)
         edges isa AbstractVector && orders isa AbstractVector &&
-            all(finite_number,edges) && all(x->x isa Int && x>=2,orders) &&
+            all(finite_number,edges) && all(x->x isa Int && x>=1,orders) &&
             length(edges)==length(orders)+1 && !isempty(orders) &&
             sum(big,orders)==nk && first(edges)==0 && last(edges)==1 && all(>(0),diff(edges)) ||
             throw(ArgumentError("Gauss panels must partition [0,1] and their orders must sum to rings"))

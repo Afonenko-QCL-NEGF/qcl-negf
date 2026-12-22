@@ -290,3 +290,8 @@ def test_diagnostic_seal_is_measurement_only(exported, tmp_path):
     f["checkpoint"] = True
     with pytest.raises(ValueError, match="diagnostic scope"):
         checkpoint(*args)
+
+
+def test_midpoint_requires_layout():
+    with pytest.raises(ValueError, match="midpoint layout"):
+        verify_layout({}, {"gauss_orders": [1, 1]}, None, {})
