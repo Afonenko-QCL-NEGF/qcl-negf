@@ -73,3 +73,55 @@ def verify_radial_sources(parent, children, weights, fresh, separate, folded):
         if raw != mean:
             changed.append(key)
     return tuple(changed)
+
+
+def verify_radial_products(rule, stride, energy_scale_eV, products, collision, power, *,
+                           current_atol=1.e-7, power_atol=1.e-9, uniform=False):
+    """Проверить продукты одного источника по энергии до суммирования.
+
+    products[kind][quantity] имеет оси (энергия, родитель). Для сводки
+    по радиусу передайте одну колонку. collision — независимый вектор
+    тока столкновений в А/см², power — его первый момент в Вт/см².
+    uniform означает постоянство источников внутри каждого родителя.
+    """
+    count = rule["length"]
+    _require(type(count) is int and count > 0 and type(rule["first"]) is int
+             and type(stride) is int and abs(stride) < count and type(uniform) is bool,
+             "BDD radial energy axis")
+    for x in (energy_scale_eV, rule["step"], current_atol, power_atol):
+        _require(type(x) in (float, int) and math.isfinite(x) and x > 0, "BDD radial scale")
+    phase = rule["phase"]
+    _require(type(phase) in (float, int) and 0 <= phase < 1, "BDD radial phase")
+    energy = (np.arange(count) + rule["first"] + phase - stride/2)*rule["step"]*energy_scale_eV
+    kinds = ("joint", "separate", "covariance")
+    _require(set(products) == set(kinds) and all(set(products[k]) == {"collision", "power"}
+                                                  for k in kinds), "BDD radial products")
+    shape = np.shape(products["joint"]["collision"])
+    _require(len(shape) == 2 and shape[0] == count and shape[1] > 0, "BDD radial products shape")
+
+    def real_array(value, dims):
+        a = _values(value, dims)
+        _require(a.dtype.kind == "f", "BDD radial real products")
+        return a
+
+    def check(delta, atol, label):
+        _require(np.max(np.abs(delta)) <= atol, "BDD radial " + label)
+
+    c = real_array(collision, (count,))
+    w = real_array(power, ())
+    j, s, d = (real_array(products[k]["collision"], shape) for k in kinds)
+    check(j-s-d, current_atol, "covariance")
+    if uniform:
+        check(d, current_atol, "uniform source")
+    check(j.sum(axis=1)-c, current_atol, "collision")
+    moments = {}
+    for key, values in zip(kinds, (j, s, d), strict=True):
+        m = real_array(products[key]["power"], shape)
+        check(m-energy[:, None]*values, power_atol, "first moment " + key)
+        moments[key] = m
+    check(moments["joint"]-moments["separate"]-moments["covariance"], power_atol, "power covariance")
+    check(moments["joint"].sum()-w, power_atol, "integrated power")
+    check(energy @ c-w, power_atol, "collision power")
+    return dict(covariance_A_cm2=float(d.sum()), covariance_W_cm2=float(moments["covariance"].sum()),
+                covariance_L1_A_cm2=float(np.abs(d).sum()),
+                covariance_L1_W_cm2=float(np.abs(moments["covariance"]).sum()))
