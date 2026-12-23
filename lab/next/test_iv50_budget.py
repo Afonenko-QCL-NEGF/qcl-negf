@@ -32,6 +32,24 @@ class Columns(unittest.TestCase):
 
 
 class EnergyStrips(unittest.TestCase):
+    def test_strip_arrays_keep_all_scalar_energies(self):
+        # Q23 не меняет число координат токов и профилей.
+        n, pad, z, r, k = 1920, 128, 72, 23, 23
+        small, whole = (ib.strip_arrays(n, pad, t, z, r, k) for t in (57, n))
+        self.assertEqual(small["moment_arrays_bytes"], whole["moment_arrays_bytes"])
+        self.assertEqual(small["transfer"], whole["transfer"])
+        for key, rows in (("direct", 313), ("transfer", 511)):
+            window = small[key]
+            self.assertEqual(window["green_bytes"], 4 * 16 * r**2 * rows * k)
+            self.assertEqual(window["diagonal_anti_bytes"], 32 * (2 * z - 1) * rows * k)
+            self.assertEqual(window["density_flow_bytes"], 16 * (2 * z + 1) * rows * k)
+            self.assertEqual(
+                window["window_bytes"], rows * k * (64 * r**2 + 96 * z - 16)
+            )
+        expected = 8 * k * (4 * z + 2 * r**2 + (3 * z + 3) * n)
+        self.assertEqual(small["moments_bytes"], expected)
+        self.assertEqual(ib.strip_arrays(9, 2, 1, z, r, k)["transfer"]["tile"], 8)
+
     def test_exact_input_coverage(self):
         for n, pad in ((131, 128), (1920, 128), (16, 1), (17, 4), (1, 1)):
             for tile in {1, min(n, 57), n, max(1, n // 2)}:
@@ -50,6 +68,35 @@ class EnergyStrips(unittest.TestCase):
         for tile in (0, 132, True, 1.5):
             with self.assertRaises(ValueError):
                 ib.energy_strips(131, 128, tile, 72, 23)
+
+
+class ReplayData(unittest.TestCase):
+    def test_packed_get_and_repeated_full_sources(self):
+        matrix = 16 * 3**2 * 11 * 2
+        packed = (3 * 8 + 16) * 3**2 * 11 * 2
+        width = 8 * 6 * 11 * 2 * 24
+        for batch in (1, 7, 8, 10, 47, 48):
+            with self.subTest(batch=batch):
+                data = ib.replay_data(matrix, 24, 48, batch, width)
+                sizes = [min(batch, 48 - j) for j in range(0, 48, batch)]
+                self.assertEqual(data["last_batch"], sizes[-1])
+                self.assertEqual(data["batches_per_stage"], len(sizes))
+                self.assertEqual(data["dispersion_reads_total_bytes"], len(sizes) * 60 * matrix)
+                self.assertEqual(data["free_injection_reads_bytes"], sum(sizes) * matrix)
+                self.assertEqual(data["initial_pair_reads_bytes"], 24 * matrix)
+                self.assertEqual(data["initial_gamma_write_bytes"], 12 * matrix)
+                restart = 72 * (packed + matrix) + width
+                references = (5 + 6) * 48 * matrix
+                hashes = (12 + 24 + 48) * matrix
+                self.assertEqual(data["check_reads_total_bytes"], restart + references + hashes)
+                self.assertEqual(data["complex_batch_memory_bytes"], 4 * batch * matrix)
+                disk = data["packed_file_scenario"]
+                self.assertEqual(disk["batch_disk_bytes"], max(sizes) * packed)
+                self.assertEqual(disk["writes_bytes"], 2 * sum(sizes) * packed)
+                self.assertEqual(disk["fine_get_bytes"], sum(sizes) * packed)
+                self.assertEqual(disk["free_get_bytes"], 2 * sum(sizes) * packed)
+                self.assertEqual(disk["reads_bytes"], 3 * sum(sizes) * packed)
+                self.assertEqual(disk["extra_hash_reads_bytes"], 0)
 
 
 @unittest.skipUnless(RETURNS, "Укажите QCL_IV50_RETURNS с возвращёнными suite1…suite4")
@@ -146,7 +193,13 @@ class ReturnedPlans(unittest.TestCase):
         data = json.loads(output.getvalue())
         self.assertFalse(data["admission"])
         self.assertFalse(data["rss_measured"])
+        self.assertFalse(data["io_measured"])
         case = data["cases"][0]
+        self.assertEqual(
+            case["batch_replay"]["data"]["dispersion_reads_bytes"]["fine_gamma24"],
+            16 * case["disk_bytes"]["direct_hermitian_gamma24"],
+        )
+        self.assertEqual(case["strip_arrays"]["moments_bytes"], 79329024)
         strips = case["energy_strips"]
         self.assertEqual((strips["strips"], strips["last_tile"]), (34, 39))
         self.assertEqual(strips["input_rows_without_reuse"], 10624)

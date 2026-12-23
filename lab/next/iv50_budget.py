@@ -105,6 +105,84 @@ def energy_strips(n, pad, tile, rank, rings):
     }
 
 
+def strip_arrays(n, pad, tile, z, rank, rings):
+    """Массивы скользящего окна и накопители одной позиции при V = 0."""
+    def window(rows):
+        # _bdd_strip_chain сохраняет green на двух линиях и в двух кинетиках.
+        # У обеих линий есть diagonal, anti, у кинетик есть density, flow.
+        size = (rows + 2 * pad) * rings
+        parts = {
+            "green_bytes": 4 * 16 * rank**2 * size,
+            "diagonal_anti_bytes": 2 * 16 * (2 * z - 1) * size,
+            "density_flow_bytes": 2 * 8 * (2 * z + 1) * size,
+        }
+        return {"tile": rows, "window_bytes": sum(parts.values()), **parts}
+
+    # _bdd_strip_moments сохраняет потоки по всей мере до суммирования.
+    moments = {
+        "profiles": 4 * 8 * z * rings,
+        "mass": 16 * rank**2 * rings,
+        "current_bare": 2 * 8 * (z + 1) * n * rings,
+        "upper": 8 * (z - 1) * n * rings,
+        "rates": 2 * 8 * n * rings,
+    }
+    return {
+        "direct": window(tile),
+        "transfer": window(max(1, min(n, max(256, 2 * pad)) - 1)),
+        "moment_arrays_bytes": moments,
+        "moments_bytes": sum(moments.values()),
+    }
+
+
+def replay_data(matrix, q0, q, batch, width):
+    """Логические обращения к большим матрицам за завершённый повтор полос."""
+    batches = (q + batch - 1) // batch
+    prepared_pair, pair = q0 * matrix, q * matrix
+    gamma24 = prepared_pair // 2
+    # _bdd_batch_store.load! строит дисперсию по всем позициям на каждый
+    # пакет, а _width_batch_injections! читает лишь выбранные позиции.
+    repeated = {
+        "fine_gamma24": batches * gamma24,
+        "free_fine_pair": batches * pair,
+    }
+    # SHA до и после повтора каждой пары, затем по одному проходу
+    # match, emit, norms. В free ещё один match при проверке переноса.
+    checks = {
+        "restart_six_fields": (prepared_pair + pair) * 7 // 2,
+        "restart_prepared_width": width,
+        "initial_gamma_hash": gamma24,  # _equilibrium_binary перечитывает файл.
+        "final_source_hashes": prepared_pair + pair,
+        "strip_reference_hashes": 2 * 2 * pair,
+        "strip_reference_match": 2 * pair,
+        "strip_reference_emit": 2 * pair,
+        "strip_reference_norms": 2 * pair,
+        "strip_reference_transfer": pair,
+    }
+    # Для временного файла три эрмитовых поля и одно комплексное.
+    # Читаем хешируемые байты при первом get, без отдельного прохода.
+    packed = 5 * matrix // 2
+    return {
+        "batches_per_stage": batches,
+        "last_batch": q - (batches - 1) * batch,
+        "dispersion_reads_bytes": repeated,
+        "dispersion_reads_total_bytes": sum(repeated.values()),
+        "free_injection_reads_bytes": pair,
+        "initial_pair_reads_bytes": prepared_pair,
+        "initial_gamma_write_bytes": gamma24,
+        "check_reads_bytes": checks,
+        "check_reads_total_bytes": sum(checks.values()),
+        "complex_batch_memory_bytes": 4 * batch * matrix,
+        "packed_file_scenario": {
+            "batch_disk_bytes": packed * batch,
+            "writes_bytes": 2 * packed * q,
+            "fine_get_bytes": packed * q,
+            "free_get_bytes": 2 * packed * q,
+            "extra_hash_reads_bytes": 0,
+            "reads_bytes": 3 * packed * q,
+        },
+    }
+
+
 def budget(plan, *, batch=1, block=2, workers=1, tile=57):
     """План Runner и расчёт отдельных массивов в последовательных фазах."""
     env, zero = plan["environment"], plan["zero"]
@@ -262,6 +340,7 @@ def budget(plan, *, batch=1, block=2, workers=1, tile=57):
         "parts_bytes": batch_cost,
         "ring_passes_per_stage": k * ((q + batch - 1) // batch),
         "requires_reference": True,
+        "data": replay_data(matrix, q0, q, batch, width),
     }
     mass_phase = retained + mass["memory_bytes"]
     live = {
@@ -332,6 +411,7 @@ def budget(plan, *, batch=1, block=2, workers=1, tile=57):
         "runner": runner,
         "batch_replay": replay,
         "energy_strips": energy_strips(n, pad, tile, r, k),
+        "strip_arrays": strip_arrays(n, pad, tile, z, r, k),
         "disk_bytes": disk,
         "split_storage": split,
         "active_bytes": live,
@@ -411,8 +491,11 @@ def main():
                 "unit": "bytes",
                 "admission": False,
                 "rss_measured": False,
+                "io_measured": False,
                 "notes": [
                     "Оценка численных массивов без Julia, GC, библиотек и буферов ОС.",
+                    "Чтения и записи крупных полей логические. Временный файл рассмотрен отдельно.",
+                    "versions указывает версию исходного плана. Окно и накопители рассчитаны по модели полос.",
                     "Вариант с одной парой требует доказанного точного повтора обоих поколений.",
                     "Раздельные тома требуют проверенной передачи и отдельного резерва для возврата.",
                 ],
