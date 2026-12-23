@@ -4,6 +4,22 @@ import QCLNEGFRunner as Runner
 
 include("../support/equilibrium_pair.jl")
 
+@testset "Сверка Pkg при потере режимов на Windows" begin
+    mktempdir() do root
+        mkdir(joinpath(root,"src"))
+        mkdir(joinpath(root,"empty"))
+        write(joinpath(root,"src.jl"),"v1")
+        write(joinpath(root,"src","test.jl"),"verified")
+        if !Sys.iswindows()
+            tree = Pkg.GitTools.tree_hash(root)
+            @test Runner._bdd_regular_tree(Pkg,root;executable=_->true)==tree
+            write(joinpath(root,"src","test.jl"),"changed")
+            @test Runner._bdd_regular_tree(Pkg,root;executable=_->true)!=tree
+        end
+        @test_throws ArgumentError Runner._bdd_regular_tree(Pkg,root;executable=_->false)
+    end
+end
+
 @testset "Размер и мера окна определяются независимо от края карточки" begin
     mktempdir() do directory
         card = small_card(directory)

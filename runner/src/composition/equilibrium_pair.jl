@@ -1,3 +1,28 @@
+# На Windows в слоте HTCondor Sys.isexecutable может возвращать true
+# даже для Project.toml. Только для такого тома пробуем строгое дерево
+# пакета с обычными файлами. Имена, содержимое и структура сравниваются
+# с тем же git-tree-sha1. Ревизия с исполняемым файлом так не пройдёт.
+function _bdd_regular_tree(pkg,root;executable=Sys.isexecutable)
+    body = IOBuffer()
+    for name in sort(readdir(root);by=s->isdir(joinpath(root,s)) ? s*"/" : s)
+        file = joinpath(root,name)
+        islink(file) && throw(ArgumentError("unexpected Solver symlink"))
+        if isdir(file)
+            hash = _bdd_regular_tree(pkg,file;executable)
+            isnothing(hash) && continue
+            mode = "40000"
+        else
+            isfile(file) && executable(file) || throw(ArgumentError("mixed Solver file modes"))
+            hash = pkg.GitTools.blob_hash(file)
+            mode = "100644"
+        end
+        write(body,mode," ",name,UInt8(0),hash)
+    end
+    len = position(body)
+    len==0 && return nothing
+    return sha1(vcat(codeunits("tree $len\0"),take!(body)))
+end
+
 # Два обычных запуска equilibrium. Никаких альтернативных сборок модели
 # или параметров расчёта для профилирования и повтора.
 function _bdd_versions()
@@ -18,13 +43,21 @@ function _bdd_versions()
     # Скрипт bin/qcl-negf загружает Pkg до активации проекта. В сессии
     # Julia без Pkg не выдаём запись из Manifest за проверенное дерево.
     pkg = get(Base.loaded_modules,Base.PkgId(Base.UUID("44cfe95a-1eb2-52ea-b672-e2afdf69b78f"),"Pkg"),nothing)
+    regular = false
     if !isnothing(pkg)
-        bytes2hex(pkg.GitTools.tree_hash(pkgdir(QCLNEGF)))==tree ||
-            throw(ArgumentError("loaded Solver differs from pinned tree"))
+        root = pkgdir(QCLNEGF)
+        actual = bytes2hex(pkg.GitTools.tree_hash(root))
+        if actual!=tree
+            Sys.iswindows() && bytes2hex(_bdd_regular_tree(pkg,root))==tree ||
+                throw(ArgumentError("loaded Solver differs from pinned tree"))
+            regular = true
+        end
     end
-    return Dict("core_revision"=>revision,"core_git_tree_sha1"=>tree,
+    versions = Dict("core_revision"=>revision,"core_git_tree_sha1"=>tree,
         "tree_verified"=>!isnothing(pkg),"runner"=>_package_revision(@__MODULE__),
         "julia"=>string(VERSION))
+    regular && (versions["tree_method"]="windows-regular-files")
+    return versions
 end
 
 # Процессное время включает потоки Julia и BLAS. Пик RSS накопительный.
