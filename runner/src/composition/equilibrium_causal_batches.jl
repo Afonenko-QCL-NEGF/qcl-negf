@@ -170,7 +170,8 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
             error("changed causal batch index")
         receipt = Dict("process"=>"completed","physical_validation"=>"pending","versions"=>plan["versions"],
             "index_sha256"=>index_hash,"plan_sha256"=>plan_hash,"axes"=>_equilibrium_plain(axes),
-            "gamma24"=>anchors,"stages"=>rows,"environment"=>env,"maxrss_bytes"=>Int(Sys.maxrss()))
+            "gamma24"=>anchors,"stages"=>rows,"environment"=>_equilibrium_plain(env),
+            "maxrss_bytes"=>Int(Sys.maxrss()))
         _equilibrium_publish(dest,receipt)
         return receipt
     end

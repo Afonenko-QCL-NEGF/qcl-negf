@@ -43,6 +43,7 @@ end
 if interface=="local_product" && depth=="0"
     target = joinpath(root,"batches")
     blocks = Runner.replay_causal_batches(card,out,target;batch=10)
+    @assert isequal(TOML.parsefile(joinpath(target,"summary.toml")),blocks)
     @assert blocks["process"]=="completed" && blocks["physical_validation"]=="pending"
     @assert blocks["index_sha256"]==Runner._linked_file_digest(joinpath(out,"summary.toml"))
     @assert blocks["axes"]["disk_bytes"]<filesize(joinpath(out,"fine","bdd_used_h.bin"))
