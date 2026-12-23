@@ -161,6 +161,11 @@ def replay_data(matrix, q0, q, batch, width):
     # Для временного файла три эрмитовых поля и одно комплексное.
     # Читаем хешируемые байты при первом get, без отдельного прохода.
     packed = 5 * matrix // 2
+    # При fresh=:position каждая полоса записывается один раз. Обе
+    # подстановки читают её для match, norms, seal!, у free есть перенос.
+    # Исходные пары для restart и построения следующего шага сохраняются.
+    reference = sum(value for name, value in checks.items() if name.startswith("strip_reference_"))
+    position_reads = {"match": 2 * pair, "norms": 2 * pair, "seal": 2 * pair, "transfer": pair}
     return {
         "batches_per_stage": batches,
         "last_batch": q - (batches - 1) * batch,
@@ -172,6 +177,14 @@ def replay_data(matrix, q0, q, batch, width):
         "check_reads_bytes": checks,
         "check_reads_total_bytes": sum(checks.values()),
         "complex_batch_memory_bytes": 4 * batch * matrix,
+        "fresh_position_scenario": {
+            "position_disk_bytes": matrix,
+            "writes_bytes": 2 * pair,
+            "reads_by_operation_bytes": position_reads,
+            "reads_bytes": sum(position_reads.values()),
+            "replaced_reference_reads_bytes": reference,
+            "check_reads_total_bytes": sum(checks.values()) - reference + sum(position_reads.values()),
+        },
         "packed_file_scenario": {
             "batch_disk_bytes": packed * batch,
             "writes_bytes": 2 * packed * q,

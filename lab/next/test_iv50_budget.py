@@ -97,6 +97,17 @@ class ReplayData(unittest.TestCase):
                 self.assertEqual(disk["free_get_bytes"], 2 * sum(sizes) * packed)
                 self.assertEqual(disk["reads_bytes"], 3 * sum(sizes) * packed)
                 self.assertEqual(disk["extra_hash_reads_bytes"], 0)
+                position = data["fresh_position_scenario"]
+                self.assertEqual(position["position_disk_bytes"], matrix)
+                self.assertEqual(position["writes_bytes"], 2 * 48 * matrix)
+                self.assertEqual(position["reads_bytes"], (3 + 4) * 48 * matrix)
+                self.assertEqual(position["replaced_reference_reads_bytes"], references)
+                self.assertEqual(position["check_reads_total_bytes"], restart + hashes + position["reads_bytes"])
+
+    def test_one_position_in_measured_axes(self):
+        for r, n, k, measured in [(23, 1920, 11, 178759680), (7, 1552, 4, 4867072)]:
+            data = ib.replay_data(16 * r**2 * n * k, 24, 48, 10, 8 * r * (r + 1) // 2 * n * k * 24)
+            self.assertEqual(data["fresh_position_scenario"]["position_disk_bytes"], measured)
 
 
 @unittest.skipUnless(RETURNS, "Укажите QCL_IV50_RETURNS с возвращёнными suite1…suite4")
