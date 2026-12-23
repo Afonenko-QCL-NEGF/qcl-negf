@@ -60,7 +60,7 @@ if depth=="0"
     end
     function replay(folder,observe)
         Runner.replay_causal_batches(card,out,joinpath(root,folder);
-            batch=10,strip=127,observe_strip=observe)
+            batch=10,strip=127,cache=interface=="local_product" ? :disk : :memory,observe_strip=observe)
     end
     try
         replay("partial",interrupt)
@@ -69,6 +69,7 @@ if depth=="0"
         err isa ErrorException && err.msg=="intentional strip interruption" || rethrow()
     end
     @assert !ispath(joinpath(root,"partial","summary.toml"))
+    @assert all(startswith("gamma-24-"),readdir(joinpath(root,"partial")))
     maxima=zeros(5)
     function check(e)
         q=e.optical

@@ -36,13 +36,12 @@ function _bdd_batch_hashes(shape;inputs_only=false)
     return (;add!,finish)
 end
 
-function _bdd_batch_store(directory,prior,axes,parameters,hashes,anchors)
+function _bdd_batch_store(directory,prior,axes,parameters,hashes,anchors;scratch=nothing)
     (;r,n,nk,batch,workers,block) = axes
     (;rule,kT,mu,refine) = parameters
     q = refine ? 24 : 48
-    data = Dict(key=>Array{ComplexF64}(undef,r,r,n,nk,batch) for key in (:n,:p,:r,:h))
-    current = Ref(1:0)
-    function load!(positions)
+    names=(:n,:p,:r,:h)
+    function fill_batch!(save!,positions)
         for k in 1:nk
             W = if refine
                 path = joinpath(directory,"gamma-24-$k.bin")
@@ -54,11 +53,20 @@ function _bdd_batch_store(directory,prior,axes,parameters,hashes,anchors)
             injections = refine ? nothing : (name,j)->prior.get(name,j,k)
             X = LinkedCore.linked_bdd_width_batch(W,rule,positions;kT,mu,previous_mu=prior.mu,
                 refine,injections,workers,block)
-            for key in keys(data)
-                @views data[key][:,:,:,k,1:length(positions)] .= X[key]
+            for key in names,(i,j) in enumerate(positions)
+                save!(key,j,k,view(X[key],:,:,:,i))
             end
         end
-        for (local_j,j) in enumerate(positions),name in keys(data)
+    end
+    isnothing(scratch) || return _bdd_disk_batch(scratch,axes,hashes,fill_batch!)
+    data = Dict(key=>Array{ComplexF64}(undef,r,r,n,nk,batch) for key in names)
+    current = Ref(1:0)
+    function load!(positions)
+        function save!(key,j,k,x)
+            copyto!(view(data[key],:,:,:,k,j-first(positions)+1),x)
+        end
+        fill_batch!(save!,positions)
+        for (local_j,j) in enumerate(positions),name in names
             hashes.add!(name,j,0,view(data[name],:,:,:,:,local_j))
         end
         current[] = positions

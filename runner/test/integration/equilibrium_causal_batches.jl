@@ -24,11 +24,11 @@ const L = R.LinkedCore
             rec = R._equilibrium_binary(directory,"gamma-24-$k",W)
             push!(anchors,rec["sha256"])
         end
-        function onepass(batch,refine)
+        function onepass(batch,refine;scratch=nothing)
             axes = (;r,n,nk,batch,workers=1,block=2)
             params = (;rule,kT,mu,refine)
             hashes = R._bdd_batch_hashes((r,r,n,nk,48))
-            storage = R._bdd_batch_store(directory,prior,axes,params,hashes,anchors)
+            storage = R._bdd_batch_store(directory,prior,axes,params,hashes,anchors;scratch)
             @test_throws ArgumentError storage.get(:h,2,0)
             for j in 1:48
                 x = storage.get(:n,j,0)
@@ -38,6 +38,7 @@ const L = R.LinkedCore
                     @test x[:,:,:,1]==readblock(:fresh_n,j,1)
                     @test y[:,:,:,2]==readblock(:fresh_p,j,2)
                 end
+                @test all(isfinite,storage.get(:h,j,0)) && all(isfinite,storage.get(:r,j,0))
                 storage.put(:fresh_n,j,0,x)
                 storage.put(:fresh_p,j,0,y)
             end
@@ -45,6 +46,27 @@ const L = R.LinkedCore
         end
         @test onepass(48,true)==onepass(13,true)
         @test onepass(48,false)==onepass(13,false)
+        mktemp(directory) do _,io
+            for refine in (false,true)
+                @test onepass(13,refine;scratch=io)==onepass(13,refine)
+                @test filesize(io)==40r^2*n*nk*9
+            end
+            axes=(;r,n,nk,batch=1,workers=1,block=2)
+            hashes=R._bdd_batch_hashes((r,r,n,nk,48);inputs_only=true)
+            incomplete=R._bdd_disk_batch(io,axes,hashes,(f,x)->nothing)
+            @test_throws ArgumentError incomplete.get(:n,1,0)
+            params=(;rule,kT,mu,refine=false)
+            store=R._bdd_batch_store(directory,prior,axes,params,hashes,anchors;scratch=io)
+            @test_throws ArgumentError store.get(:n,0,0)
+            store.get(:n,1,0)
+            @test_throws ArgumentError store.get(:n,2,0)
+            seekstart(io)
+            b=read(io,UInt8)
+            seekstart(io)
+            write(io,xor(b,0x01))
+            flush(io)
+            @test_throws ArgumentError store.get(:n,1,0)
+        end
         reverse!(anchors)
         @test_throws ArgumentError onepass(48,true)
         h = R._bdd_batch_hashes((r,r,n,nk,48))

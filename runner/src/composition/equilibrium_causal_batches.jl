@@ -1,6 +1,6 @@
 # Повтор при фиксированных корнях для сверки с завершённым прямым расчётом.
 # Не добавляет шагов, не меняет допуск и не перезаписывает исходные файлы.
-function _bdd_batch_plan(plan,row,batch,workers,block)
+function _bdd_batch_plan(plan,row,batch,workers,block;cache=:memory)
     cfg = plan["configuration"]
     r,n,nk = cfg["rank"],row["rule"]["length"],cfg["rings"]
     all(x->x isa Int && x>0,(r,n,nk,batch,workers,block)) &&
@@ -28,7 +28,15 @@ function _bdd_batch_plan(plan,row,batch,workers,block)
     overhead>=0 && overhead+s["memory"]==st["memory_bytes"] ||
         throw(ArgumentError("inconsistent causal batch memory"))
     memory = overhead+s["memory"]-s["kernels"]+extra
+    cache in (:memory,:disk) || throw(ArgumentError("invalid BDD batch cache"))
     disk = 12one + 2^20
+    # Для дискового пакета оставляем прежний запас памяти до измерения
+    # полного прохода. Файл живёт только до завершения одной подстановки.
+    if cache===:disk
+        scratch=5one*batch÷2
+        return (;r,n,nk,batch,workers,block,memory_bytes=Int(memory),
+            disk_bytes=Int(disk+scratch),scratch_bytes=Int(scratch))
+    end
     return (;r,n,nk,batch,workers,block,memory_bytes=Int(memory),disk_bytes=Int(disk))
 end
 
@@ -90,7 +98,7 @@ function _bdd_batch_return(state,axes,storage,rule,U,mu,free;strip=0)
 end
 
 """
-    replay_causal_batches(card, zero, directory; batch=1, workers=Threads.nthreads(:default), block=2, strip=0, observe_strip=identity)
+    replay_causal_batches(card, zero, directory; batch=1, workers=Threads.nthreads(:default), block=2, strip=0, cache=:memory, observe_strip=identity)
 
 Диагностический повтор двух последних подстановок завершённого нуля
 при сохранённых U, μ. Сверяет все шесть полей с исходными хешами без
@@ -103,9 +111,13 @@ end
 вызывается `observe_strip((;stage,j,rows,key,k,optical))`. При прерывании
 сводка не публикуется. Повторный запуск в новом каталоге восстанавливает
 вход из исходного нуля, частичные полосы не используются.
+
+При `cache=:disk` текущий пакет из трёх эрмитовых полей и верхней линии
+находится во временном файле в выходном каталоге. При каждом чтении
+сверяется SHA-256 кольца. Обычный режим `cache=:memory` сохраняет пакет в ОЗУ.
 """
 function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthreads(:default),
-        block=2,strip=0,observe_strip=identity)
+        block=2,strip=0,cache=:memory,observe_strip=identity)
     root,dest = abspath(zero),abspath(directory)
     isdir(root) && !islink(root) && !ispath(dest) && !islink(dest) ||
         throw(ArgumentError("invalid causal batch directories"))
@@ -117,7 +129,7 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
         plan["versions"]==_bdd_versions() && plan["versions"]["tree_verified"] ||
         throw(ArgumentError("incomplete or incompatible causal zero"))
     prepared,fine,free = map(k->_bdd_batch_row(root,index,plan,k),("prepared","fine","free"))
-    axes = _bdd_batch_plan(plan,free,batch,workers,block)
+    axes = _bdd_batch_plan(plan,free,batch,workers,block;cache)
     strip isa Int && 0<=strip<axes.n || throw(ArgumentError("invalid BDD strip width"))
     return _with_execution_threads() do
         env = _admit_execution_resources(;axes.memory_bytes,axes.disk_bytes,
@@ -164,13 +176,16 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
                 (refine || (U==prior.U && mu==prior.mu)) || error("changed BDD batch root")
             parameters = (;rule,kT=thermal.thermal_energy,mu,refine)
             hashes = _bdd_batch_hashes((r,r,n,nk,48);inputs_only=strip>0)
-            storage = _bdd_batch_store(dest,prior,axes,parameters,hashes,anchors)
-            io = iszero(strip) ? storage : _bdd_strip_store(storage,joinpath(root,dst),
-                row,axes,strip,dst,observe_strip)
-            timed = @timed _bdd_batch_return(state,axes,io,rule,U,mu,!refine;strip)
+            function run_batch(scratch)
+                storage = _bdd_batch_store(dest,prior,axes,parameters,hashes,anchors;scratch)
+                io = iszero(strip) ? storage : _bdd_strip_store(storage,joinpath(root,dst),
+                    row,axes,strip,dst,observe_strip)
+                run = @timed _bdd_batch_return(state,axes,io,rule,U,mu,!refine;strip)
+                return run,iszero(strip) ? nothing : io.finish()
+            end
+            timed,done = cache===:disk ? mktemp((_,f)->run_batch(f),dest) : run_batch(nothing)
             verified = Dict{String,String}()
             if strip>0
-                done=io.finish()
                 strips[dst]=done.record
                 verified=done.original
             end

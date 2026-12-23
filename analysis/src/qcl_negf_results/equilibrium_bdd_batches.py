@@ -35,8 +35,11 @@ def _resources(plan, axes, env):
     memory = (free["memory_bytes"]-free["storage"]["kernels"] + max(buffers(24), buffers(48))
               + (4*batch+2)*matrix + (4*batch+30)*(matrix//k))
     disk = 12*matrix+2**20
-    _require(identical(axes, {"r": r, "n": n, "nk": k, "batch": batch, "block": block, "workers": workers,
-                                  "memory_bytes": memory, "disk_bytes": disk}), "BDD batch axes")
+    expected = {"r": r, "n": n, "nk": k, "batch": batch, "block": block, "workers": workers}
+    if "scratch_bytes" in axes:
+        expected["scratch_bytes"] = 5*matrix*batch//2
+        disk += expected["scratch_bytes"]
+    _require(identical(axes, expected | {"memory_bytes": memory, "disk_bytes": disk}), "BDD batch axes")
     _require(identical(env["required_memory_bytes"], memory) and identical(env["required_disk_bytes"], disk)
              and identical(env["julia_threads"], threads) and memory <= env["additional_safe_bytes"]
              and disk <= env["available_disk_bytes"], "BDD batch budget")

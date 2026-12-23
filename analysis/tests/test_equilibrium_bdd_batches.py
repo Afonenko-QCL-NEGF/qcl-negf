@@ -15,6 +15,15 @@ def test_replay_budget():
            "available_disk_bytes": axes["disk_bytes"], "additional_safe_bytes": axes["memory_bytes"],
            "julia_threads": 2}
     batches._resources(plan, axes, env)
+    scratch = 40*7**2*1552*4*8
+    disk = axes["disk_bytes"]+scratch
+    expected = axes | {"disk_bytes": disk, "scratch_bytes": scratch}
+    reserved = env | {"available_disk_bytes": disk, "required_disk_bytes": disk}
+    batches._resources(plan, expected, reserved)
+    with pytest.raises(ValueError):
+        batches._resources(plan, expected | {"scratch_bytes": scratch-1}, reserved)
+    with pytest.raises(ValueError):
+        batches._resources(plan, expected, env)
     for key in ("r", "nk", "n", "memory_bytes", "disk_bytes", "batch", "workers", "block"):
         with pytest.raises(ValueError):
             batches._resources(plan, axes | {key: axes[key]+1}, env)
