@@ -79,7 +79,33 @@ def column_work(n, rank, block, workers, refine=False):
     )
 
 
-def budget(plan, *, batch=1, block=2, workers=1):
+def energy_strips(n, pad, tile, rank, rings):
+    """Цена перекрытия для одного поля на одной позиции со всеми кольцами.
+
+    Полоса [a,b) читает [a,b+2*pad) в нумерации расширенного входа.
+    У соседей общие 2*pad строк даже при tile < pad и неполном хвосте.
+    Сохранение этих строк позволяет вычислить каждую строку лишь раз.
+    """
+    require(
+        all(type(x) is int and x > 0 for x in (n, pad, tile, rank, rings))
+        and tile <= n,
+        "оси энергетической полосы",
+    )
+    count = (n + tile - 1) // tile
+    row_bytes = 16 * rank**2 * rings
+    return {
+        "tile": tile,
+        "strips": count,
+        "last_tile": n - (count - 1) * tile,
+        "overlap_rows": 2 * pad if count > 1 else 0,
+        "input_rows_without_reuse": n + count * 2 * pad,
+        "input_rows_with_reuse": n + 2 * pad,
+        "full_field_bytes": (n + 2 * pad) * row_bytes,
+        "strip_field_bytes": (tile + 2 * pad) * row_bytes,
+    }
+
+
+def budget(plan, *, batch=1, block=2, workers=1, tile=57):
     """План Runner и расчёт отдельных массивов в последовательных фазах."""
     env, zero = plan["environment"], plan["zero"]
     stages, dim = zero["stages"], plan["dimensions"]
@@ -305,6 +331,7 @@ def budget(plan, *, batch=1, block=2, workers=1):
         },
         "runner": runner,
         "batch_replay": replay,
+        "energy_strips": energy_strips(n, pad, tile, r, k),
         "disk_bytes": disk,
         "split_storage": split,
         "active_bytes": live,
@@ -362,13 +389,14 @@ def main():
     )
     parser.add_argument("--block", type=int, default=2, help="пар на блок Коши")
     parser.add_argument("--workers", type=int, default=1, help="потоков на ядро Коши")
+    parser.add_argument("--tile", type=int, default=57, help="внутренних строк в энергетической полосе")
     parser.add_argument(
         "--table", action="store_true", help="краткая таблица вместо JSON"
     )
     args = parser.parse_args()
     try:
         cases = [
-            estimate(path, batch=args.batch, block=args.block, workers=args.workers)
+            estimate(path, batch=args.batch, block=args.block, workers=args.workers, tile=args.tile)
             for path in args.plans
         ]
     except (ValueError, KeyError, TypeError, OSError) as exc:

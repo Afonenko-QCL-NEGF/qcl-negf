@@ -31,6 +31,27 @@ class Columns(unittest.TestCase):
         self.assertEqual(ib.column_work(16, 3, 7, 1), ib.column_work(16, 3, 6, 1))
 
 
+class EnergyStrips(unittest.TestCase):
+    def test_exact_input_coverage(self):
+        for n, pad in ((131, 128), (1920, 128), (16, 1), (17, 4), (1, 1)):
+            for tile in {1, min(n, 57), n, max(1, n // 2)}:
+                report = ib.energy_strips(n, pad, tile, 72, 23)
+                ranges = [range(i, min(i + tile, n) + 2 * pad) for i in range(0, n, tile)]
+                kept, new = set(), []
+                for rows in ranges:
+                    new.extend(e for e in rows if e not in kept)
+                    kept = set(rows)
+                self.assertEqual(new, list(range(n + 2 * pad)))
+                self.assertEqual(report["input_rows_with_reuse"], len(new))
+                self.assertEqual(report["input_rows_without_reuse"], sum(map(len, ranges)))
+                self.assertEqual(report["last_tile"], len(ranges[-1]) - 2 * pad)
+                self.assertEqual(report["strip_field_bytes"], 16 * 72**2 * 23 * max(map(len, ranges)))
+                self.assertEqual(report["full_field_bytes"], 16 * 72**2 * 23 * len(new))
+        for tile in (0, 132, True, 1.5):
+            with self.assertRaises(ValueError):
+                ib.energy_strips(131, 128, tile, 72, 23)
+
+
 @unittest.skipUnless(RETURNS, "Укажите QCL_IV50_RETURNS с возвращёнными suite1…suite4")
 class ReturnedPlans(unittest.TestCase):
     @classmethod
@@ -126,6 +147,12 @@ class ReturnedPlans(unittest.TestCase):
         self.assertFalse(data["admission"])
         self.assertFalse(data["rss_measured"])
         case = data["cases"][0]
+        strips = case["energy_strips"]
+        self.assertEqual((strips["strips"], strips["last_tile"]), (34, 39))
+        self.assertEqual(strips["input_rows_without_reuse"], 10624)
+        self.assertEqual(strips["input_rows_with_reuse"], 2176)
+        self.assertEqual(strips["full_field_bytes"], case["components_bytes"]["padded"])
+        self.assertEqual(ib.budget(self.plans[0], tile=1920)["runner"], case["runner"])
         self.assertEqual(case["split_storage"]["batches"], 16)
         self.assertEqual(
             case["analysis_arrays_bytes"]["ring_comparison"],
