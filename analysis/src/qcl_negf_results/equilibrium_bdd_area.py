@@ -181,6 +181,13 @@ def area_lines(t, earlier, used):
     # симметричны относительно прежнего центра. Высоту переводим в
     # те же единицы. В подынтегральном выражении PV вычисляет _half.
     refine = t["causal"].get("area_refine", False)
+    uniform = repeated and t["causal"].get("area_rule") == "midpoint"
+    if uniform and not refine:
+        # Вся равномерная сетка образует одну цепочку с шагом ΔE/q.
+        # Индекс исходной энергии и позиции объединяем только внутри кольца.
+        q = len(target)
+        n, height = n*q, height*q
+        source, target = np.array([0.]), np.array([0.])
     if refine:
         _require(repeated and earlier["n"].shape[-1]*2 == len(target), "BDD previous area dimension")
         q = earlier["n"].shape[-1]
@@ -197,7 +204,7 @@ def area_lines(t, earlier, used):
             return a.transpose(2, 3, 0, 1)
 
         if "prepare_steps" in t["causal"]:
-            old = unpack_width(earlier["prepared_width"], n, len(source), used["n"].shape[0], k)
+            old = unpack_width(earlier["prepared_width"], t["rule"]["length"], len(t["nodes"]), used["n"].shape[0], k)
         else:
             old = np.ascontiguousarray(read(earlier, "n")+read(earlier, "p"))
         if "width_mix" in t["causal"]:
@@ -206,13 +213,13 @@ def area_lines(t, earlier, used):
             old *= alpha
             for key in ("n", "p"):
                 old += (1-alpha)*read(earlier["previous"], key)
-        if refine:
+        if uniform or refine:
             old = old.reshape(n, 1, *old.shape[-2:])
         parts, scales = _derivatives(old, source, stencil, t["causal"].get("limiter", "dyadic"))
         limited.append(int(np.count_nonzero(scales < 1)))
         row = {}
         def compare(a, b):
-            if refine:
+            if uniform or refine:
                 b = b.reshape(a.shape)
             diff = _relative(a.transpose(2, 3, 0, 1), b.transpose(2, 3, 0, 1))
             return float(diff.max())

@@ -1,0 +1,39 @@
+using Pkg, TOML, YAML
+import QCLNEGFRunner as Runner
+include("../../runner/test/support/equilibrium_pair.jl")
+
+root, interface, depth = ARGS
+settings = Dict{String,Any}(
+    "rings"=>4, "kmax_nm_inv"=>0.4, "max_dress"=>300, "poisson_steps"=>40,
+    "la_cutoff_meV"=>19.0, "bdd_periods"=>9, "field_steps"=>1050, "bdd_start"=>"first-map-v2",
+    "angles"=>64, "qz_nodes"=>129, "gauss_edges"=>[0.,1/36,1/4,25/36,1.],
+    "gauss_orders"=>ones(Int,4), "bdd_coordinates"=>true, "bdd_interface"=>interface)
+card = small_card(root;temperature=300,settings)
+out = joinpath(root,"zero")
+options = ["equilibrium-causal-zero",card,out,"--prepare-history",depth]
+open(joinpath(root,"plan.toml"),"w") do io
+    redirect_stdout(io) do
+        @assert iszero(Runner.main([options...,"--check","true"]))
+    end
+end
+@assert !ispath(out)
+@assert iszero(Runner.main(options))
+index = TOML.parsefile(joinpath(out,"summary.toml"))
+@assert index["process"]=="completed" && index["replayed"]
+@assert TOML.parsefile(joinpath(out,"check.toml"))["zero"]==TOML.parsefile(joinpath(root,"plan.toml"))["zero"]
+# Повтор с полными матрицами на диске из того же поколения, без смешивания.
+dense = Runner.causal_equilibrium_step(card,joinpath(out,"seed"),joinpath(root,"dense");
+    restart=joinpath(out,"fine"),subdivisions=2,interpolation=:hermite5,limiter=:continuous,
+    area_rule=:midpoint,area_order=24,area_stencil=7,mode=:free,packed_area=false)
+free = TOML.parsefile(joinpath(out,"free","summary.toml"))
+for key in ("metrics","currents","transfer","used_mu","fresh_mu","previous_sha256","nodes")
+    @assert isequal(dense[key],free[key])
+end
+shape = Tuple(dense["mode_files"]["bdd_fresh_n"]["shape"])
+readfull = Runner._bdd_area_store(joinpath(root,"dense"),shape;previous=true,mixed=true)
+readpack = Runner._bdd_area_store(joinpath(out,"free"),shape;previous=true,packed=true,mixed=true)
+for j in 1:48, k in 1:4
+    for name in (:n,:p,:fresh_n,:fresh_p)
+        @assert readfull(name,j,k)==readpack(name,j,k)
+    end
+end

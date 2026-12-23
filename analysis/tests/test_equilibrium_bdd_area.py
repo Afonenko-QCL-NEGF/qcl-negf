@@ -194,3 +194,15 @@ def test_energy_area_doubled_midpoints():
     used["n"][0, 0, 3, 0, 4] += .001
     with pytest.raises(ValueError, match="Cauchy"):
         area_lines(t, earlier, used)
+
+
+def test_uniform_cauchy_blocks_match_full_rule():
+    n, q = 6, 4
+    x = (np.arange(q)+.5)/q-.5
+    width = np.linspace(.2, 1., n*q).reshape(n, q, 1, 1)
+    original, _ = _derivatives(width, x, 7, "continuous")
+    single, _ = _derivatives(width.reshape(-1, 1, 1, 1), np.array([0.]), 7, "continuous")
+    for height in (0., 1.25):
+        direct = _line(original, _kernel(n, x, x, height))
+        actual = _line(single, _kernel(n*q, np.array([0.]), np.array([0.]), q*height))
+        np.testing.assert_allclose(actual.reshape(direct.shape), direct, rtol=1e-10, atol=1e-12)
