@@ -11,6 +11,7 @@ include("equilibrium_replay.jl")
 include("equilibrium_causal.jl")
 include("equilibrium_causal_zero.jl")
 include("equilibrium_causal_batch_cache.jl")
+include("equilibrium_causal_position.jl")
 include("equilibrium_causal_batch_store.jl")
 include("equilibrium_causal_batches.jl")
 

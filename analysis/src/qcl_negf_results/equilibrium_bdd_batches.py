@@ -39,6 +39,9 @@ def _resources(plan, axes, env):
     if "scratch_bytes" in axes:
         expected["scratch_bytes"] = 5*matrix*batch//2
         disk += expected["scratch_bytes"]
+    if "position_bytes" in axes:
+        expected["position_bytes"] = matrix
+        disk += matrix
     _require(identical(axes, expected | {"memory_bytes": memory, "disk_bytes": disk}), "BDD batch axes")
     _require(identical(env["required_memory_bytes"], memory) and identical(env["required_disk_bytes"], disk)
              and identical(env["julia_threads"], threads) and memory <= env["additional_safe_bytes"]
@@ -105,6 +108,7 @@ def verify_causal_batches(zero, directory):
                  and record["index_sha256"] == index_sha and record["plan_sha256"] == plan_sha
                  and identical(record["versions"], plan["versions"]) and plan["versions"]["tree_verified"] is True
                  and type(record["maxrss_bytes"]) is int and record["maxrss_bytes"] > 0, "BDD batch identity")
+        _require("position_bytes" not in record["axes"] or "strips" in record, "BDD position without strips")
         _resources(plan, record["axes"], record["environment"])
         stages = record["stages"]
         _require(stages.keys() == {"fine", "free"}, "BDD batch stages")

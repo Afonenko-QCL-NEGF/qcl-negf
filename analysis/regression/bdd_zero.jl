@@ -60,7 +60,8 @@ if depth=="0"
     end
     function replay(folder,observe)
         Runner.replay_causal_batches(card,out,joinpath(root,folder);
-            batch=10,strip=127,cache=interface=="local_product" ? :disk : :memory,observe_strip=observe)
+            batch=10,strip=127,fresh=interface=="local_product" ? :position : :reference,
+            cache=interface=="local_product" ? :disk : :memory,observe_strip=observe)
     end
     try
         replay("partial",interrupt)

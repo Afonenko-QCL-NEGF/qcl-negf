@@ -73,4 +73,57 @@ const L = R.LinkedCore
         @test_throws ArgumentError h.finish()
     end
 end
+
+@testset "Свежие инжекции из одной позиции без каталога эталона" begin
+    r,n,nk,tile=2,12,2,5
+    axes=(;r,n,nk)
+    function source(j,rows)
+        a=[(t+j+0.1k)*v for v in ComplexF64[1,.1im,-.1im,2],t in rows,k in 1:nk]
+        x=reshape(a,r,r,length(rows),nk)
+        return (;n=x,p=2x)
+    end
+    function record(scale)
+        data=cat((source(j,1:n).n for j in 1:48)...;dims=5)
+        packed=L.linked_bdd_pack!(similar(data,Float64),scale*data)
+        return Dict("element"=>"Float64","shape"=>collect(size(packed)),"sha256"=>R._field_digest(packed))
+    end
+    row=Dict("mode_files"=>Dict("bdd_fresh_n"=>record(1),"bdd_fresh_p"=>record(2)),
+        "rule"=>Dict("pad"=>2))
+    mktemp() do _,io
+        out=R._bdd_fresh_position(io,axes,tile)
+        store=R._bdd_strip_store((;get=identity),nothing,row,axes,tile,"free",identity;output=out)
+        @test_throws ArgumentError store.reference(1,1:5,1)
+        @test_throws ArgumentError store.capture(2,1:5,source(2,1:5))
+        for j in 1:48
+            for i in 1:tile:n
+                rows=i:min(n,i+tile-1)
+                fresh=source(j,rows)
+                store.capture(j,rows,fresh)
+                store.emit(j,rows,fresh,(;passed=true))
+                @test_throws ArgumentError store.capture(j,rows,fresh)
+            end
+            @test filesize(io)==16r^2*n*nk
+            @test_throws ArgumentError store.reference(j-1,1:1,1)
+            @test store.reference(j,3:11,2).p==source(j,3:11).p[:,:,:,2]
+        end
+        result=store.finish()
+        @test result.record["count"]==144
+        @test result.original==Dict(k=>v["sha256"] for (k,v) in row["mode_files"])
+        @test_throws ArgumentError store.finish()
+    end
+    mktemp() do _,io
+        out=R._bdd_fresh_position(io,axes,tile;positions=1:1)
+        @test_throws ArgumentError out.finish()
+        for i in 1:tile:n
+            rows=i:min(n,i+tile-1)
+            out.capture(1,rows,source(1,rows))
+        end
+        seekstart(io)
+        b=read(io,UInt8)
+        seekstart(io)
+        write(io,xor(b,0x01))
+        flush(io)
+        @test_throws ArgumentError out.finish()
+    end
+end
 end

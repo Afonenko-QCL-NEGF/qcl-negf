@@ -98,7 +98,7 @@ function _bdd_batch_return(state,axes,storage,rule,U,mu,free;strip=0)
 end
 
 """
-    replay_causal_batches(card, zero, directory; batch=1, workers=Threads.nthreads(:default), block=2, strip=0, cache=:memory, observe_strip=identity)
+    replay_causal_batches(card, zero, directory; batch=1, workers=Threads.nthreads(:default), block=2, strip=0, cache=:memory, fresh=:reference, observe_strip=identity)
 
 Диагностический повтор двух последних подстановок завершённого нуля
 при сохранённых U, μ. Сверяет все шесть полей с исходными хешами без
@@ -107,17 +107,22 @@ end
 самосогласование, физический статус остаётся `pending`.
 
 При `0 < strip < n` размер полосы указан в энергетических ячейках.
-Инжекции сверяются с закрытым поколением по полосам. На каждом блоке
+По умолчанию инжекции сверяются с закрытым поколением по полосам. На каждом блоке
 вызывается `observe_strip((;stage,j,rows,key,k,optical))`. При прерывании
 сводка не публикуется. Повторный запуск в новом каталоге восстанавливает
 вход из исходного нуля, частичные полосы не используются.
+
+При `fresh=:position` Solver сначала выдаёт каждую новую полосу. Для
+проверки записи, норм и переноса читается одна временная позиция.
+Обычные хеши обеих инжекций сверяются со сводкой прямого расчёта.
+Предыдущее поколение по-прежнему необходимо для следующей подстановки.
 
 При `cache=:disk` текущий пакет из трёх эрмитовых полей и верхней линии
 находится во временном файле в выходном каталоге. При каждом чтении
 сверяется SHA-256 кольца. Обычный режим `cache=:memory` сохраняет пакет в ОЗУ.
 """
 function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthreads(:default),
-        block=2,strip=0,cache=:memory,observe_strip=identity)
+        block=2,strip=0,cache=:memory,fresh=:reference,observe_strip=identity)
     root,dest = abspath(zero),abspath(directory)
     isdir(root) && !islink(root) && !ispath(dest) && !islink(dest) ||
         throw(ArgumentError("invalid causal batch directories"))
@@ -131,6 +136,12 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
     prepared,fine,free = map(k->_bdd_batch_row(root,index,plan,k),("prepared","fine","free"))
     axes = _bdd_batch_plan(plan,free,batch,workers,block;cache)
     strip isa Int && 0<=strip<axes.n || throw(ArgumentError("invalid BDD strip width"))
+    fresh in (:reference,:position) && (fresh===:reference || strip>0) ||
+        throw(ArgumentError("invalid BDD fresh storage"))
+    if fresh===:position
+        position_bytes=Base.checked_mul(16,axes.r,axes.r,axes.n,axes.nk)
+        axes=(;axes...,position_bytes,disk_bytes=Base.checked_add(axes.disk_bytes,position_bytes))
+    end
     return _with_execution_threads() do
         env = _admit_execution_resources(;axes.memory_bytes,axes.disk_bytes,
             directory=_linked_output_directory(dest))
@@ -178,10 +189,16 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
             hashes = _bdd_batch_hashes((r,r,n,nk,48);inputs_only=strip>0)
             function run_batch(scratch)
                 storage = _bdd_batch_store(dest,prior,axes,parameters,hashes,anchors;scratch)
-                io = iszero(strip) ? storage : _bdd_strip_store(storage,joinpath(root,dst),
-                    row,axes,strip,dst,observe_strip)
-                run = @timed _bdd_batch_return(state,axes,io,rule,U,mu,!refine;strip)
-                return run,iszero(strip) ? nothing : io.finish()
+                function execute(output)
+                    io = iszero(strip) ? storage : _bdd_strip_store(storage,joinpath(root,dst),
+                        row,axes,strip,dst,observe_strip;output)
+                    run = @timed _bdd_batch_return(state,axes,io,rule,U,mu,!refine;strip)
+                    return run,iszero(strip) ? nothing : io.finish()
+                end
+                fresh===:reference && return execute(nothing)
+                return mktemp(dest) do _,file
+                    execute(_bdd_fresh_position(file,axes,strip))
+                end
             end
             timed,done = cache===:disk ? mktemp((_,f)->run_batch(f),dest) : run_batch(nothing)
             verified = Dict{String,String}()

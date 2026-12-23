@@ -83,22 +83,27 @@ function _bdd_batch_store(directory,prior,axes,parameters,hashes,anchors;scratch
     return (;get=readblock,put=hashes.add!)
 end
 
-# Матрицы сохраняет только исходное поколение. Последовательность байтов
-# повтора имеет другой порядок (позиция, полоса, имя, кольцо, E, j, i).
+# Порядок выдачи полос — позиция, полоса, имя, кольцо, E, j, i.
 # Сверяем каждый блок до выдачи квитанции и хешируем оба порядка отдельно.
-function _bdd_strip_store(storage,folder,row,axes,tile,stage,observe)
+function _bdd_strip_store(storage,folder,row,axes,tile,stage,observe;output=nothing)
     (;r,n,nk)=axes
     shape=(r,r,n,nk,48)
     names=(:fresh_n,:fresh_p)
-    paths=map(names) do key
+    for key in names
+        meta=row["mode_files"][_bdd_area_file(key)]
+        meta["element"]=="Float64" && meta["shape"]==collect(shape) ||
+            throw(ArgumentError("changed reference axes"))
+    end
+    function reference_path(key)
         name=_bdd_area_file(key)
         file=joinpath(folder,name*".bin")
         meta=row["mode_files"][name]
-        meta["element"]=="Float64" && meta["shape"]==collect(shape) &&
-            isfile(file) && !islink(file) && filesize(file)==8prod(shape) &&
+        isfile(file) && !islink(file) && filesize(file)==8prod(shape) &&
             _linked_file_digest(file)==meta["sha256"] || throw(ArgumentError("changed reference $name"))
         file
     end
+    local_pair=!isnothing(output)
+    paths=local_pair ? nothing : map(reference_path,names)
     hash=SHA.SHA2_256_CTX()
     count=Ref(0)
     function packed(t,j,rows,k)
@@ -126,7 +131,7 @@ function _bdd_strip_store(storage,folder,row,axes,tile,stage,observe)
         for (t,key) in enumerate((:n,:p)), k in 1:nk
             a=view(fresh[key],:,:,:,k)
             bytes=LinkedCore.linked_bdd_pack!(similar(a,Float64),a)
-            isequal(bytes,packed(t,j,rows,k)) || error("changed packed strip $key $j $rows $k")
+            local_pair || isequal(bytes,packed(t,j,rows,k)) || error("changed packed strip $key $j $rows $k")
             SHA.update!(hash,reinterpret(UInt8,vec(bytes)))
             observe((;stage,j,rows,key,k,optical))
         end
@@ -134,10 +139,10 @@ function _bdd_strip_store(storage,folder,row,axes,tile,stage,observe)
     end
     function finish()
         count[]==48cld(n,tile) || error("incomplete strip replay")
-        original=Dict{String,String}()
-        for (name,file) in zip(names,paths)
+        original=local_pair ? output.finish() : Dict{String,String}()
+        for (t,name) in enumerate(names)
             key=_bdd_area_file(name)
-            digest=_linked_file_digest(file)
+            digest=local_pair ? original[key] : _linked_file_digest(paths[t])
             digest==row["mode_files"][key]["sha256"] || error("changed strip generation")
             original[key]=digest
         end
@@ -145,5 +150,6 @@ function _bdd_strip_store(storage,folder,row,axes,tile,stage,observe)
             "dyson_rows"=>48*(n+2row["rule"]["pad"]))
         return (;original,record)
     end
+    local_pair && return (;storage.get,output.capture,output.reference,emit,finish)
     return (;storage.get,reference,emit,finish)
 end

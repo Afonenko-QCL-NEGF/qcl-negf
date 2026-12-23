@@ -45,6 +45,7 @@ def test_causal_zero(tmp_path, interface, depth):
         assert checked["index_sha256"] == report["summary_sha256"] and checked["free_steps_added"] == 0
         assert checked["strips"]["tile"] == 127
         if interface == "local_product":
+            assert checked["axes"]["position_bytes"] == 16*7**2*1552*4
             assert checked["axes"]["scratch_bytes"] == 40*7**2*1552*4*10
             for stage in ("fine", "free"):
                 assert checked["stages"][stage]["sha256"] == batches["stages"][stage]["sha256"]
