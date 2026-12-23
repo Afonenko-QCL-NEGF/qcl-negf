@@ -234,6 +234,7 @@ def prepare(specification, root, *, start_before, max_runs):
             str(HERE / "check_series.jl"),
             str(root / "series.toml"),
             str(root),
+            str(common).lower(),  # Default evidence for the resolved card.
         ],
         check=True,
         stdout=subprocess.DEVNULL,
