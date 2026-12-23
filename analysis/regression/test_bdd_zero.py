@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
 from qcl_negf_results.equilibrium_bdd_causal import verify_causal_step
 from qcl_negf_results.equilibrium_bdd_causal_zero import verify_causal_zero
 
@@ -30,31 +31,8 @@ def test_causal_zero(tmp_path, interface, depth):
     full = verify_causal_step(card, seed, tmp_path / "dense", restart=root / "fine")
     assert full["result"] == direct
     if interface == "local_product" and depth == 0:
-        _check_batches(root, tmp_path / "batches")
+        from qcl_negf_results.equilibrium_bdd_batches import verify_causal_batches
 
-
-def _check_batches(root, directory):
-    import hashlib
-    import tomllib
-
-    from qcl_negf_results.equilibrium_bdd_width_ring import verify_width_ring
-
-    def read(path):
-        return tomllib.loads(path.read_text())
-
-    summary = read(directory / "summary.toml")
-    index = read(root / "summary.toml")
-    assert summary["index_sha256"] == hashlib.sha256((root / "summary.toml").read_bytes()).hexdigest()
-    assert summary["process"] == "completed" and summary["physical_validation"] == "pending"
-    assert summary["axes"]["batch"] == 10 and len(summary["gamma24"]) == 4
-    for ring, digest in enumerate(summary["gamma24"], 1):
-        info = verify_width_ring(root, directory / f"gamma-24-{ring}.bin", stage="prepared", ring=ring,
-                                 sha256=digest, source_sha256=index["summaries"]["prepared"])
-        assert info["exact"] and info["signed_zeros"] and info["plan_sha256"] == summary["plan_sha256"]
-    for stage in ("fine", "free"):
-        direct = read(root / stage / "summary.toml")
-        row = summary["stages"][stage]
-        assert summary["versions"] == direct["versions"]
-        assert row["summary_sha256"] == index["summaries"][stage]
-        assert row["previous_sha256"] == direct["previous_sha256"]
-        assert row["sha256"] == {key: data["sha256"] for key, data in direct["mode_files"].items()}
+        batches = verify_causal_batches(root, tmp_path / "batches")
+        assert batches["index_sha256"] == report["summary_sha256"] and batches["free_steps_added"] == 0
+        assert batches["axes"]["batch"] == 10 and len(batches["gamma24"]) == 4

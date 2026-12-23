@@ -103,6 +103,20 @@ class ReturnedPlans(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ib.budget(self.plans[0], **kwargs)
 
+    def test_replay_charges_existing_generation_and_all_real_positions(self):
+        for plan in self.plans:
+            a = ib.budget(plan, batch=1)
+            b = ib.budget(plan, batch=7)
+            r, s = a["batch_replay"], b["batch_replay"]
+            k = a["axes"]["rings"]
+            single = a["disk_bytes"]["free_input"] // 48
+            self.assertTrue(r["requires_reference"])
+            self.assertEqual(r["memory_bytes"], sum(r["parts_bytes"].values()))
+            self.assertEqual(r["additional_disk_bytes"], single * 12 + 2**20)
+            self.assertEqual(r["additional_disk_bytes"], s["additional_disk_bytes"])
+            self.assertEqual((r["ring_passes_per_stage"], s["ring_passes_per_stage"]), (48 * k, 7 * k))
+            self.assertEqual(s["memory_bytes"] - r["memory_bytes"], 24 * (single + single // k))
+
     def test_cli_documents_limit(self):
         output = io.StringIO()
         args = ["iv50_budget.py", str(self.files[0]), "--batch", "3"]

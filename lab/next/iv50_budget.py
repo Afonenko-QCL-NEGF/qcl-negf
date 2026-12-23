@@ -219,6 +219,24 @@ def budget(plan, *, batch=1, block=2, workers=1):
     line24 = column_work(N, r, block, workers)
     line48 = column_work(n * q, r, block, workers)
     doubling = column_work(N, r, block, workers, True)
+    # Отдельный повтор по уже проверенному нулю. Здесь резерв Runner
+    # остаётся консервативным даже при отсутствии выходных шести полей.
+    # Четыре поля на пакет, две копии на позицию, одно упакованное
+    # кольцо Γ48, четыре поля на кольцо пакета и рабочие копии кольца.
+    batch_cost = {
+        "seed_and_operators": env["required_memory_bytes"] - field["memory"],
+        "direct_and_transfer": fine["memory"] - fine["kernels"],
+        "positions": matrix * (4 * batch + 2),
+        "ring_and_copies": matrix // k * (q // 2 + 4 * batch + 6),
+        "dispersion": max(doubling, line48),
+    }
+    replay = {
+        "memory_bytes": sum(batch_cost.values()),
+        "additional_disk_bytes": direct_width + 2**20,
+        "parts_bytes": batch_cost,
+        "ring_passes_per_stage": k * ((q + batch - 1) // batch),
+        "requires_reference": True,
+    }
     mass_phase = retained + mass["memory_bytes"]
     live = {
         "seed_lower": lower_seed,
@@ -286,6 +304,7 @@ def budget(plan, *, batch=1, block=2, workers=1):
             "column_workers": workers,
         },
         "runner": runner,
+        "batch_replay": replay,
         "disk_bytes": disk,
         "split_storage": split,
         "active_bytes": live,
