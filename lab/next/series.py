@@ -10,11 +10,12 @@ import tomllib
 from pathlib import Path
 
 if __package__:
-    from . import batch, dispatch, identity, storage
+    from . import batch, dispatch, identity, iv50, storage
 else:
     import batch
     import dispatch
     import identity
+    import iv50
     import storage
 
 extraction_bytes = storage.extraction_bytes
@@ -183,7 +184,8 @@ def prepare(specification, root, *, start_before, max_runs):
         "start_before": start_before,
         "jobs": [],
     }
-    card = specification.parent / spec["card"]
+    card = specification.parent / spec["card"] if "card" in spec else iv50.CARD
+    common = card.resolve() == iv50.CARD.resolve()
     base = read(card)
     jobs = {}
     for variant in variants:
@@ -197,13 +199,16 @@ def prepare(specification, root, *, start_before, max_runs):
             "batch.json",
         ):
             raise ValueError(f"Duplicate or reserved name {name}")
+        evidence = variant.get("evidence", spec.get("evidence", common))
+        if common:
+            iv50.validate_variant(variant, evidence)
         config = base | variant.get("set", {})
         job = resources(spec["resources"], variant, config)
         job.update(
             name=name,
             hypothesis=dispatch.safe(variant["hypothesis"]),
             decision=variant["decision"],
-            evidence=variant.get("evidence", spec.get("evidence", False)),
+            evidence=evidence,
         )
         if (
             not isinstance(job["decision"], str)
@@ -217,6 +222,8 @@ def prepare(specification, root, *, start_before, max_runs):
                 specification.parent / spec["portable"], root / name / "portable.tar"
             )
         jobs[name.casefold()] = (job, config)
+    if common:
+        route = iv50.environment()
     subprocess.run(
         [
             "julia",
@@ -233,12 +240,17 @@ def prepare(specification, root, *, start_before, max_runs):
     )
     rows = []
     for job, config in jobs.values():
-        entry = describe(root / job["name"], job, config)
+        source = root / job["name"]
+        entry = describe(source, job, config)
+        if common:
+            entry["iv50"] = route
+            entry["verified_identities"] = iv50.verify_plan(source, route, config)
         key = batch.source_key(root / job["name"])
         entry["frozen_sha256"] = batch.frozen_digest(entry, key)
         row = batch.describe(plan, root, entry)
         rows.append(row)
         plan["jobs"].append(entry)
+    iv50.require_current(plan["jobs"])
     conflicts = batch.compare(rows, [])["conflicts"]
     if conflicts:
         raise ValueError(f"Repeated variants: {conflicts[:5]}")
@@ -283,9 +295,10 @@ def main():
         subprocess.CalledProcessError,
     ) as exc:
         parser.error(str(exc))
-    print(
-        json.dumps({"plan": str(args.target / "plan.json"), "count": len(plan["jobs"])})
-    )
+    summary = {"plan": str(args.target / "plan.json"), "count": len(plan["jobs"])}
+    if "iv50" in plan["jobs"][0]:
+        summary["iv50"] = plan["jobs"][0]["iv50"]
+    print(json.dumps(summary))
 
 
 if __name__ == "__main__":

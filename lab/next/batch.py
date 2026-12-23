@@ -375,6 +375,12 @@ def prepare(plan, target, *, queue, archive):
     report = compare(rows, inventories)
     if not rows or report["conflicts"]:
         raise ValueError(f"Empty or conflicting batch: {report['conflicts'][:5]}")
+    if any("iv50" in job for job in data["jobs"]):
+        if __package__:
+            from . import iv50
+        else:
+            import iv50
+        iv50.require_current(data["jobs"])
     for job in data["jobs"]:
         if target.resolve().is_relative_to((plan.parent / job["source"]).resolve()):
             raise ValueError("Batch must be outside source")

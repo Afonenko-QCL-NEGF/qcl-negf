@@ -1,0 +1,23 @@
+# Пример для проверки планов. Перед подачей ресурсы выбираются отдельно.
+schema = "qcl-bdd-series/v1"
+family = "v843-iv50"
+
+[resources]
+worker = "worker"
+os = "LINUX"
+cpus = 8
+memory_mib = 37888
+disk_mib = 65536
+nominal_min = 120
+
+[[variants]]
+name = "iv50-p27"
+hypothesis = "design22-pair"
+decision = "Проверить нуль, перенос и прямой ток на нижней опоре."
+set = { field_stride = 27 }
+
+[[variants]]
+name = "iv50-p35"
+hypothesis = "design22-pair"
+decision = "Проверить перепад при неизменных модели и методе."
+set = { field_stride = 35 }
