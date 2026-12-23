@@ -85,6 +85,7 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
 end
 
 include("equilibrium_causal_area.jl")
+include("equilibrium_causal_lines.jl")
 include("equilibrium_causal_width.jl")
 include("equilibrium_causal_mass.jl")
 function _bdd_area_control(order,interpolation,rule,stencil)
