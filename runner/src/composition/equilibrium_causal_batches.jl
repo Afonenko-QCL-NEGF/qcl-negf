@@ -56,8 +56,8 @@ function _bdd_batch_row(root,index,plan,name)
     return t
 end
 
-function _bdd_batch_compare(result,row,hashes,free)
-    snapshots = hashes.finish()
+function _bdd_batch_compare(result,row,hashes,free;verified=Dict{String,String}())
+    snapshots = merge(hashes.finish(),verified)
     for (name,A) in pairs(result.data)
         snapshots["bdd_$name"] = _field_digest(A)
     end
@@ -81,24 +81,31 @@ function _bdd_batch_compare(result,row,hashes,free)
     return snapshots
 end
 
-function _bdd_batch_return(state,axes,storage,rule,U,mu,free)
+function _bdd_batch_return(state,axes,storage,rule,U,mu,free;strip=0)
     (;problem,chain,out,initial,thermal,point,cfg) = state
     return LinkedCore.linked_bdd_width_return(problem,chain,out,initial.lower,storage,rule,U,mu;
         thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-        grid=Symbol(cfg["matsubara_grid"]),workers=axes.workers,verify_transfer=free)
+        grid=Symbol(cfg["matsubara_grid"]),workers=axes.workers,verify_transfer=free,strip)
 end
 
 """
-    replay_causal_batches(card, zero, directory; batch=1, workers=Threads.nthreads(:default), block=2)
+    replay_causal_batches(card, zero, directory; batch=1, workers=Threads.nthreads(:default), block=2, strip=0, observe_strip=identity)
 
 Диагностический повтор двух последних подстановок завершённого нуля
 при сохранённых U, μ. Сверяет все шесть полей с исходными хешами без
 их повторной записи. Сохраняет Γ24 по кольцам. Для свободного входа
 перечитывает обе проверенные инжекции из `fine`. Не запускает новое
 самосогласование, физический статус остаётся `pending`.
+
+При `0 < strip < n` размер полосы указан в энергетических ячейках.
+Инжекции сверяются с закрытым поколением по полосам. На каждом блоке
+вызывается `observe_strip((;stage,j,rows,key,k,optical))`. При прерывании
+сводка не публикуется. Повторный запуск в новом каталоге восстанавливает
+вход из исходного нуля, частичные полосы не используются.
 """
-function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthreads(:default),block=2)
+function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthreads(:default),
+        block=2,strip=0,observe_strip=identity)
     root,dest = abspath(zero),abspath(directory)
     isdir(root) && !islink(root) && !ispath(dest) && !islink(dest) ||
         throw(ArgumentError("invalid causal batch directories"))
@@ -111,6 +118,7 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
         throw(ArgumentError("incomplete or incompatible causal zero"))
     prepared,fine,free = map(k->_bdd_batch_row(root,index,plan,k),("prepared","fine","free"))
     axes = _bdd_batch_plan(plan,free,batch,workers,block)
+    strip isa Int && 0<=strip<axes.n || throw(ArgumentError("invalid BDD strip width"))
     return _with_execution_threads() do
         env = _admit_execution_resources(;axes.memory_bytes,axes.disk_bytes,
             directory=_linked_output_directory(dest))
@@ -134,6 +142,7 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
         mkpath(dirname(dest))
         mkdir(dest)
         anchors = String[]
+        strips = Dict{String,Any}("tile"=>strip)
         rows = Dict{String,Any}()
         for (src,dst,row) in (("prepared","fine",fine),("fine","free",free))
             _bdd_match_plan(report,row)
@@ -154,10 +163,18 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
             _field_digest(U)==row["mode_files"]["bdd_used_U"]["sha256"] &&
                 (refine || (U==prior.U && mu==prior.mu)) || error("changed BDD batch root")
             parameters = (;rule,kT=thermal.thermal_energy,mu,refine)
-            hashes = _bdd_batch_hashes((r,r,n,nk,48))
+            hashes = _bdd_batch_hashes((r,r,n,nk,48);inputs_only=strip>0)
             storage = _bdd_batch_store(dest,prior,axes,parameters,hashes,anchors)
-            timed = @timed _bdd_batch_return(state,axes,storage,rule,U,mu,!refine)
-            digests = _bdd_batch_compare(timed.value,row,hashes,!refine)
+            io = iszero(strip) ? storage : _bdd_strip_store(storage,joinpath(root,dst),
+                row,axes,strip,dst,observe_strip)
+            timed = @timed _bdd_batch_return(state,axes,io,rule,U,mu,!refine;strip)
+            verified = Dict{String,String}()
+            if strip>0
+                done=io.finish()
+                strips[dst]=done.record
+                verified=done.original
+            end
+            digests = _bdd_batch_compare(timed.value,row,hashes,!refine;verified)
             rows[dst] = Dict("sha256"=>digests,"seconds"=>timed.time,
                 "previous_sha256"=>row["previous_sha256"],"summary_sha256"=>index["summaries"][dst])
             for name in ("bdd_fresh_n","bdd_fresh_p")
@@ -172,6 +189,7 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
             "index_sha256"=>index_hash,"plan_sha256"=>plan_hash,"axes"=>_equilibrium_plain(axes),
             "gamma24"=>anchors,"stages"=>rows,"environment"=>_equilibrium_plain(env),
             "maxrss_bytes"=>Int(Sys.maxrss()))
+        strip>0 && (receipt["strips"]=strips)
         _equilibrium_publish(dest,receipt)
         return receipt
     end

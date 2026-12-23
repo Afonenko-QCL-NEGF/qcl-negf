@@ -11,10 +11,11 @@ function _bdd_gamma_ring(readblock,r,n,q,k)
     return gamma
 end
 
-function _bdd_batch_hashes(shape)
+function _bdd_batch_hashes(shape;inputs_only=false)
     r,_,n,k,q = shape
-    contexts = Dict(name=>SHA.SHA2_256_CTX() for name in _BDD_AREA_NAMES)
-    seen = Dict(name=>0 for name in _BDD_AREA_NAMES)
+    names = inputs_only ? (:n,:p,:r,:h) : _BDD_AREA_NAMES
+    contexts = Dict(name=>SHA.SHA2_256_CTX() for name in names)
+    seen = Dict(name=>0 for name in names)
     function add!(name,j,ring,A)
         ring==0 && size(A)==(r,r,n,k) && haskey(seen,name) && j==seen[name]+1 && j<=q ||
             throw(ArgumentError("unexpected BDD batch block"))
@@ -72,4 +73,69 @@ function _bdd_batch_store(directory,prior,axes,parameters,hashes,anchors)
         return data[name][:,:,:,:,j-first(current[])+1]
     end
     return (;get=readblock,put=hashes.add!)
+end
+
+# Матрицы сохраняет только исходное поколение. Последовательность байтов
+# повтора имеет другой порядок (позиция, полоса, имя, кольцо, E, j, i).
+# Сверяем каждый блок до выдачи квитанции и хешируем оба порядка отдельно.
+function _bdd_strip_store(storage,folder,row,axes,tile,stage,observe)
+    (;r,n,nk)=axes
+    shape=(r,r,n,nk,48)
+    names=(:fresh_n,:fresh_p)
+    paths=map(names) do key
+        name=_bdd_area_file(key)
+        file=joinpath(folder,name*".bin")
+        meta=row["mode_files"][name]
+        meta["element"]=="Float64" && meta["shape"]==collect(shape) &&
+            isfile(file) && !islink(file) && filesize(file)==8prod(shape) &&
+            _linked_file_digest(file)==meta["sha256"] || throw(ArgumentError("changed reference $name"))
+        file
+    end
+    hash=SHA.SHA2_256_CTX()
+    count=Ref(0)
+    function packed(t,j,rows,k)
+        1<=j<=48 && 1<=k<=nk && 1<=first(rows)<=last(rows)<=n ||
+            throw(ArgumentError("invalid reference strip"))
+        offset=8r^2*(((j-1)*nk+k-1)*n+first(rows)-1)
+        return open(paths[t]) do io
+            seek(io,offset)
+            read!(io,Array{Float64}(undef,r,r,length(rows)))
+        end
+    end
+    function reference(j,rows,k)
+        pair=ntuple(2) do t
+            a=packed(t,j,rows,k)
+            LinkedCore.linked_bdd_unpack!(similar(a,ComplexF64),a)
+        end
+        return (;n=pair[1],p=pair[2])
+    end
+    function emit(j,rows,fresh,optical)
+        band=mod(count[],cld(n,tile))
+        start=1+band*tile
+        j==1+count[]÷cld(n,tile) && rows==(start:min(n,start+tile-1)) && j<=48 ||
+            throw(ArgumentError("unordered strip"))
+        optical.passed || error("BDD optical check failed at $stage $j $rows: $optical")
+        for (t,key) in enumerate((:n,:p)), k in 1:nk
+            a=view(fresh[key],:,:,:,k)
+            bytes=LinkedCore.linked_bdd_pack!(similar(a,Float64),a)
+            isequal(bytes,packed(t,j,rows,k)) || error("changed packed strip $key $j $rows $k")
+            SHA.update!(hash,reinterpret(UInt8,vec(bytes)))
+            observe((;stage,j,rows,key,k,optical))
+        end
+        count[]+=1
+    end
+    function finish()
+        count[]==48cld(n,tile) || error("incomplete strip replay")
+        original=Dict{String,String}()
+        for (name,file) in zip(names,paths)
+            key=_bdd_area_file(name)
+            digest=_linked_file_digest(file)
+            digest==row["mode_files"][key]["sha256"] || error("changed strip generation")
+            original[key]=digest
+        end
+        record=Dict("sha256"=>bytes2hex(SHA.digest!(hash)),"count"=>count[],
+            "dyson_rows"=>48*(n+2row["rule"]["pad"]))
+        return (;original,record)
+    end
+    return (;storage.get,reference,emit,finish)
 end

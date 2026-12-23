@@ -49,3 +49,38 @@ if interface=="local_product" && depth=="0"
     @assert blocks["axes"]["disk_bytes"]<filesize(joinpath(out,"fine","bdd_used_h.bin"))
     @assert !isfile(joinpath(target,"bdd_fresh_n.bin"))
 end
+
+if depth=="0"
+    # Рабочие полосы 127 и остаток, отдельно второй проход переноса.
+    # Обрыв посреди пары инжекций не должен создавать готовую сводку.
+    function interrupt(e)
+        if e.stage=="fine" && e.j==1 && first(e.rows)==128 && e.key===:n && e.k==2
+            error("intentional strip interruption")
+        end
+    end
+    function replay(folder,observe)
+        Runner.replay_causal_batches(card,out,joinpath(root,folder);
+            batch=10,strip=127,observe_strip=observe)
+    end
+    try
+        replay("partial",interrupt)
+        error("missed interruption")
+    catch err
+        err isa ErrorException && err.msg=="intentional strip interruption" || rethrow()
+    end
+    @assert !ispath(joinpath(root,"partial","summary.toml"))
+    maxima=zeros(5)
+    function check(e)
+        q=e.optical
+        @assert q.passed
+        maxima .= max.(maxima,(q.replay,q.reciprocity,q.identity,q.jump.residual,q.width.residual))
+        if last(e.rows)==shape[3] && e.key===:p && e.k==shape[4] && e.j%8==0
+            @show e.stage e.j maxima Sys.maxrss()
+            flush(stdout)
+        end
+    end
+    run=@timed replay("strips",check)
+    @show run.time run.bytes run.gctime maxima Sys.maxrss()
+    @assert isequal(TOML.parsefile(joinpath(root,"strips","summary.toml")),run.value)
+    @assert all(run.value["strips"][s]["count"]==48cld(shape[3],127) for s in ("fine","free"))
+end

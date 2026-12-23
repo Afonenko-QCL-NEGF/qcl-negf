@@ -36,3 +36,14 @@ def test_causal_zero(tmp_path, interface, depth):
         batches = verify_causal_batches(root, tmp_path / "batches")
         assert batches["index_sha256"] == report["summary_sha256"] and batches["free_steps_added"] == 0
         assert batches["axes"]["batch"] == 10 and len(batches["gamma24"]) == 4
+    if depth == 0:
+        from qcl_negf_results.equilibrium_bdd_batches import verify_causal_batches
+
+        with pytest.raises((OSError, ValueError)):
+            verify_causal_batches(root, tmp_path / "partial")
+        checked = verify_causal_batches(root, tmp_path / "strips")
+        assert checked["index_sha256"] == report["summary_sha256"] and checked["free_steps_added"] == 0
+        assert checked["strips"]["tile"] == 127
+        if interface == "local_product":
+            for stage in ("fine", "free"):
+                assert checked["stages"][stage]["sha256"] == batches["stages"][stage]["sha256"]
