@@ -1,0 +1,177 @@
+# Повтор при фиксированных корнях для сверки с завершённым прямым расчётом.
+# Не добавляет шагов, не меняет допуск и не перезаписывает исходные файлы.
+function _bdd_batch_plan(plan,row,batch,workers,block)
+    cfg = plan["configuration"]
+    r,n,nk = cfg["rank"],row["rule"]["length"],cfg["rings"]
+    all(x->x isa Int && x>0,(r,n,nk,batch,workers,block)) &&
+        batch<=48 && workers<=Threads.nthreads(:default) && block<=r*(r+1)÷2 ||
+        throw(ArgumentError("invalid causal batch dimensions"))
+    env = plan["environment"]
+    slots = env["julia_threads"]
+    slots==Threads.nthreads(:default) || throw(ArgumentError("changed causal batch threads"))
+    one = big(16)*r^2*n*nk
+    buffers = maximum(LinkedCore.linked_bdd_width_storage(r,n*q;workers,block,
+        refine=q==24).buffers for q in (24,48))
+    # Кинетика, перенос и контакты не становятся меньше. Вместо полных
+    # таблиц дисперсии остаются кольцо Γ, блоки Solver и текущий пакет.
+    st = plan["zero"]["stages"]["free"]
+    s = st["storage"]
+    # Сверяем объёмы с расчётом для реальных осей. Сводка сама
+    # по себе не может служить разрешением выделять память.
+    reference = _bdd_causal_storage((;nz=sum(cfg["cells"]),cfg),
+        (;length=n÷2,pad=row["rule"]["pad"]÷2),slots,
+        (;kernel=env["la_storage"]["kernel"]),2,:hermite5,24,:midpoint,7,:direct,0,0,true,true)
+    _equilibrium_plain(reference)==s || throw(ArgumentError("changed causal storage"))
+    one==s["single_matrix"] || throw(ArgumentError("changed causal batch storage"))
+    extra = one*(4batch+2) + (one÷nk)*(24+4batch+6) + buffers
+    overhead = big(env["required_memory_bytes"])-env["field_storage"]["memory"]
+    overhead>=0 && overhead+s["memory"]==st["memory_bytes"] ||
+        throw(ArgumentError("inconsistent causal batch memory"))
+    memory = overhead+s["memory"]-s["kernels"]+extra
+    disk = 12one + 2^20
+    return (;r,n,nk,batch,workers,block,memory_bytes=Int(memory),disk_bytes=Int(disk))
+end
+
+function _bdd_batch_row(root,index,plan,name)
+    directory = joinpath(root,name)
+    path = joinpath(directory,"summary.toml")
+    isdir(directory) && !islink(directory) && isfile(path) && !islink(path) &&
+        _linked_file_digest(path)==index["summaries"][name] ||
+        throw(ArgumentError("changed causal batch generation"))
+    t = TOML.parsefile(path)
+    _bdd_match_plan(plan,t)
+    op = t["causal"]
+    t["versions"]==plan["versions"] && t["process"]=="completed" &&
+        t["physical_validation"]=="pending" && op["area_format"]=="hermitian-v1" &&
+        op["subdivisions"]==2 && op["area_rule"]=="midpoint" && op["area_stencil"]==7 &&
+        op["interpolation"]=="hermite5" && op["limiter"]=="continuous" &&
+        op["mode"]==(name=="free" ? "free" : "neutral") &&
+        op["area_order"]==(name=="prepared" ? 12 : 24) &&
+        get(op,"area_refine",false)==(name=="fine") && !haskey(op,"width_mix") &&
+        !haskey(op,"thermal_scattering") || throw(ArgumentError("different BDD batch measure"))
+    seal = joinpath(directory,"causal.toml")
+    !islink(seal) && _linked_file_digest(seal)==t["causal_sha256"] &&
+        TOML.parsefile(seal)==_bdd_causal_seal(t) ||
+        throw(ArgumentError("changed causal batch seal"))
+    return t
+end
+
+function _bdd_batch_compare(result,row,hashes,free)
+    snapshots = hashes.finish()
+    for (name,A) in pairs(result.data)
+        snapshots["bdd_$name"] = _field_digest(A)
+    end
+    snapshots["bdd_used_U"] = _field_digest(result.used.U)
+    snapshots["bdd_fresh_U"] = _field_digest(result.fresh.U)
+    snapshots==Dict(k=>v["sha256"] for (k,v) in row["mode_files"]) ||
+        error("causal batch differs in fields, profiles or potential")
+    # Зафиксированный μ исключает поиск корня. Число итераций корня
+    # исходной тепловой задачи в этот повтор не переносится.
+    metrics = _equilibrium_plain(result.metrics)
+    iszero(metrics["roots"]) && row["metrics"]["roots"]>=(free ? 0 : 1) &&
+        isequal(metrics,merge(row["metrics"],Dict("roots"=>0))) &&
+        isequal(result.used_mu,row["used_mu"]) && isequal(result.fresh.mu,row["fresh_mu"]) &&
+        isequal(_equilibrium_plain(result.currents),row["currents"]) &&
+        isequal(_equilibrium_plain(result.nodes),row["nodes"]) ||
+        error("causal batch differs in observables")
+    if free
+        iszero(row["metrics"]["roots"]) && isequal(_equilibrium_plain(result.transfer),row["transfer"]) ||
+            error("causal batch differs in transfer")
+    end
+    return snapshots
+end
+
+function _bdd_batch_return(state,axes,storage,rule,U,mu,free)
+    (;problem,chain,out,initial,thermal,point,cfg) = state
+    return LinkedCore.linked_bdd_width_return(problem,chain,out,initial.lower,storage,rule,U,mu;
+        thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
+        electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
+        grid=Symbol(cfg["matsubara_grid"]),workers=axes.workers,verify_transfer=free)
+end
+
+"""
+    replay_causal_batches(card, zero, directory; batch=1, workers=Threads.nthreads(:default), block=2)
+
+Диагностический повтор двух последних подстановок завершённого нуля
+при сохранённых U, μ. Сверяет все шесть полей с исходными хешами без
+их повторной записи. Сохраняет Γ24 по кольцам. Для свободного входа
+перечитывает обе проверенные инжекции из `fine`. Не запускает новое
+самосогласование, физический статус остаётся `pending`.
+"""
+function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthreads(:default),block=2)
+    root,dest = abspath(zero),abspath(directory)
+    isdir(root) && !islink(root) && !ispath(dest) && !islink(dest) ||
+        throw(ArgumentError("invalid causal batch directories"))
+    index_file,check_file = joinpath(root,"summary.toml"),joinpath(root,"check.toml")
+    index_hash,plan_hash = _linked_file_digest.((index_file,check_file))
+    index,plan = TOML.parsefile.((index_file,check_file))
+    index["process"]=="completed" && index["replayed"]===true &&
+        index["seed_status"]=="causal_seed" && index["physical_validation"]=="pending" &&
+        plan["versions"]==_bdd_versions() && plan["versions"]["tree_verified"] ||
+        throw(ArgumentError("incomplete or incompatible causal zero"))
+    prepared,fine,free = map(k->_bdd_batch_row(root,index,plan,k),("prepared","fine","free"))
+    axes = _bdd_batch_plan(plan,free,batch,workers,block)
+    return _with_execution_threads() do
+        env = _admit_execution_resources(;axes.memory_bytes,axes.disk_bytes,
+            directory=_linked_output_directory(dest))
+        report = _run_equilibrium(card,dest;check=true,lower_only=true)
+        for k in ("required_memory_bytes","field_storage","la_storage")
+            report["environment"][k]==plan["environment"][k] || error("changed BDD batch budget")
+        end
+        _bdd_match_plan(plan,report)
+        original = _bdd_checkpoint(joinpath(root,"seed"),report;measurement=true)
+        report["restart_sha256"]==index["summaries"]["seed"] || error("changed causal seed")
+        input = _equilibrium_card(abspath(card))
+        input.digest==plan["input_sha256"] || error("changed BDD batch card")
+        point = _equilibrium_point(input)
+        (;chain,thermal,problem) = _equilibrium_operators!(report,point)
+        _bdd_applied!(report,chain,thermal)
+        out,initial = _bdd_restore!(report,point,chain,thermal,nothing,original)
+        report["passport"]==original.t["passport"] || error("changed BDD batch passport")
+        cfg = report["configuration"]
+        state = (;problem,chain,out,initial,thermal,point,cfg)
+        (;r,n,nk) = axes
+        mkpath(dirname(dest))
+        mkdir(dest)
+        anchors = String[]
+        rows = Dict{String,Any}()
+        for (src,dst,row) in (("prepared","fine",fine),("fine","free",free))
+            _bdd_match_plan(report,row)
+            prior = _bdd_causal_restart(joinpath(root,src),deepcopy(row))
+            row["previous_sha256"]==index["summaries"][src] || error("changed batch predecessor")
+            refine = dst=="fine"
+            if refine
+                for k in 1:nk
+                    gamma = _bdd_gamma_ring(prior.get,r,n,24,k)
+                    record = _equilibrium_binary(dest,"gamma-24-$k",gamma)
+                    push!(anchors,record["sha256"])
+                end
+            end
+            fields = (:first,:length,:pad,:step,:phase,:y,:cut,:tau)
+            rule = NamedTuple{fields}(Tuple(row["rule"][string(k)] for k in fields))
+            mu = row["used_mu"]
+            U = read!(joinpath(root,dst,"bdd_used_U.bin"),zeros(problem.nz))
+            _field_digest(U)==row["mode_files"]["bdd_used_U"]["sha256"] &&
+                (refine || (U==prior.U && mu==prior.mu)) || error("changed BDD batch root")
+            parameters = (;rule,kT=thermal.thermal_energy,mu,refine)
+            hashes = _bdd_batch_hashes((r,r,n,nk,48))
+            storage = _bdd_batch_store(dest,prior,axes,parameters,hashes,anchors)
+            timed = @timed _bdd_batch_return(state,axes,storage,rule,U,mu,!refine)
+            digests = _bdd_batch_compare(timed.value,row,hashes,!refine)
+            rows[dst] = Dict("sha256"=>digests,"seconds"=>timed.time,
+                "previous_sha256"=>row["previous_sha256"],"summary_sha256"=>index["summaries"][dst])
+            for name in ("bdd_fresh_n","bdd_fresh_p")
+                t = refine ? prepared : fine
+                _linked_file_digest(joinpath(root,src,name*".bin"))==t["mode_files"][name]["sha256"] ||
+                    error("changed batch source")
+            end
+        end
+        _linked_file_digest(index_file)==index_hash && _linked_file_digest(check_file)==plan_hash ||
+            error("changed causal batch index")
+        receipt = Dict("process"=>"completed","physical_validation"=>"pending","versions"=>plan["versions"],
+            "index_sha256"=>index_hash,"plan_sha256"=>plan_hash,"axes"=>_equilibrium_plain(axes),
+            "gamma24"=>anchors,"stages"=>rows,"environment"=>env,"maxrss_bytes"=>Int(Sys.maxrss()))
+        _equilibrium_publish(dest,receipt)
+        return receipt
+    end
+end

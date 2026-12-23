@@ -10,6 +10,8 @@ include("equilibrium_audit.jl")
 include("equilibrium_replay.jl")
 include("equilibrium_causal.jl")
 include("equilibrium_causal_zero.jl")
+include("equilibrium_causal_batch_store.jl")
+include("equilibrium_causal_batches.jl")
 
 const _EQUILIBRIUM_SCHEMA = "qcl-negf-equilibrium/v1"
 const _EQUILIBRIUM_RESIDUAL_LIMIT = 1e-8

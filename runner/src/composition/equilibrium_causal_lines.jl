@@ -8,6 +8,11 @@ function _bdd_width_source(path,rank,count,expected)
     packed = read!(path,Matrix{Float64}(undef,rank^2,count))
     _field_digest(packed)==expected && all(isfinite,packed) ||
         throw(ArgumentError("changed packed BDD width ring"))
+    return _bdd_width_source(packed,rank,count)
+end
+
+function _bdd_width_source(packed::Matrix{Float64},rank,count)
+    size(packed)==(rank^2,count) || throw(DimensionMismatch("packed BDD ring"))
     entries = [(i,j) for j in 1:rank for i in 1:j]
     function load!(out,energies,columns)
         for (c,a) in enumerate(columns)

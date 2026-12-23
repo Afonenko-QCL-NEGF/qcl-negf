@@ -37,3 +37,14 @@ for j in 1:48, k in 1:4
         @assert readfull(name,j,k)==readpack(name,j,k)
     end
 end
+
+# На том же входе сравниваем два последовательных прямых действия.
+# У последнего пакета другая длина. Эталонные файлы не изменяются.
+if interface=="local_product" && depth=="0"
+    target = joinpath(root,"batches")
+    blocks = Runner.replay_causal_batches(card,out,target;batch=10)
+    @assert blocks["process"]=="completed" && blocks["physical_validation"]=="pending"
+    @assert blocks["index_sha256"]==Runner._linked_file_digest(joinpath(out,"summary.toml"))
+    @assert blocks["axes"]["disk_bytes"]<filesize(joinpath(out,"fine","bdd_used_h.bin"))
+    @assert !isfile(joinpath(target,"bdd_fresh_n.bin"))
+end
