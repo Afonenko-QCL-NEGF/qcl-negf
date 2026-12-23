@@ -88,6 +88,25 @@ def _mass(path):
                                matrices=matrices, report=report))
 
 
+def test_single_step_mass(tmp_path):
+    from qcl_negf_results.equilibrium_bdd_causal_mass import verify_mass_step
+
+    plan = {"configuration": {"rank": 3, "rings": 2}}
+    step = _publish(tmp_path, dict(causal_sha256="a"*64, mode_endian="little",
+                                  rule=dict(step=.125, first=-8, length=16)))
+    directory = tmp_path/"mass"
+    directory.mkdir()
+    mass = _mass(directory)
+    result = verify_mass_step(tmp_path, plan, step_sha256=step, mass_sha256=mass)
+    assert result["status"] == "conditional" and result["tail_occupation"] == "pending"
+    for a, b in ((step, "0"*64), ("1"*64, mass)):
+        with pytest.raises(ValueError, match="mass source"):
+            verify_mass_step(tmp_path, plan, step_sha256=a, mass_sha256=b)
+    (directory/"node.bin").write_bytes(bytes(16*9*2))
+    with pytest.raises(ValueError, match="SHA-256 node"):
+        verify_mass_step(tmp_path, plan, step_sha256=step, mass_sha256=mass)
+
+
 @pytest.mark.parametrize("depth", [0, 3])
 def test_zero_plan(plans, tmp_path, depth):
     card, _, single = plans
