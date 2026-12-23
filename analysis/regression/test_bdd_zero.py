@@ -1,4 +1,5 @@
 """Полная диагностическая мера на малой задаче, отдельно от полевой пары."""
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from qcl_negf_results.equilibrium_bdd_causal import verify_causal_step
+from qcl_negf_results.equilibrium_bdd_causal_zero import verify_causal_zero
 
 
 @pytest.mark.parametrize("interface,depth", [("local_product", 0), ("local_product", 3), ("amplitude", 0)])
@@ -17,16 +19,14 @@ def test_causal_zero(tmp_path, interface, depth):
                    env=dict(os.environ, OPENBLAS_NUM_THREADS="1"), check=True)
     root = tmp_path / "zero"
     card, seed = tmp_path / "field.toml", root / "seed"
-    for name, old in (("centre", None), ("base", "centre"), ("prepared", "base"),
-                      ("fine", "prepared"), ("free", "fine"), ("replay", "fine")):
-        report = verify_causal_step(card, seed, root / name, restart=root / old if old else None)
-        assert report["source_status"] == "causal_seed" and report["diagnostic_only"]
-        if name == "prepared":
-            assert report["controls"]["prepare_history"] == depth
-            assert len(report["preparation"]["log"]) == 6
-        if name == "free":
-            direct = report["result"]
-        if name == "replay":
-            assert direct == report["result"]
+    report = verify_causal_zero(card, root)
+    assert report["replayed"] and report["free_steps"] == 1 and report["failure_agrees"]
+    assert report["seed_status"] == "causal_seed"
+    assert report["diagnostic_only"] and report["mass"]["matrices_per_run"] == 7
+    prepared = report["stages"]["prepared"]
+    assert prepared["controls"]["prepare_history"] == depth
+    assert len(prepared["preparation"]["log"]) == 6
+    direct = report["stages"]["free"]["result"]
+    (tmp_path / "verified.json").write_text(json.dumps(report, allow_nan=False))
     full = verify_causal_step(card, seed, tmp_path / "dense", restart=root / "fine")
     assert full["result"] == direct

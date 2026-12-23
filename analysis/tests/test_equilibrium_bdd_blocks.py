@@ -24,7 +24,8 @@ def test_transfer_requires_each_position():
              rule=dict(length=776, pad=8, phase=0.))
     nodes = [dict(phase=0.25)]
     verify_transfer(t, nodes, plan=False)
-    for key, value in (("current", 2.e-9), ("rn", 1.e-11), ("phase", 0.125)):
+    for key, value in (("current", 2.e-9), ("rn", 1.e-11), ("phase", 0.125),
+                       ("tile", 255.), ("correction", True)):
         other = dict(t, transfer=dict(t["transfer"], rows=[dict(row, **{key: value})]))
         with pytest.raises(ValueError):
             verify_transfer(other, nodes, plan=False)

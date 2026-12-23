@@ -37,6 +37,11 @@ def _header(t, src, digest, *, plan):
                 "passport", "bdd_applied", "mode_endian", "source_identity", "execution_options"):
         _require(identical(t[key], src[key]), "BDD causal "+key)
     versions = t["versions"]
+    if src["matsubara"]["continuation"].get("status") == "causal_seed":
+        _require(versions["julia"] == src["toolchain"]["julia_version"]
+                 and all(t["toolchain"].get(k) == src["toolchain"].get(k)
+                         for k in ("julia_version", "project_sha256", "manifest_sha256")),
+                 "BDD causal seed toolchain")
     _require(versions["tree_verified"] is True
              and all(re.fullmatch("[0-9a-f]{40}", versions[key]) for key in ("core_revision", "core_git_tree_sha1"))
              and all(versions["runner"][k] == t["source_identity"]["runner"][k] for k in ("uuid", "version")),
@@ -52,6 +57,8 @@ def _header(t, src, digest, *, plan):
         _require(op["thermal_scattering"] == "real" and op.get("mode") == "neutral",
                  "BDD thermal scattering")
     nodes = area_nodes(t)
+    if nodes and op["mode"] == "free" and src["matsubara"]["continuation"].get("status") == "causal_seed":
+        _require(op.get("verify_transfer") is True, "BDD causal seed requires transfer at zero")
     verify_transfer(t, nodes, plan=plan)
     if nodes:
         if "area_format" in op:
@@ -164,14 +171,17 @@ def _previous(root, t, src, digest):
     return dict(state, mu=earlier["fresh_mu"])
 
 
-def _verify(card, source, step, restart):
+def _verify(card, source, step, restart, *, verified_source=None):
+    _require(not source.is_symlink() and not step.is_symlink()
+             and (restart is None or not restart.is_symlink()), "BDD causal symbolic link")
     src, digest = _document(source, "summary.toml")
     planned = step.is_file()
     directory, name = (step.parent, step.name) if planned else (step, "summary.toml")
     t, signature = _document(directory, name)
     storage = _header(t, src, digest, plan=planned)
     state = _previous(restart, t, src, digest)
-    old = verify_equilibrium(card, source)
+    old = verify_equilibrium(card, source) if verified_source is None else verified_source
+    _require(old["summary_sha256"] == digest, "BDD causal source changed")
     origin = old["continuation"]
     _require(origin["checkpoint"] or (origin["status"] in ("budget", "causal_seed")
              and origin.get("scope") == "measurement_only"), "BDD causal source checkpoint")

@@ -86,6 +86,7 @@ end
 
 include("equilibrium_causal_area.jl")
 include("equilibrium_causal_width.jl")
+include("equilibrium_causal_mass.jl")
 function _bdd_area_control(order,interpolation,rule,stencil)
     order===0 && return rule===:gauss && stencil===5
     return order isa Int && interpolation===:hermite5 && rule isa Symbol && rule in (:gauss,:midpoint) &&
@@ -258,6 +259,16 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
         limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0,packed_area::Bool=area_order!=0,
         restart=nothing,check::Bool=false)
+    return _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,area_rule,
+        area_stencil,width_mix,thermal_scattering,limiter,area_refine,prepare_steps,prepare_history,
+        packed_area,restart,check)
+end
+
+function _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,
+        area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,
+        prepare_steps,prepare_history,packed_area,restart,check=false,mass=false)
+    mass && !(mode===:free && area_order===24 && area_rule===:midpoint && area_stencil===7) &&
+        throw(ArgumentError("unexpected BDD mass route"))
     subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
         _bdd_area_control(area_order,interpolation,area_rule,area_stencil) && (area_order===0 || !isnothing(restart)) &&
         (limiter===:dyadic || (limiter===:continuous && interpolation===:hermite5)) &&
@@ -347,6 +358,7 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
             get(timed.value,:width_mix,1.)===width_mix || error("changed BDD width mixing")
             hasproperty(timed.value,:transfer)==verify_transfer || error("missing BDD transfer")
             _bdd_causal_save!(report,root,timed.value,storage;observations)
+            mass && _zero_mass!(root,report,problem,chain,timed.value,storage,state)
             report["solve_gc_seconds"] = timed.gctime
             report["solve_seconds"],report["solve_allocated_bytes"] = timed.time,timed.bytes
             _linked_file_digest(joinpath(source,"summary.toml"))==report["restart_sha256"] ||

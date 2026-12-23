@@ -665,6 +665,8 @@ def _verify(root, t, cfg, measure, *, requested=None, restart=None, summary_sha2
     _options(t, cfg, p)
     _require(restart is None or ("field_steps" in cfg and b["continuation"]["resume"]),
              "BDD unexpected restart directory")
+    _require(free is None or b["continuation"]["status"] != "causal_seed",
+             "BDD causal seed has no free field trajectory")
     grid = b["grid"]
     indices = _mesh(*_GRIDS[grid][:2])
     _require(all(type(i) is int for i in b["indices"]) and np.array_equal(b["indices"], indices),

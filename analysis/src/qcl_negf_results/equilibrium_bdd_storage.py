@@ -236,7 +236,13 @@ def verify_plan_storage(t, layout, *, causal=None):
     planned = env.get("source") == "planned_slot"
     keys = {"pair_storage", "pair_disk_bytes", "free_evidence", "evidence_disk_bytes"}
     if causal is not None:
-        _require(not planned and not keys & t.keys(), "BDD causal capacity source")
+        _require(not planned and "zero" not in t and not keys & t.keys(), "BDD causal capacity source")
+    elif "zero" in t:
+        from .equilibrium_bdd_causal_zero import zero_storage
+
+        _require(not keys & t.keys() and "restart_sha256" not in t and "causal" not in t,
+                 "BDD zero storage fields")
+        out["zero"] = zero_storage(t, layout, out)
     elif planned or "versions" in t or keys & t.keys():
         _require(keys <= t.keys() and not (planned and "restart_sha256" in t), "BDD pair storage fields")
         _pair(t, layout, out)
@@ -255,4 +261,7 @@ def verify_plan_storage(t, layout, *, causal=None):
     _require(identical(env["safety_margin_bytes"], margin) and out["required_memory_bytes"] <= safe
              and (planned or identical(env["additional_safe_bytes"], safe)), "BDD plan memory")
     _require(out.get("pair_disk_bytes", out["required_disk_bytes"]) <= space, "BDD plan disk")
+    if "zero" in out:
+        _require(out["zero"]["required_memory_bytes"] <= safe, "BDD zero plan memory")
+        _require(out["zero"]["required_disk_bytes"] <= space, "BDD zero plan disk")
     return out

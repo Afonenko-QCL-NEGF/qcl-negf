@@ -118,7 +118,7 @@ def test_causal_seed_without_field(exported, plans, tmp_path):
     del plan["mode_files"], plan["matsubara"]
     plan.update(schema="qcl-bdd-causal/v1", process="checked", restart_sha256=sample._sha(summary),
                 rule=_rule(f["rule"], 1), causal=dict(mode="neutral", interpolation="linear", subdivisions=1),
-                versions=dict(core_revision="1"*40, core_git_tree_sha1="2"*40, tree_verified=True,
+                versions=dict(core_revision="1"*40, core_git_tree_sha1="2"*40, tree_verified=True, julia="1.13.4",
                               runner=t["source_identity"]["runner"]))
     layout = dict(dimensions=t["dimensions"], working_nodes=f["rule"]["length"], pad=f["rule"]["pad"])
     env = plan["environment"]
@@ -129,6 +129,21 @@ def test_causal_seed_without_field(exported, plans, tmp_path):
     target = tmp_path/"causal.toml"
     target.write_bytes(sample._toml(plan))
     assert verify_causal_step(root/"input.toml", root, target)["source_status"] == "causal_seed"
+    link = tmp_path/"linked"
+    link.symlink_to(root, target_is_directory=True)
+    with pytest.raises(ValueError, match="symbolic link"):
+        verify_causal_step(root/"input.toml", link, target)
+    op = dict(mode="free", interpolation="hermite5", subdivisions=1, area_order=2,
+              area_rule="midpoint", area_stencil=7)
+    nodes = [dict(phase=(j+.5)/4-.5, weight=.25) for j in range(4)]
+    target.write_bytes(sample._toml(dict(plan, causal=op, nodes=nodes, previous_sha256="1"*64)))
+    with pytest.raises(ValueError, match="requires transfer"):
+        verify_causal_step(root/"input.toml", root, target)
+    target.write_bytes(sample._toml(dict(plan, toolchain=dict(plan["toolchain"], manifest_sha256="b"*64))))
+    with pytest.raises(ValueError, match="toolchain"):
+        verify_causal_step(root/"input.toml", root, target)
+    with pytest.raises(ValueError, match="free field"):
+        sample._verify(root, free=root)
     with pytest.raises(ValueError, match="restart"):
         sample._verify(root, restart=root)
     for key, value in (("checkpoint", True), ("start_origin_sha256", "a"*64), ("history", [{}]),

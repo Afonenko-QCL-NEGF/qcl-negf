@@ -336,6 +336,8 @@ def verify_bdd_plan(card, check):
             _require(hashlib.file_digest(stream, "sha256").hexdigest() == p["study_sha256"], "study SHA-256")
         layout = verify_layout(t, given, _measure(cfg, p, planned=True))
         out = dict(kind="bdd_plan", physical_validation="pending", bdd_layout=layout)
+        if "zero" in t:
+            _require(layout["schema"] in (_V2_SCHEMA, _CURRENT_SCHEMA), "BDD zero plan layout")
         if layout["schema"] in (_V2_SCHEMA, _CURRENT_SCHEMA):
             from .equilibrium_bdd_storage import verify_plan_storage
 

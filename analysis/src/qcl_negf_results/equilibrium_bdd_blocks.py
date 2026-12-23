@@ -46,14 +46,17 @@ def verify_transfer(t, nodes, *, plan):
     if plan:
         return
     report = t["transfer"]
-    _require(type(report["stride"]) is int and report["stride"] == 0
-             and report["correction"] is False and len(report["rows"]) == len(nodes),
+    _require(set(report) == {"stride", "correction", "rows", "passed"}
+             and type(report["stride"]) is int and report["stride"] == 0 and report["correction"] is False
+             and isinstance(report["rows"], list) and len(report["rows"]) == len(nodes),
              "BDD transfer axes")
     rule = t["rule"]
     tile = max(1, min(rule["length"], max(256, 2*rule["pad"]))-1)
     for j, (row, node) in enumerate(zip(report["rows"], nodes, strict=True), 1):
-        _require(type(row["j"]) is int and row["j"] == j and row["phase"] == rule["phase"]+node["phase"]
-                 and row["tile"] == tile, "BDD transfer position")
+        _require(set(row) == {"j", "phase", "tile", "density", "rn", "rp", "power", "current", "passed"}
+                 and type(row["j"]) is int and row["j"] == j
+                 and type(row["phase"]) is float and row["phase"] == rule["phase"]+node["phase"]
+                 and type(row["tile"]) is int and row["tile"] == tile, "BDD transfer position")
         values = [row[key] for key in ("density", "rn", "rp", "power", "current")]
         _require(all(type(x) is float and math.isfinite(x) and x >= 0 for x in values),
                  "BDD transfer residual")

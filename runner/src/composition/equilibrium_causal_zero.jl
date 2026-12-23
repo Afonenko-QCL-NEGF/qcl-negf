@@ -38,8 +38,17 @@ function _zero_plan(card,root,history,budget)
         memory = max(memory,resources["required_memory_bytes"])
         disk += resources["required_disk_bytes"]
     end
+    mass = _zero_mass_storage(plan["configuration"],stages["free"])
+    memory = max(memory,Base.checked_add(stages["free"]["memory_bytes"],mass["memory_bytes"]))
+    disk += 2big(mass["disk_bytes"])
+    if isnothing(budget)
+        _admit_execution_resources(;memory_bytes=memory,disk_bytes=Int(disk),
+            directory=_linked_output_directory(root))
+    else
+        _bdd_slot_estimate(budget,memory,Int(disk))
+    end
     disk<=env["available_disk_bytes"] || throw(ArgumentError("causal zero requires $disk bytes on disk"))
-    plan["zero"] = Dict("stages"=>stages,"required_memory_bytes"=>memory,
+    plan["zero"] = Dict("stages"=>stages,"mass_storage"=>mass,"required_memory_bytes"=>memory,
         "required_disk_bytes"=>Int(disk),"prepare_history"=>history,"physical_validation"=>"pending")
     return plan
 end
@@ -90,12 +99,13 @@ function run_causal_zero(card::AbstractString,directory::AbstractString;prepare_
         return index
     end
     direct = nothing
+    mass_digest = nothing
     for (;name,prior,options) in _zero_route(prepare_history)
         restart = isempty(prior) ? nothing : joinpath(root,prior)
         out = joinpath(root,name)
         index["stage"] = name
         _equilibrium_publish(root,index)
-        row = causal_equilibrium_step(card,seed,out;restart,options...)
+        row = _causal_step(card,seed,out;restart,mass=options.mode===:free,options...)
         _bdd_match_plan(plan,row)
         row["versions"]==plan["versions"] || error("changed BDD versions")
         row["environment"]["field_storage"]==plan["zero"]["stages"][name]["storage"] ||
@@ -103,8 +113,12 @@ function run_causal_zero(card::AbstractString,directory::AbstractString;prepare_
         index["summaries"][name] = _linked_file_digest(joinpath(out,"summary.toml"))
         if name=="free"
             direct = row
+            mass_digest = _linked_file_digest(joinpath(out,"mass","summary.toml"))
             index["first_failure"] = _zero_failure(row)
         elseif name=="replay"
+            mass_digest==_linked_file_digest(joinpath(out,"mass","summary.toml")) ||
+                error("BDD restart differs in spectral mass")
+            index["mass_sha256"] = mass_digest
             for k in ("previous_sha256","causal_sha256","metrics","currents","transfer","mode_files")
                 isequal(row[k],direct[k]) || error("BDD restart differs in $k")
             end
