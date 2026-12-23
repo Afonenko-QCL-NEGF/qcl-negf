@@ -82,6 +82,8 @@ def _changed_operator(t, src, root, measure, frame):
     _require(name in ("alloy", "interfaces", "probes", "covariance"), "BDD operator")
     a = _array(root, "replacement_"+name, t["replacement"], t["mode_endian"])
     p, cfg = src["passport"], src["configuration"]
+    _require(name != "probes" or p.get("bdd_interface") != "local_product",
+             "BDD amplitude replacement with local IFR")
     _, stride, _, kt = _grid(src, measure)
     shifts, rough, alloy = _vertices(p, cfg, measure, frame, kt, stride, source=operator_source(src))
     wk = measure[3]

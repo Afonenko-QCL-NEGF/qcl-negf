@@ -55,7 +55,10 @@ def identities(t):
     p = t["passport"]
     model = {k: p[k] for k in ("resolved_physics", "donor_center_nm", "roughness", "spin", "sheet_cm2")}
     model["LA"] = {k: p["acoustic"][k] for k in ("model", "vertex", "cutoff_meV")}
-    exclude = {"study", "donor_center_nm", "roughness", "la_vertex", "la_cutoff_meV", "dump_modes", "dump_sources"}
+    if "bdd_interface" in p:
+        model["bdd_interface"] = p["bdd_interface"]
+    exclude = {"study", "donor_center_nm", "roughness", "la_vertex", "la_cutoff_meV", "dump_modes", "dump_sources",
+               "bdd_interface"}
     algorithm = {k: v for k, v in t["configuration"].items() if k not in exclude}
     return dict(input=t["input_sha256"], model=_digest(model), algorithm=_digest(algorithm),
                 implementation=_digest(t["source_identity"]))

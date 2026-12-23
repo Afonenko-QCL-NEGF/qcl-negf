@@ -7,13 +7,14 @@ import tomllib
 
 import numpy as np
 
-from .equilibrium import _E, _EPS, _HBAR, _KB, _M0, _card, _measure, _require, _unit
+from .equilibrium import _E, _EPS, _HBAR, _KB, _M0, _bdd_basis_options, _card, _measure, _require, _same, _unit
 from .equilibrium_bdd_checkpoint import identical, mass_guard, source_identity
 from .equilibrium_bdd_identity import identities
 from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_bdd_quadrature import verify_quadrature
 from .equilibrium_contour import _grid, contour_dimensions
 from .equilibrium_matsubara import _GRIDS, _bdd, _control_indices, _mesh
+from .equilibrium_matsubara_sources import _interfaces
 
 _SCHEMA = "qcl-negf-bdd-layout/v1"
 _V2_SCHEMA = "qcl-negf-bdd-layout/v2"
@@ -160,6 +161,7 @@ def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
                              ("projection_limit", "relative", "projection"), ("max_dress", "steps", "thermal"),
                              ("free_steps", "steps", "verification"), ("poisson_steps", "steps", "Poisson"),
                              ("field_steps", "steps", "field"), ("bdd_radial_order", "nodes", "field"),
+                             ("bdd_coordinates", "bool", "projection"), ("bdd_interface", "model", "IFR"),
                              ("seed_meV", "meV", "thermal"),
                              ("eta_meV", "meV", "thermal"), ("phase", "step", "energy")):
         if key in cfg:
@@ -223,15 +225,17 @@ def verify_layout(t, given, measure, files=None):
     if not keys and not planned:
         _require(1 not in given.get("gauss_orders", ()), "BDD midpoint layout missing")
         _require("bdd_radial_order" not in given, "BDD integrated layout missing")
+        _require(not {"bdd_coordinates", "bdd_interface"} & given.keys(), "BDD coordinate layout missing")
         return None
     expected = {"bdd_layout", "identities"} if planned else {"bdd_layout", "identities", "bdd_applied"}
     _require(keys == expected, "BDD layout fields "+str(sorted(keys ^ expected)))
     cfg, p = t["configuration"], t["passport"]
+    _bdd_basis_options(cfg, p)
     source_identity(t)
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
     _require(saved["schema"] in (_SCHEMA, _V2_SCHEMA, _CURRENT_SCHEMA), "bdd_layout.schema")
-    if "bdd_radial_order" in given:
+    if {"bdd_radial_order", "bdd_coordinates", "bdd_interface"} & given.keys():
         _require(saved["schema"] == _CURRENT_SCHEMA, "BDD integrated layout version")
     _require(len(saved["axes"]["angular"]["nodes"]) == cfg["angles"] > 0, "bdd_layout.axes.angular.nodes")
     if p["lo_longitudinal"] == "axis":
@@ -264,6 +268,7 @@ def verify_layout(t, given, measure, files=None):
     out = dict(schema=saved["schema"], identities=t["identities"], dimensions=dim, planned=planned,
                working_nodes=layout["settings"]["working_nodes"]["applied"],
                pad=layout["settings"]["pad"]["applied"], shift=axes["shift"])
+    out.update({k: cfg[k] for k in ("bdd_coordinates", "bdd_interface") if k in cfg})
     if adaptive:
         out["quadrature"] = verify_quadrature(t, planned=planned, expect=_expect)
     if planned:
@@ -277,6 +282,22 @@ def verify_layout(t, given, measure, files=None):
     applied = dict(rank=cfg["rank"], periods=cfg["bdd_periods"], maximum_mode_loss=p["projection_loss"],
                    nangle=a["nangle"], order=a["order"], la_groups=len(a["emission"]),
                    active_la=a["active"], moment=files["matsubara_moment"])
+    applied.update({k: cfg[k] for k in ("bdd_coordinates", "bdd_interface") if k in cfg})
+    if cfg.get("bdd_coordinates"):
+        _require("bdd_frame" in files, "BDD coordinate frame missing")
+        _bdd_basis_options(cfg, p, files["bdd_frame"])
+    if cfg.get("bdd_interface") == "local_product":
+        # Восстанавливаем силу и интерполяцию по материалам и реальным граням.
+        # Массив Julia передан столбцами, нули вне пар должны остаться точными.
+        faces = measure[0]/(p["L0_m"]*1e9)
+        _, covariance, _ = _interfaces(p, p["resolved_physics"]["physical"],
+                                       (faces[1:]+faces[:-1])/2, np.diff(faces), np.eye(nz))
+        saved_columns = actual.get("interface_covariance")
+        _require(isinstance(saved_columns, list) and len(saved_columns) == nz
+                 and all(isinstance(v, list) and len(v) == nz and all(type(x) is float for x in v)
+                         for v in saved_columns), "bdd_applied.interface_covariance columns")
+        _same(saved_columns, covariance.T, "bdd_applied.interface_covariance", rtol=512*_EPS)
+        actual = {k: v for k, v in actual.items() if k != "interface_covariance"}
     if "faces_t" in axes["k"]:
         base, _, _, _ = _bdd(p, measure)
         layers = p["resolved_physics"]["physical"]["layers"]

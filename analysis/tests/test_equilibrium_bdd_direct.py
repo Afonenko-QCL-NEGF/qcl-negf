@@ -130,6 +130,39 @@ def test_five_channels_one_unpaired_partner_and_analytic_correction():
                                    atol=1e-13, rtol=2e-13)
 
 
+def test_local_product_direct_kms_and_current_vertex():
+    from qcl_negf_results.equilibrium_bdd_kms import _channels
+    from qcl_negf_results.equilibrium_bdd_vertex_scattering import _transform
+
+    frame, _, pad, (shifts, (_, _, weights), alloy), inputs = _fixture()
+    d = np.zeros((2, len(frame)))
+    d[0, 1:3], d[1, 2:4] = [.5, 1.], [1.5, .2]
+    operators = [frame.T @ np.diag(row) @ frame for row in d]
+    vertices = shifts, (frame, d.T @ d, weights), alloy
+    silent = shifts, (frame, np.zeros(len(frame)), weights), alloy
+    expected, edge = _by_pairs(frame, silent, pad, inputs)
+    result, removed, traces = direct._scatter(frame, vertices, pad, inputs)
+    rough = {}
+    for key, (g, _, rate) in inputs.items():
+        src = g[:, pad:-pad]
+        lifted = sum(op @ src @ op for op in operators)
+        a = rough[key] = np.einsum("ik,keab->ieab", weights, lifted)
+        if key == "r":
+            a = .5*(a+a.conj().swapaxes(-1, -2))
+        np.testing.assert_allclose(result[key], expected[key]+a, rtol=1e-13, atol=1e-13)
+        if rate:
+            np.testing.assert_allclose(removed[key], edge[key], rtol=1e-13, atol=1e-13)
+            part = _channels(frame, vertices, g, rate, None, 1, len(src[0])-1, pad)
+            np.testing.assert_allclose(part["IFR"], a[:, 1:], rtol=1e-13, atol=1e-13)
+    n, p = (inputs[k][0][:, pad:-pad] for k in ("n", "p"))
+    value = np.trace(rough["n"] @ p-rough["p"] @ n, axis1=-2, axis2=-1).real
+    np.testing.assert_allclose(traces["IFR"], value, atol=1e-13)
+    # Токовая вершина действует и на неэрмитовы матрицы.
+    h = inputs["h"][0][:, pad:-pad]
+    v, v0 = (_transform(h, frame, group, pad, ("even",))[0] for group in (vertices, silent))
+    np.testing.assert_allclose((v-v0)[:, pad:-pad], rough["h"], rtol=1e-13, atol=1e-13)
+
+
 def test_channel_sums_at_both_voltage_signs():
     frame, wk, pad, vertices, inputs = _fixture()
     actual, _, traces = direct._scatter(frame, vertices, pad, inputs)

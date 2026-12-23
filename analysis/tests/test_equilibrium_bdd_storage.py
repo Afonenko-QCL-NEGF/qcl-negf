@@ -1,5 +1,6 @@
 """Заявка БДД v2. Бюджет одной роли, последовательной пары и свободных матриц."""
 from copy import deepcopy
+import tomllib
 
 import pytest
 import test_equilibrium_bdd_export as sample
@@ -76,6 +77,67 @@ def test_v1_archive_and_v2_single(plans, tmp_path):
     env["required_disk_bytes"] -= costs["disk"]
     layout = _check(tmp_path, card, single)["bdd_layout"]
     assert "field_storage" not in verify_plan_storage(plain, layout)
+
+
+def test_causal_seed_without_field(exported, plans, tmp_path):
+    from qcl_negf_results.equilibrium_bdd_causal import _rule, verify_causal_step
+    from qcl_negf_results.equilibrium_bdd_screen import evaluate_screen
+    from qcl_negf_results.equilibrium_bdd_storage import _causal_storage
+
+    root, t, _, _, _ = _case(exported, tmp_path)
+    _, _, full = plans
+    t["environment"] = deepcopy(full["environment"])
+    t["passport"]["acoustic"]["workers"] = 1
+    t["discrete_stationary"] = False
+    f = t["matsubara"]["continuation"]
+    rules = dict(zero_rule="free-zero-v1", mass_rule="extended-line-v1", window_rule="vertex-window-v1",
+                 optical_rule="optical-zero-v1", screen_rule="bdd-physical-v1")
+    f.update(status="causal_seed", checkpoint=False, free_count=0, history=[], **rules)
+    for key in ("bridge", "currents", "gauss", "charge", "checkpoint_sha256"):
+        del f[key]
+    f["screen"] = evaluate_screen(f)
+    for name in list(t["mode_files"]):
+        if name.startswith(("bdd_used_", "bdd_fresh_", "bdd_prepared_")):
+            del t["mode_files"][name]
+            (root/(name+".bin")).unlink()
+    path = root/"bdd_checkpoint.toml"
+    seal = tomllib.loads(path.read_text())
+    path.unlink()
+    raw = sample._toml(dict(seal, files=t["mode_files"], scope="measurement_only", **rules))
+    (root/"bdd_diagnostic.toml").write_bytes(raw)
+    f["diagnostic_sha256"] = sample._sha(raw)
+    summary = sample._toml(t)
+    (root/"summary.toml").write_bytes(summary)
+    verified = sample._verify(root)
+    out = verified["continuation"]
+    assert out["scope"] == "measurement_only" and not out["checkpoint"] and not out["steps"]
+    assert out["zero_replay"]["agrees"] and out["zero_replay"]["bridge"] is None
+    assert out["screen"]["verdict"] == "unknown" and not verified["discrete_stationary"]
+
+    plan = deepcopy(t)
+    del plan["mode_files"], plan["matsubara"]
+    plan.update(schema="qcl-bdd-causal/v1", process="checked", restart_sha256=sample._sha(summary),
+                rule=_rule(f["rule"], 1), causal=dict(mode="neutral", interpolation="linear", subdivisions=1),
+                versions=dict(core_revision="1"*40, core_git_tree_sha1="2"*40, tree_verified=True,
+                              runner=t["source_identity"]["runner"]))
+    layout = dict(dimensions=t["dimensions"], working_nodes=f["rule"]["length"], pad=f["rule"]["pad"])
+    env = plan["environment"]
+    old = env["field_storage"]
+    env["field_storage"] = _causal_storage(plan, layout, 1, 1)
+    for key in ("memory", "disk"):
+        env["required_"+key+"_bytes"] += env["field_storage"][key]-old[key]
+    target = tmp_path/"causal.toml"
+    target.write_bytes(sample._toml(plan))
+    assert verify_causal_step(root/"input.toml", root, target)["source_status"] == "causal_seed"
+    with pytest.raises(ValueError, match="restart"):
+        sample._verify(root, restart=root)
+    for key, value in (("checkpoint", True), ("start_origin_sha256", "a"*64), ("history", [{}]),
+                       ("diagnostic_sha256", "b"*64), ("free_count", 1), ("zero_transfer", {})):
+        altered = deepcopy(t)
+        altered["matsubara"]["continuation"][key] = value
+        (root/"summary.toml").write_bytes(sample._toml(altered))
+        with pytest.raises(ValueError):
+            sample._verify(root)
 
 
 @pytest.mark.parametrize("profile", [False, True])

@@ -45,7 +45,7 @@ _REQUIRED = {*_INTS, *_REALS, "schema", "study", "roughness", "cells", "fft", "d
 _OPTIONAL = {"gauss_edges", "gauss_orders", "impurity_radial", "angular_depth", "lo_longitudinal",
              "spectral_scatter", "packed_vertices", "packed_kinetics", "poisson_interval", "la_vertex",
              "la_nangle", "la_order", "la_phase_limit", "la_algorithm", "matsubara_compress",
-             "bdd_refinement", "bdd_quadrature", "bdd_start", "bdd_radial_order"}
+             "bdd_refinement", "bdd_quadrature", "bdd_start", "bdd_radial_order", "bdd_coordinates", "bdd_interface"}
 
 
 def _card_options(cfg):
@@ -224,7 +224,14 @@ def field_shapes(t, cfg, measure):
         _reference(t, f, shift, mu, nz)
         lower_history(f["lower"], cfg["max_dress"])
         complex_shapes["bdd_lower"] = axes
-        if f["lower"]["passed"]:
+        if status == "causal_seed":
+            # Выполнен только нижний контур. Старта поля, моста и входа
+            # для повтора поля у такой опоры быть не может.
+            _require(f["lower"]["passed"] and f["checkpoint"] is False and f["resume"] is False
+                     and "mass_rule" in f and f.get("start_rule") == cfg.get("bdd_start")
+                     and "diagnostic_sha256" in f, "BDD causal seed")
+            keys.add("diagnostic_sha256")
+        elif f["lower"]["passed"]:
             keys.add("bridge")
             check_bridge(f["bridge"])
             _require(status in _ACTIVE if f["bridge"]["passed"] else status == "inconsistent_zero",

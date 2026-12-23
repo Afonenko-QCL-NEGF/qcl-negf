@@ -12,6 +12,7 @@ from .equilibrium import (
     _EPS0,
     _HBAR,
     _KB,
+    _bdd_basis_options,
     _impurity_mode,
     _require,
     _same,
@@ -79,7 +80,20 @@ def _pairs(k, count, *, midpoints=False):
 
 
 def _sites(g, probes, strength, weights):
-    """Независимые зонды v. Сумма вкладов (vᵀGv) vvᵀ без перекрёстных членов."""
+    """Вектор сил задаёт независимые зонды, матрица задаёт локальную ковариацию."""
+    if np.ndim(strength) == 2:
+        # По одному элементу Qᵀ |i⟩ Cᵢⱼ (QGQᵀ)ᵢⱼ ⟨j| Q. Храним обе
+        # ориентации даже для неэрмитовой G и только ненулевые пары.
+        i, j = np.nonzero(strength)
+        left, right = probes[i], probes[j]
+        result = np.empty((len(weights), *g.shape[1:]), dtype=np.result_type(g, strength))
+        block = max(1, 2**23//(g.itemsize*len(g)*max(1, len(i))*g.shape[-1]))
+        for start in range(0, g.shape[1], block):
+            sl = slice(start, start+block)
+            local = np.einsum("...si,si->...s", left @ g[:, sl], right)
+            total = np.einsum("ij,jns->ins", weights, local)*strength[i, j]
+            result[:, sl] = left.T @ (total[..., None]*right)
+        return result
     local = np.einsum("...si,si->...s", probes @ g, probes)
     total = np.einsum("ij,jns->ins", weights, local)*strength
     return probes.T @ (total[..., None]*probes)
@@ -101,8 +115,15 @@ def _interfaces(p, raw, x, widths, frame):
     _require(delta >= 0 and length > 0, "Matsubara IFR length")
     strength = np.pi*(delta*length*jump[jump != 0]/p["E0_eV"])**2
     z = _values(p["interfaces_nm"], strength.shape)/(1e9*p["L0_m"])
-    # interp берёт значение первой ячейки на шве z=0. Внутренние грани
-    # интерполируют амплитуду огибающей, а не уже возведённую в квадрат.
+    # interp берёт значение первой ячейки на шве z=0 для обеих моделей.
+    if p.get("bdd_interface") == "local_product":
+        _require(len(z) > 0 and np.all(widths > 0), "BDD local IFR cells")
+        # Интерполируем произведение двух огибающих в физических координатах.
+        # Фактор 1/Δx следует из нормировки каждой из них через √Δx.
+        d = np.column_stack([np.interp(z, x, col) for col in np.eye(len(x))])/widths
+        covariance = np.einsum("u,ui,uj->ij", strength, d, d)
+        return frame, covariance, length
+    _require(p.get("bdd_interface", "amplitude") == "amplitude", "BDD bdd_interface")
     probes = np.stack([np.interp(z, x, col) for col in (frame/np.sqrt(widths[:, None])).T], axis=1)
     return probes, strength, length
 
@@ -338,6 +359,7 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
     from .equilibrium_matsubara import _relative
 
     rule = _impurity_mode(cfg, p)
+    _bdd_basis_options(cfg, p, frame)
     # Адаптивные панели зависят от матрицы канала. Требуется независимое
     # воспроизведение узлов, одной оценки ошибки в паспорте недостаточно.
     _require("angular_tolerance" not in cfg and p["angular_method"] == "uniform",
@@ -395,6 +417,7 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
         control_sink(extra)
     order = _impurity_order(p, source)
     return {"checked_channels": _CHANNELS.copy(), "unchecked_channels": [],
+            **{key: p[key] for key in ("bdd_coordinates", "bdd_interface") if key in p},
             **({"impurity_angular_order": order} if order is not None else {}),
             **({"impurity_radial": rule} if "impurity_radial" in cfg else {}),
             "channel_residuals": residuals, "channel_block_max": peaks,

@@ -134,7 +134,8 @@ def _check_area(root, source):
     assert centered["controls"]["limiter"] == "continuous"
     for name, old in (("a2", "h2"), ("a2-free", "a2"), ("u2", "c2"), ("u2-free", "u2"),
                       ("u2-mix", "u2"), ("u2-resume", "u2-mix"),
-                      ("u2-double", "u2"), ("u2-next", "u2-double")):
+                      ("u2-double", "u2"), ("u2-next", "u2-double"),
+                      ("u2-plain", "u2"), ("u2-history", "u2"), ("u2-direct", "u2-history")):
         current, previous = root / name, root / old
         t = tomllib.loads((root / (name+".toml")).read_text())
         plan = _header(t, src, digest, plan=True)
@@ -144,7 +145,19 @@ def _check_area(root, source):
                 _header(t, src, digest, plan=True)
             t["environment"]["field_storage"][key] -= 1
         check = verify_causal_step(card, source, current, restart=previous)
-        assert check["storage"] == plan and check["checked_arrays"] == 12
+        prepared = name in ("u2-plain", "u2-history")
+        assert check["storage"] == plan and check["checked_arrays"] == 12+prepared
+        assert ("preparation" in check) == prepared
+        if prepared:
+            log = check["preparation"]["log"]
+            assert len(log) == check["controls"]["prepare_steps"] == 3
+            assert check["controls"]["prepare_history"] == (0 if name == "u2-plain" else 3)
+            assert [len(row["c"]) for row in log] == ([1, 1, 1] if name == "u2-plain" else [1, 2, 3])
+            assert "intermediate_width_updates" in check["result"]["unverified"]
+            record = tomllib.loads((current / "summary.toml").read_text())
+            record["preparation"]["log"][0]["residual"] += .001
+            with pytest.raises(ValueError, match="causal seal"):
+                _arrays(current, record)
         assert check["controls"]["area_order"] == (4 if name in ("u2-double", "u2-next") else 2)
         assert check["controls"].get("area_refine", False) == (name == "u2-double")
         assert "currents" in check["result"] and plan["field_storage"]["flow_buffers"] > 0

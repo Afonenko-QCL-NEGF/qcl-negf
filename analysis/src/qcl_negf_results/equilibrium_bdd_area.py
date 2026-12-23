@@ -6,6 +6,7 @@ import numpy as np
 from .equilibrium import _require
 from .equilibrium_bdd_replay import _MATRIX
 from .equilibrium_bdd_smooth import _continuous_factor
+from .equilibrium_bdd_width import unpack_width
 from .equilibrium_matsubara import _relative
 
 
@@ -195,7 +196,10 @@ def area_lines(t, earlier, used):
                 a = a[..., None]
             return a.transpose(2, 3, 0, 1)
 
-        old = np.ascontiguousarray(read(earlier, "n")+read(earlier, "p"))
+        if "prepare_steps" in t["causal"]:
+            old = unpack_width(earlier["prepared_width"], n, len(source), used["n"].shape[0], k)
+        else:
+            old = np.ascontiguousarray(read(earlier, "n")+read(earlier, "p"))
         if "width_mix" in t["causal"]:
             _require(repeated and "previous" in earlier, "BDD missing previous width")
             alpha = t["causal"]["width_mix"]

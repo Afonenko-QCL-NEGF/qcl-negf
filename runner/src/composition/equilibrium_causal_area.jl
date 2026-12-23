@@ -3,12 +3,32 @@
 const _BDD_AREA_NAMES = (:r,:n,:p,:h,:fresh_n,:fresh_p)
 _bdd_area_file(name) = name in (:fresh_n,:fresh_p) ? "bdd_$name" : "bdd_used_$name"
 
-function _bdd_area_store(root,shape;previous=false,mixed=false)
+function _bdd_area_store(root,shape;previous=false,mixed=false,packed::Bool=false)
     r,c,n,nk,q = shape
     r==c && all(>(0),shape) && 16prod(big,shape)<=typemax(Int) ||
         throw(ArgumentError("invalid BDD area dimensions"))
-    bytes = 16prod(shape)
-    block = 16r^2*n
+    compact(name) = packed && name!==:h
+    element(name) = compact(name) ? Float64 : ComplexF64
+    bytes(name) = sizeof(element(name))*prod(shape)
+    block(name) = sizeof(element(name))*r^2*n
+    # В памяти одновременно хранится только один упакованный участок.
+    scratch = packed ? Array{Float64}(undef,r,c,min(n,64)) : nothing
+    function transfer!(io,a,writing)
+        x = reshape(a,r,c,:)
+        for start in 1:64:size(x,3)
+            stop=min(size(x,3),start+63)
+            part=view(x,:,:,start:stop)
+            buffer=view(scratch,:,:,1:stop-start+1)
+            if writing
+                LinkedCore.linked_bdd_pack!(buffer,part)
+                write(io,buffer)==sizeof(Float64)*length(part) || error("incomplete packed write")
+            else
+                read!(io,buffer)
+                LinkedCore.linked_bdd_unpack!(part,buffer)
+            end
+        end
+        return a
+    end
     readable = mixed ? (:n,:p,:fresh_n,:fresh_p) : (:fresh_n,:fresh_p)
     names = previous ? readable : _BDD_AREA_NAMES
     written = Dict(name=>fill(previous,nk,q) for name in names)
@@ -17,18 +37,18 @@ function _bdd_area_store(root,shape;previous=false,mixed=false)
         for name in names
             file = path(name)
             (ispath(file) || islink(file)) && throw(ArgumentError("existing BDD area file"))
-            open(io->truncate(io,bytes),file,"w")
+            open(io->truncate(io,bytes(name)),file,"w")
         end
     end
     function locate(name,j,k)
         name in names && j isa Int && 1<=j<=q && k isa Int && 0<=k<=nk ||
             throw(ArgumentError("invalid BDD area block"))
         file = path(name)
-        isfile(file) && !islink(file) && filesize(file)==bytes ||
+        isfile(file) && !islink(file) && filesize(file)==bytes(name) ||
             throw(ArgumentError("malformed BDD area file $name"))
         span = iszero(k) ? (1:nk) : (k:k)
         dims = iszero(k) ? (r,c,n,nk) : (r,c,n)
-        offset = ((j-1)*nk+first(span)-1)*block
+        offset = ((j-1)*nk+first(span)-1)*block(name)
         return file,dims,offset,view(written[name],span,j)
     end
     function readblock(name,j,k)
@@ -36,7 +56,8 @@ function _bdd_area_store(root,shape;previous=false,mixed=false)
         all(seen) || throw(ArgumentError("incomplete BDD area position"))
         a = open(file) do io
             seek(io,offset)
-            read!(io,Array{ComplexF64}(undef,dims))
+            dest = Array{ComplexF64}(undef,dims)
+            compact(name) ? transfer!(io,dest,false) : read!(io,dest)
         end
         all(isfinite,a) || throw(ArgumentError("nonfinite BDD area block"))
         return a
@@ -46,9 +67,14 @@ function _bdd_area_store(root,shape;previous=false,mixed=false)
         file,dims,offset,seen = locate(name,j,k)
         eltype(a)==ComplexF64 && size(a)==dims && all(isfinite,a) ||
             throw(ArgumentError("invalid BDD area values"))
+        fill!(seen,false)
         open(file,"r+") do io
             seek(io,offset)
-            write(io,a)==16prod(dims) || error("incomplete BDD area write")
+            if compact(name)
+                transfer!(io,a,true)
+            else
+                write(io,a)==16prod(dims) || error("incomplete BDD area write")
+            end
         end
         fill!(seen,true)
         return nothing
@@ -59,7 +85,7 @@ function _bdd_area_store(root,shape;previous=false,mixed=false)
             file,_,_,_ = locate(name,1,0)
             all(written[name]) || throw(ArgumentError("missing BDD area block $name"))
             files[_bdd_area_file(name)] = Dict("sha256"=>_linked_file_digest(file),
-                "shape"=>collect(shape),"element"=>"ComplexF64")
+                "shape"=>collect(shape),"element"=>string(element(name)))
         end
         return files
     end
@@ -70,6 +96,14 @@ function _bdd_area_previous(t,report)
     op,want = t["causal"],report["causal"]
     order,target = get(op,"area_order",0),get(want,"area_order",0)
     for item in (op,want)
+        if haskey(item,"prepare_steps") || haskey(item,"prepare_history")
+            get(item,"area_rule","")=="midpoint" && item["mode"]=="neutral" &&
+                order>0 && !haskey(item,"width_mix") && !haskey(item,"area_refine") ||
+                throw(ArgumentError("preparation requires repeated neutral BDD midpoint quadrature"))
+            _bdd_width_control(get(item,"prepare_steps",nothing),get(item,"prepare_history",nothing),
+                get(item,"area_order",0),:midpoint)
+            item["prepare_steps"]>0 || throw(ArgumentError("unexpected disabled BDD preparation"))
+        end
         if haskey(item,"area_refine")
             item["area_refine"]===true && get(item,"area_rule","")=="midpoint" &&
                 item["mode"]=="neutral" && !haskey(item,"width_mix") &&

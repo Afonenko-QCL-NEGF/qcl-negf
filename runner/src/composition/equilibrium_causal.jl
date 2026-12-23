@@ -1,8 +1,9 @@
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
-        area_rule=:gauss,area_stencil=5,thermal_scattering=:direct)
+        area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
+    _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule)
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
         throw(ArgumentError("causal step requires a BDD field card"))
     z,r,k,n,pad = big.((input.nz,input.cfg["rank"],input.cfg["rings"],grid.length,grid.pad))
@@ -57,6 +58,26 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
     flow = 8*(z*k*threads+12n+64z+128)
     memory = kernels+work+contacts+retained+flow
     disk = 6matrix*positions+16z+32z*k
+    if packed
+        area_order>0 || throw(ArgumentError("packed storage requires area quadrature"))
+        packing = 8r^2*min(n,64)
+        memory += packing
+        disk -= 5matrix*positions÷2
+        smooth = (;smooth...,packing)
+    end
+    if verify_transfer
+        area_order>0 || throw(ArgumentError("transfer requires area quadrature"))
+        transfer = 4matrix + 4096positions
+        memory += transfer
+        disk += 4096positions
+        smooth = (;smooth...,transfer)
+    end
+    if prepare_steps>0
+        width = _bdd_width_storage(n,positions,r,k,z,threads,prepare_steps,prepare_history)
+        memory += width.prepare_buffers
+        disk += width.prepare_triangle+width.prepare_log
+        smooth = (;smooth...,width...)
+    end
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD causal storage overflow"))
     return (;memory=Int(memory),disk=Int(disk),single_matrix=Int(matrix),
         map(Int,smooth)...,
@@ -64,6 +85,7 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
 end
 
 include("equilibrium_causal_area.jl")
+include("equilibrium_causal_width.jl")
 function _bdd_area_control(order,interpolation,rule,stencil)
     order===0 && return rule===:gauss && stencil===5
     return order isa Int && interpolation===:hermite5 && rule isa Symbol && rule in (:gauss,:midpoint) &&
@@ -75,7 +97,7 @@ const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v1"
 
 function _bdd_causal_seal(t)
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
-        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","currents")
+        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","currents","preparation","transfer")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -128,20 +150,28 @@ function _bdd_causal_restart(previous,report)
         _linked_file_digest(file)==v["sha256"] || throw(ArgumentError("changed BDD causal $name"))
         return nothing
     end
+    packed = haskey(op,"area_format")
+    packed && !(order>0 && op["area_format"]=="hermitian-v1") &&
+        throw(ArgumentError("unexpected BDD block format"))
+    hermitian = packed ? Float64 : ComplexF64
     for name in ("r","n","p","h")
-        load("bdd_used_"*name,ComplexF64,shape)
+        load("bdd_used_"*name,name=="h" ? ComplexF64 : hermitian,shape)
     end
     load("bdd_used_U",Float64,(z,))
     for name in ("T","D","I","FA")
         load("bdd_"*name,Float64,(z,k))
     end
-    length(files)==12 || throw(ArgumentError("unexpected BDD causal array"))
-    n = load("bdd_fresh_n",ComplexF64,shape;read_data=iszero(order))
-    p = load("bdd_fresh_p",ComplexF64,shape;read_data=iszero(order))
+    prepared = _bdd_width_report(t)
+    if prepared
+        load("bdd_width",Float64,(shape[3]*2order,r*(r+1)÷2,k))
+    end
+    length(files)==12+prepared || throw(ArgumentError("unexpected BDD causal array"))
+    n = load("bdd_fresh_n",hermitian,shape;read_data=iszero(order))
+    p = load("bdd_fresh_p",hermitian,shape;read_data=iszero(order))
     U = load("bdd_fresh_U",Float64,(z,);read_data=true)
     report["previous_sha256"] = bytes2hex(sha256(raw))
     if order>0
-        readblock = _bdd_area_store(root,shape;previous=true,mixed=haskey(report["causal"],"width_mix"))
+        readblock = _bdd_area_store(root,shape;previous=true,packed,mixed=haskey(report["causal"],"width_mix"))
         state = (;get=readblock,U,mu=t["fresh_mu"],order)
         if haskey(op,"area_rule")
             state = (;state...,area_rule=Symbol(op["area_rule"]),area_stencil=op["area_stencil"])
@@ -152,7 +182,7 @@ function _bdd_causal_restart(previous,report)
     return haskey(op,"limiter") ? (;state...,limiter=Symbol(op["limiter"])) : state
 end
 
-function _bdd_causal_save!(report,root,result,storage=nothing)
+function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothing)
     files = report["mode_files"] = Dict{String,Any}()
     if isnothing(storage)
         _bdd_save_state!(files,root,"used",result.used)
@@ -176,6 +206,10 @@ function _bdd_causal_save!(report,root,result,storage=nothing)
     report["used_mu"] = result.used_mu
     report["fresh_mu"] = result.fresh.mu
     report["rule"]==_equilibrium_plain(result.rule) || error("different applied BDD causal rule")
+    if hasproperty(result,:transfer)
+        report["transfer"] = _equilibrium_plain(result.transfer)
+    end
+    _bdd_width_save!(report,root,result,observations)
     _equilibrium_publish(root,_bdd_causal_seal(report),"causal.toml")
     report["causal_sha256"] = _linked_file_digest(joinpath(root,"causal.toml"))
 end
@@ -183,7 +217,8 @@ end
 """
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
-        width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false, restart=nothing, check=false)
+        width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false,
+        prepare_steps=0, prepare_history=0, packed_area=area_order!=0, restart=nothing, check=false)
 
 Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
@@ -207,13 +242,22 @@ end
 новый порядок и выключите уточнение.
 На повторном тепловом шаге `width_mix` задаёт долю свежей Γ.
 По умолчанию переносится вся Γ. Для `:free` смешивание запрещено.
+При повторе на той же равномерной мере `prepare_steps` задаёт число
+тепловых обновлений Γ и U перед полным шагом. При `prepare_history=0`
+используется среднее с долей 1/2, при положительной глубине — Андерсон
+с проверкой положительности. История начинается заново при каждом вызове.
+Уточнение, смешивание и свободный шаг требуют отключённой подготовки.
+На квадратуре по умолчанию пять эрмитовых полей записываются без потерь,
+`h` остаётся комплексной. Для контроля задайте `packed_area=false`.
+На свободной квадратуре сверяется вход полевого Дайсона при V=0.
 При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
 """
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
-        limiter=:dyadic,area_refine=false,restart=nothing,check::Bool=false)
+        limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0,packed_area::Bool=area_order!=0,
+        restart=nothing,check::Bool=false)
     subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
         _bdd_area_control(area_order,interpolation,area_rule,area_stencil) && (area_order===0 || !isnothing(restart)) &&
         (limiter===:dyadic || (limiter===:continuous && interpolation===:hermite5)) &&
@@ -225,15 +269,24 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         (isnothing(restart) || restart isa AbstractString) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
+    _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule,mode,width_mix,area_refine)
+    verify_transfer = area_order!=0 && mode===:free
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true,
-        causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering))
+        causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
+            prepare_steps,prepare_history,packed_area,verify_transfer))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
     report["versions"]["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver"))
     options = (;subdivisions,mode,interpolation)
     report["causal"] = _equilibrium_plain(options)
+    packed_area && (report["causal"]["area_format"]="hermitian-v1")
+    verify_transfer && (report["causal"]["verify_transfer"]=true)
+    if prepare_steps>0
+        report["causal"]["prepare_steps"] = prepare_steps
+        report["causal"]["prepare_history"] = prepare_history
+    end
     limiter===:continuous && (report["causal"]["limiter"]="continuous")
     thermal_scattering===:real && (report["causal"]["thermal_scattering"]="real")
     if area_order>0
@@ -275,19 +328,26 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         _equilibrium_publish(root,report)
         try
             storage = area_order===0 ? nothing : _bdd_area_store(root,
-                (cfg["rank"],cfg["rank"],report["rule"]["length"],cfg["rings"],2area_order))
+                (cfg["rank"],cfg["rank"],report["rule"]["length"],cfg["rings"],2area_order);packed=packed_area)
+            observations = nothing
+            if prepare_steps>0
+                observations = _bdd_width_observer(state)
+                storage = (;storage...,prepare=observations.observe)
+            end
             timed = @timed LinkedCore.linked_bdd_causal_step(problem,chain,out,initial.lower;
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
                 grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,area_rule,area_stencil,storage,
-                width_mix,thermal_scattering,limiter,area_refine,options...)
+                width_mix,thermal_scattering,limiter,area_refine,prepare_steps,prepare_history,verify_transfer,options...)
             get(timed.value,:limiter,:dyadic)===limiter &&
                 get(timed.value.fresh,:limiter,:dyadic)===limiter || error("changed BDD limiter")
             get(timed.value,:thermal_scattering,:direct)===thermal_scattering ||
                 error("changed BDD thermal scattering")
             get(timed.value,:area_refine,false)===area_refine || error("changed BDD area refinement")
             get(timed.value,:width_mix,1.)===width_mix || error("changed BDD width mixing")
-            _bdd_causal_save!(report,root,timed.value,storage)
+            hasproperty(timed.value,:transfer)==verify_transfer || error("missing BDD transfer")
+            _bdd_causal_save!(report,root,timed.value,storage;observations)
+            report["solve_gc_seconds"] = timed.gctime
             report["solve_seconds"],report["solve_allocated_bytes"] = timed.time,timed.bytes
             _linked_file_digest(joinpath(source,"summary.toml"))==report["restart_sha256"] ||
                 throw(ArgumentError("changed BDD source"))
@@ -318,7 +378,8 @@ end
 function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
-        "--area-rule","--area-stencil","--area-refine","--width-mix","--thermal-scattering","--limiter","--restart","--check"))
+        "--area-rule","--area-stencil","--area-refine","--width-mix","--thermal-scattering","--limiter",
+        "--prepare-steps","--prepare-history","--restart","--check"))
     haskey(opts,"--area-refine") && opts["--area-refine"]!="true" &&
         throw(ArgumentError("--area-refine only accepts true"))
     check = haskey(opts,"--check")
@@ -329,6 +390,8 @@ function _equilibrium_causal_cli(args)
         area_stencil=parse(Int,get(opts,"--area-stencil","5")),
         area_refine=haskey(opts,"--area-refine"),
         width_mix=parse(Float64,get(opts,"--width-mix","1")),
+        prepare_steps=parse(Int,get(opts,"--prepare-steps","0")),
+        prepare_history=parse(Int,get(opts,"--prepare-history","0")),
         limiter=Symbol(get(opts,"--limiter","dyadic")),
         thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)

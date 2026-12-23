@@ -87,6 +87,68 @@ def test_v3_applied_thermal_limits_and_seed(exported, tmp_path):
     assert settings["seed_meV"]["applied"] == "unused" and settings["seed_meV"]["reason"] == "field_disabled"
 
 
+@pytest.mark.parametrize("options", [dict(bdd_coordinates=True), dict(bdd_coordinates=False),
+                                     dict(bdd_interface="amplitude"), dict(bdd_interface="local_product")])
+def test_optional_basis_and_interface(options):
+    from qcl_negf_results.equilibrium import _bdd_basis_options
+
+    cfg = dict(matsubara_grid="standard", rank=3, interface_count=0, **options)
+    p = dict(cells=[1, 2], **options)
+    _bdd_basis_options(cfg, p, np.eye(3))
+    with pytest.raises(ValueError, match="BDD passport"):
+        _bdd_basis_options(cfg, dict(cells=p["cells"]))
+    if cfg.get("bdd_coordinates"):
+        for bad in (dict(rank=2), dict(interface_count=1), dict(bdd_refinement={})):
+            with pytest.raises(ValueError, match="BDD coordinate dimensions"):
+                _bdd_basis_options(dict(cfg, **bad), p)
+    if cfg.get("bdd_interface") == "local_product":
+        with pytest.raises(ValueError, match="BDD bdd_interface"):
+            _bdd_basis_options(dict(cfg, bdd_quadrature={}), p)
+
+
+def test_local_ifr_basis_model_and_applied_covariance(exported, tmp_path):
+    _, t, given, measure, files = _case(exported, tmp_path)
+    cfg, p, a = t["configuration"], t["passport"], t["bdd_applied"]
+    original = identities(t)
+    for data in (given, cfg, p, a):
+        data["bdd_coordinates"] = True
+    coords = identities(t)
+    assert coords["model"] == original["model"] and coords["algorithm"] != original["algorithm"]
+    for data in (given, cfg, p, a):
+        data["bdd_interface"] = "local_product"
+    local = identities(t)
+    assert local["model"] != coords["model"] and local["algorithm"] == coords["algorithm"]
+    files["bdd_frame"] = np.eye(3)
+    raw = p["resolved_physics"]["physical"]
+    raw["interface_roughness_height"] = "2e-10 m"
+    raw["interface_correlation_length"] = "4e-9 m"
+    edge = np.array([0., .1, .3])
+    for layer, value in zip(raw["layers"], edge, strict=True):
+        layer["conduction_band_edge"] = f"{value} eV"
+    # При Δx=1 внутренние грани используют по половине каждой ячейки.
+    d = np.array([[1., 0., 0.], [.5, .5, 0.], [0., .5, .5]])
+    scale = np.pi*(.1*2*(edge-np.roll(edge, 1))/.2)**2
+    a["interface_covariance"] = (d.T @ np.diag(scale) @ d).T.tolist()
+    t["identities"] = identities(t)
+    layout = t["bdd_layout"]
+    layout.update(centres_L0=[.5, 1.5, 2.5], widths_L0=[1., 1., 1.])
+    _extended_settings(layout, cfg, given, p, schema="qcl-negf-bdd-layout/v3")
+    assert verify_layout(t, given, measure, files)["bdd_interface"] == "local_product"
+    with pytest.raises(ValueError, match="coordinate frame"):
+        verify_layout(t, given, measure, dict(files, bdd_frame=np.eye(3)[::-1]))
+    for key, value in (("bdd_coordinates", 1), ("bdd_interface", "amplitude")):
+        for field in ("passport", "bdd_applied"):
+            altered = deepcopy(t)
+            altered[field][key] = value
+            with pytest.raises(ValueError, match=key):
+                verify_layout(altered, given, measure, files)
+    for i, j in ((0, 0), (1, 0), (0, 2)):
+        altered = deepcopy(t)
+        altered["bdd_applied"]["interface_covariance"][i][j] += 1e-9
+        with pytest.raises(ValueError, match="interface_covariance"):
+            verify_layout(altered, given, measure, files)
+
+
 def test_plan_and_restart(exported, tmp_path, monkeypatch, capsys):
     root, t, given, measure, files = _case(exported, tmp_path)
     card = root/"input.toml"

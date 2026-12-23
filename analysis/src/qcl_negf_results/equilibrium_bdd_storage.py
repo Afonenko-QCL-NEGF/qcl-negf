@@ -112,7 +112,28 @@ def _causal_storage(t, layout, m, threads):
     if "flow_buffers" in t.get("environment", {}).get("field_storage", {}):
         smooth["flow_buffers"] = 8*(z*k*threads+12*n+64*z+128)
         extra += smooth["flow_buffers"]
-    return dict(memory=kernels+work+contacts+extra, disk=6*q*matrix+16*z+32*z*k, single_matrix=matrix,
+    disk = 6*q*matrix+16*z+32*z*k
+    if t.get("causal", {}).get("area_format") == "hermitian-v1":
+        smooth["packing"] = 8*r*r*min(n, 64)
+        extra += smooth["packing"]
+        disk -= 5*q*matrix//2
+    if t.get("causal", {}).get("verify_transfer"):
+        smooth["transfer"] = 4*matrix+4096*q
+        extra += smooth["transfer"]
+        disk += 4096*q
+    if "prepare_steps" in t.get("causal", {}):
+        depth, steps = t["causal"]["prepare_history"], t["causal"]["prepare_steps"]
+        b = r*(r+1)//2
+        triangle = 8*n*q*b*k
+        states = (2+int(depth > 0)+depth)*triangle+8*depth*(z+4*depth)
+        derivatives = 8*min(threads, k)*(n*q*(2*b+6)+4+r*r)
+        transform = 8*n*q*(z+24)
+        log = 2*steps*(4096+128*z+64*depth)
+        buffers = states+derivatives+transform+log
+        smooth.update(prepare_triangle=triangle, prepare_log=log, prepare_buffers=buffers)
+        extra += buffers
+        disk += triangle+log
+    return dict(memory=kernels+work+contacts+extra, disk=disk, single_matrix=matrix,
                 kernels=kernels, work=work, thread_contacts=contacts, tile_rows=tile, **smooth)
 
 

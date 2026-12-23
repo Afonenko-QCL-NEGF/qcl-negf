@@ -36,6 +36,55 @@ import QCLNEGFRunner as Runner
     @test_throws ArgumentError Runner.causal_equilibrium_step("","","";interpolation=:other)
 end
 
+@testset "Подготовка Γ. История, память и наблюдение Solver" begin
+    input = (;nz=7,cfg=Dict("rank"=>7,"rings"=>4,"field_steps"=>1050))
+    grid = (;length=776,pad=8)
+    la = (;kernel=23520)
+    estimate(d) = Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,2,:midpoint,7,:direct,6,d)
+    s = estimate(3)
+    @test s.prepare_triangle==8*1552*4*28*4
+    @test s.prepare_buffers==41135640 && s.memory==273959144 && s.disk==122435312
+    @test estimate(0).memory<s.memory
+    @test_throws ArgumentError estimate(typemax(Int))
+    @test_throws ArgumentError Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,2,:midpoint,
+        7,:direct,typemax(Int),typemax(Int))
+    for (steps,depth) in ((0,1),(1,2),(-1,0),(1,-1),(true,0),(1,false),(1.,0),(1,1.))
+        @test_throws ArgumentError Runner._bdd_width_control(steps,depth,2,:midpoint)
+    end
+    for options in ((;mode=:free),(;area_rule=:gauss),(;width_mix=.5),(;area_refine=true))
+        base = (;area_order=4,area_rule=:midpoint,prepare_steps=1,interpolation=:hermite5,restart="prev")
+        @test_throws ArgumentError Runner.causal_equilibrium_step("","","";base...,options...)
+    end
+    op = Dict{String,Any}("mode"=>"neutral","area_order"=>2,"area_rule"=>"midpoint",
+        "area_stencil"=>7,"interpolation"=>"hermite5","prepare_steps"=>1,"prepare_history"=>0)
+    prev = Dict("causal"=>Dict("mode"=>"neutral"))
+    @test_throws ArgumentError Runner._bdd_area_previous(prev,Dict("causal"=>op))
+    mktempdir() do root
+        t = Dict{String,Any}("causal"=>op,"configuration"=>Dict("rank"=>2,"rings"=>1,"cells"=>[2]),
+            "rule"=>Dict("length"=>3),"nodes"=>zeros(4),"mode_files"=>Dict{String,Any}())
+        initial = (;mu=-.2,U=zeros(2))
+        state = (;width=ones(12,3,1),mu=-.1,U=[.5,-.5])
+        row = (;j=1,mu_in=-.2,mu=-.1,Iold=.98,I=1.,rP=.2,residual=.03,check=0.,psd=.01,
+            limited=2,c=[1.],extra=false,accepted=false)
+        watch = Runner._bdd_width_observer(initial)
+        event = (;previous=initial,row,state,out=(;U=2state.U,profile=[.4,.6]))
+        watch.observe(event)
+        @test_throws ErrorException watch.observe(event)
+        value = (;preparation=(;state,log=[row]))
+        @test_throws ErrorException Runner._bdd_width_save!(t,root,value,nothing)
+        Runner._bdd_width_save!(t,root,value,watch)
+        @test t["mode_files"]["bdd_width"]["shape"]==[12,3,1]
+        @test read!(joinpath(root,"bdd_width.bin"),similar(state.width))==state.width
+        @test Runner._bdd_width_report(TOML.parse(sprint(io->TOML.print(io,t))))
+        for (key,bad) in (("mu_in",0.),("accepted",true),("extra",true),("c",[.5]),
+                ("psd",-1.),("limited",13),("Iold",NaN),("j",true),("profile",[.2,.3]))
+            corrupted = deepcopy(t)
+            corrupted["preparation"]["log"][1][key] = bad
+            @test_throws ArgumentError Runner._bdd_width_report(corrupted)
+        end
+    end
+end
+
 @testset "Обе инжекции и потенциал необходимы при повторе" begin
     mktempdir() do root
         report = Dict{String,Any}(k=>Dict() for k in ("identities","source_identity","versions",
@@ -277,6 +326,33 @@ end
             write(io,0xff)
         end
         @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+    end
+end
+
+@testset "Переходы между позициями, кольцами и блоками по 64 энергии" begin
+    mktempdir() do root
+        shape = (3,3,67,2,4)
+        storage = Runner._bdd_area_store(root,shape;packed=true)
+        data = [ComplexF64(10000j+1000k+e+i+l,i-l) for i in 1:3,l in 1:3,e in 1:67,k in 1:2,j in 1:4]
+        for name in Runner._BDD_AREA_NAMES, j in 4:-1:1, k in 2:-1:1
+            if (name,j,k)==(:fresh_p,1,1)
+                @test_throws ArgumentError storage.records()
+                @test_throws ArgumentError storage.get(name,j,0)
+            end
+            storage.put(name,j,k,data[:,:,:,k,j])
+        end
+        files = storage.records()
+        @test files["bdd_used_h"]["element"]=="ComplexF64"
+        @test files["bdd_fresh_n"]["element"]=="Float64"
+        readblock = Runner._bdd_area_store(root,shape;previous=true,packed=true)
+        for j in 1:4
+            @test storage.get(:r,j,0)==data[:,:,:,:,j]
+            @test readblock(:fresh_p,j,2)==data[:,:,:,2,j]
+        end
+        corrupt = data[:,:,:,1,1]
+        corrupt[1,2,65] += 1
+        @test_throws ArgumentError storage.put(:n,1,1,corrupt)
+        @test_throws ArgumentError storage.records()
     end
 end
 end

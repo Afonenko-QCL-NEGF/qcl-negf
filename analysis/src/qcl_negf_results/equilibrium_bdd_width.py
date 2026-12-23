@@ -1,0 +1,76 @@
+"""Подготовка Γ на общей мере. Сама история на следующий шаг не переносится."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .equilibrium import _require
+from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_matsubara import _poisson
+
+
+def width_controls(t, *, plan):
+    op = t["causal"]
+    enabled = "prepare_steps" in op
+    _require(enabled == ("prepare_history" in op) and ("preparation" in t) == (enabled and not plan),
+             "BDD width preparation presence")
+    if not enabled:
+        return False
+    steps, depth = op["prepare_steps"], op["prepare_history"]
+    _require(type(steps) is int and type(depth) is int and 0 <= depth <= steps and steps > 0
+             and op.get("mode") == "neutral" and op.get("area_rule") == "midpoint"
+             and "area_order" in op and "width_mix" not in op and "area_refine" not in op
+             and "previous_sha256" in t, "BDD width preparation controls")
+    if not plan:
+        _check_log(t, steps, depth)
+    return True
+
+
+def _check_log(t, steps, depth):
+    p = t["preparation"]
+    z = t["dimensions"]["cells"]
+    points = t["rule"]["length"]*len(t["nodes"])*t["dimensions"]["rings"]
+
+    def finite(x):
+        return type(x) is float and math.isfinite(x)
+
+    def vector(v, n):
+        return type(v) is list and len(v) == n and all(map(finite, v))
+
+    _require(set(p) == {"log", "initial_mu", "initial_U"} and finite(p["initial_mu"])
+             and vector(p["initial_U"], z) and type(p["log"]) is list and len(p["log"]) == steps,
+             "BDD preparation log")
+    mu, u = p["initial_mu"], np.array(p["initial_U"])
+    mixed = []
+    numbers = {"mu_in", "mu", "Iold", "I", "rP", "residual", "check", "psd"}
+    for j, row in enumerate(p["log"], 1):
+        m = max(1, min(j, depth))
+        _require(set(row) == numbers | {"j", "extra", "accepted", "limited", "c", "profile", "raw_U", "U"}
+                 and all(finite(row[k]) for k in numbers) and identical(row["j"], j)
+                 and identical(mu, row["mu_in"]) and type(row["limited"]) is int and 0 <= row["limited"] <= points
+                 and row["rP"] >= 0 and row["residual"] >= 0 and 0 <= row["check"] <= 1e-10
+                 and row["psd"] >= -1e-10 and abs(row["I"]-1) <= 1e-10
+                 and all(vector(row[k], z) for k in ("profile", "raw_U", "U"))
+                 and abs(math.fsum(row["profile"])-row["I"]) <= 1e-10, "BDD preparation step")
+        c, extra, accepted = row["c"], row["extra"], row["accepted"]
+        _require(type(extra) is bool and type(accepted) is bool and (not extra or m > 1)
+                 and vector(c, m) and abs(math.fsum(c)-1) <= 1e-10 and math.fsum(map(abs, c)) <= 16+1e-10
+                 and (extra and any(c[:-1]) if accepted else c == [0.]*(m-1)+[1.]),
+                 "BDD preparation Anderson decision")
+        delta, gauss = _poisson(t["passport"], u, row["profile"])
+        _require(np.max(abs(u+delta-row["raw_U"])) <= 1e-10
+                 and abs(gauss["r_P"]-row["rP"]) <= 1e-10+gauss["r_P_roundoff_bound"],
+                 "BDD preparation Poisson")
+        mixed.append(.5*(u+row["raw_U"]))
+        expected = np.asarray(c) @ np.asarray(mixed[-m:])
+        mu, u = row["mu"], np.array(row["U"])
+        _require(np.max(abs(expected-u)) <= 1e-10, "BDD preparation potential")
+
+
+def unpack_width(packed, n, q, r, k):
+    """Колонки верхнего треугольника в Julia совпадают со строками нижнего."""
+    i, j = np.tril_indices(r)
+    w = np.empty((n, q, r, r), dtype=np.complex128)
+    w[:, :, i, j] = w[:, :, j, i] = packed[:, :, k].reshape(n, q, -1)
+    return w

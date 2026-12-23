@@ -175,7 +175,7 @@ function _bdd_mass!(files,directory,mass)
     return _equilibrium_plain(mass.report)
 end
 
-function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initial)
+function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initial;lower_only=false)
     cfg = report["configuration"]
     files,zero = report["mode_files"],report["matsubara"]
     stride = cfg["field_stride"]
@@ -246,11 +246,19 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
         seed=cfg["seed_meV"]/(1e3*thermal.energy_eV),max_dress=cfg["max_dress"],
         grid=Symbol(cfg["matsubara_grid"]),free_steps=cfg["free_steps"],
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-        observe=progress,checkpoint=save,restart=initial,start...,capture...,radial...)
+        observe=progress,checkpoint=save,restart=initial,lower_only,start...,capture...,radial...)
     get(z,:radial_order,nothing)===get(b,"radial_order",nothing) || error("changed BDD field measure")
     b["lower"] = _bdd_lower!(files,directory,z.lower)
     merge!(b,_equilibrium_plain((;z.rule,z.shift,z.voltage,z.status,z.history,z.free_count)))
     b["voltage_mV"] = z.voltage*1e3*thermal.energy_eV
+    if z.status===:causal_seed
+        lower_only && isnothing(initial) && !b["checkpoint"] && z.lower.passed && isempty(z.history) ||
+            error("invalid lower-only result")
+        seal = _bdd_seal(report;diagnostic=true)
+        path = joinpath(directory,"bdd_diagnostic.toml")
+        write(path,seal)==sizeof(seal) || error("incomplete lower-only diagnostic")
+        b["diagnostic_sha256"] = bytes2hex(sha256(seal))
+    end
     if hasproperty(z,:state)
         state = z.state
         capture_start && _bdd_verify_start(directory,report)
@@ -285,7 +293,7 @@ end
 
 # Состав входа определяется из текущей физической сетки. Имена в отчёте
 # не участвуют в выборе файлов для открытия или копирования.
-function _bdd_inputs(report;diagnostic=false)
+function _bdd_inputs(report;diagnostic=false,seed=false)
     cfg,p = report["configuration"],report["passport"]
     nz,r,k = sum(cfg["cells"]),cfg["rank"],cfg["rings"]
     count = cfg["matsubara_grid"]=="standard" ? 106 : 160
@@ -302,6 +310,7 @@ function _bdd_inputs(report;diagnostic=false)
     for i in 1:2, key in ("used","fresh","previous")
         set["contour_$(i)_$(key)"] = (ComplexF64,shape)
     end
+    seed && return set
     for name in _BDD_STATE_KEYS
         prefix = diagnostic ? "used" : "prepared"
         set["bdd_$(prefix)_$(name)"] = name===:U ? (Float64,(nz,)) : (ComplexF64,shape)
@@ -312,17 +321,18 @@ end
 function _bdd_seal(report;diagnostic=false)
     m = report["matsubara"]
     b = m["continuation"]
+    seed = diagnostic && b["status"]=="causal_seed"
     data = Dict(k=>b[k] for k in
         ("mu","potential","rule","shift","stride","closure","lower"))
     haskey(b,"radial_order") && (data["radial_order"] = b["radial_order"])
     if haskey(report["configuration"],"bdd_start")
         data["start_rule"] = b["start_rule"]
-        data["start_origin_sha256"] = b["start_origin_sha256"]
+        seed || (data["start_origin_sha256"] = b["start_origin_sha256"])
     end
     for (name,_) in _BDD_CONTINUATION_RULES
         data[name] = b[name]
     end
-    data["files"] = Dict(name=>report["mode_files"][name] for name in keys(_bdd_inputs(report;diagnostic)))
+    data["files"] = Dict(name=>report["mode_files"][name] for name in keys(_bdd_inputs(report;diagnostic,seed)))
     diagnostic && (data["scope"]="measurement_only")
     data["thermal"] = Dict(k=>m[k] for k in keys(m) if k!="continuation")
     for k in ("bdd_layout","bdd_applied","identities")
@@ -357,7 +367,7 @@ function _bdd_checkpoint(directory,report;measurement=false)
     m = get(t,"matsubara",nothing)
     b = isnothing(m) ? nothing : get(m,"continuation",nothing)
     diagnostic = measurement && !isnothing(b) && get(b,"checkpoint",nothing)===false &&
-        get(b,"status",nothing)=="budget" && get(t,"process",nothing)=="completed" &&
+        get(b,"status",nothing) in ("budget","causal_seed") && get(t,"process",nothing)=="completed" &&
         haskey(b,"diagnostic_sha256")
     !isnothing(b) && (diagnostic || get(b,"checkpoint",false)===true) && b["closure"]=="paired_cauchy" &&
         _bdd_rules_match(b) &&
@@ -371,8 +381,18 @@ function _bdd_checkpoint(directory,report;measurement=false)
         throw(ArgumentError("different BDD field measure"))
     get(cfg,"bdd_start",nothing)==get(b,"start_rule",nothing) ||
         throw(ArgumentError("different BDD first-map rule"))
-    haskey(cfg,"bdd_start") && _bdd_verify_start(root,t)
-    spec = _bdd_inputs(report;diagnostic)
+    seed = diagnostic && b["status"]=="causal_seed"
+    if seed
+        b["resume"]===false && b["free_count"]===0 && isempty(b["history"]) &&
+            !any(key->haskey(b,key),("bridge","start_origin_sha256","start_sha256")) &&
+            !ispath(joinpath(root,"bdd_checkpoint.toml")) ||
+            throw(ArgumentError("unexpected BDD field state in causal seed"))
+    elseif haskey(cfg,"bdd_start")
+        _bdd_verify_start(root,t)
+    end
+    spec = _bdd_inputs(report;diagnostic,seed)
+    seed && Set(keys(t["mode_files"]))!=Set(keys(spec)) &&
+        throw(ArgumentError("unexpected BDD causal seed files"))
     for (name,(T,shape)) in spec
         v = get(t["mode_files"],name,nothing)
         path = joinpath(root,name*".bin")
@@ -438,7 +458,7 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
         history=b["lower"]["history"])
     restored = (;rule=rule(b["rule"]),shift=b["shift"],out.mu,out.potential,lower,prepared)
     haskey(b,"radial_order") && (restored = (;restored...,radial_order=b["radial_order"]))
-    if haskey(b,"start_rule")
+    if haskey(b,"start_rule") && b["status"]!="causal_seed"
         restored = (;restored...,start_origin_sha256=b["start_origin_sha256"])
     end
     return out,restored

@@ -161,9 +161,11 @@ def _slab():
 
 
 @pytest.mark.parametrize("rough", ["gaussian", "exponential"])
-def test_spatial_vertices_against_explicit_local_matrices(rough):
+@pytest.mark.parametrize("interface", ["amplitude", "local_product"])
+def test_spatial_vertices_against_explicit_local_matrices(rough, interface):
     p, raw, x, widths, k = _slab()
     p["roughness"] = rough
+    p["bdd_interface"] = interface
     wk = np.array([.007, .031])
     q = np.array([[1., 1.], [1., -1.], [0., 2.]])/np.sqrt([2., 6.])
     g = np.array([[[1.-2j, .4j], [.4j, -1.-1j]], [[.6-1j, .5], [.5, 1.-.7j]]])[:, None]
@@ -172,8 +174,12 @@ def test_spatial_vertices_against_explicit_local_matrices(rough):
            ms._sites(g, q, ms._alloy(p, raw, widths), wk[None])]
     # Считаем V G V для каждой вершины по отдельности. Шов односторонний.
     wave = q / np.sqrt(widths[:, None])
-    first, inner = wave[0], (4*wave[1]+3*wave[2])/7.
-    faces = [np.sqrt(np.pi)*.1*2*.5*np.outer(v, v) for v in (first, inner)]
+    projector = lambda v: np.outer(v, v)
+    if interface == "local_product":
+        inner = (4*projector(wave[1])+3*projector(wave[2]))/7.
+    else:
+        inner = projector((4*wave[1]+3*wave[2])/7.)
+    faces = [np.sqrt(np.pi)*.1*2*.5*v for v in (projector(wave[0]), inner)]
     # У объёмного сплава остаётся мера ячейки Δx после четырёх огибающих.
     alloy = [math.sqrt(4e-29/(2e-9)**3*.25*.75*widths[i])*2.5*np.outer(v, v)
              for i, v in enumerate(wave[:2])]
@@ -246,11 +252,13 @@ def test_weak_channel_cannot_hide_behind_absolute_floor():
         ms._residual("alloy", a, a*1.01)
 
 
-def test_rotated_frame_noncommuting_rings_and_control_order():
+@pytest.mark.parametrize("interface", ["amplitude", "local_product"])
+def test_rotated_frame_noncommuting_rings_and_control_order(interface):
     case = _case()
     p, raw, x, widths, k = _slab()
     wk = np.array([.007, .031])
     p.update(k_nm_inv=(k/2).tolist(), radial_weights=wk.tolist(), roughness="exponential")
+    p["bdd_interface"] = case["cfg"]["bdd_interface"] = interface
     p["acoustic"]["vertex"] = "cell"
     q = np.array([[1., 1.], [1., -1.], [0., 2.]])/np.sqrt([2., 6.])
     rotation = np.array([[.6, .8], [-.8, .6]])
@@ -292,8 +300,16 @@ def test_rotated_frame_noncommuting_rings_and_control_order():
     received = []
     out = ms.verify_matsubara_scattering(**case, control_indices=controls, control_green=rotate(g)[:, :, n:],
                                         control_sink=received.append)
+    assert out["bdd_interface"] == interface
     assert max(out["channel_residuals"].values()) < 1e-12
     np.testing.assert_allclose(received[0], sigma[:, :, n:], atol=1e-14, rtol=1e-12)
+    p["bdd_interface"] = "amplitude" if interface == "local_product" else "local_product"
+    with pytest.raises(ValueError, match="passport bdd_interface"):
+        ms.verify_matsubara_scattering(**case)
+    case["cfg"]["bdd_interface"] = p["bdd_interface"]
+    with pytest.raises(ValueError, match="fresh IFR"):
+        ms.verify_matsubara_scattering(**case)
+    p["bdd_interface"] = case["cfg"]["bdd_interface"] = interface
     case["green"][0, 1, 0, 0] += .1j
     with pytest.raises(ValueError, match="G transpose"):
         ms.verify_matsubara_scattering(**case)

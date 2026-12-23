@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .equilibrium import _measure, _read_modes, _require, _values, safe_path
+from .equilibrium import _bdd_basis_options, _measure, _read_modes, _require, _values, safe_path
 from .equilibrium_bdd_checkpoint import _seal, check_mass_files, checkpoint_files, identical, mass_rule
 from .equilibrium_bdd_field import _RULE, field_options
 from .equilibrium_bdd_history import AMPS, BALANCE
@@ -56,7 +56,7 @@ def _identity(t):
     axes = {"cells", "faces_nm", "error_nm", "tolerance_nm", "donor_cells_cm2", "donor_centroid_nm",
             "radial_method", "radial_weights", "k_nm_inv", "lo_steps", "width_meV", "energy_meV",
             "projection_loss", "longitudinal_quadrature", "lo_longitudinal", "impurity_radial",
-            "acoustic"}
+            "acoustic", "bdd_coordinates"}
     la_axis = {"workers", "active", "step", "shifts", "emission", "absorption", "nangle", "order",
                "phase_limit"}
     physics = {k: v for k, v in p.items() if k not in axes}
@@ -161,6 +161,7 @@ def _record(t, cfg, measure, files, field, summary_sha256):
     _close(math.fsum(profile), r["charge"]["number"], _NUMBER, "sheet")
     u = _values(files["bdd_used_U"], (nz,))*p["E0_eV"]*1e3
     q = _values(files["bdd_frame"], (nz, cfg["rank"]))
+    _bdd_basis_options(cfg, p, q)
     _require(q.dtype.kind == "f" and np.linalg.norm(q.T@q-np.eye(cfg["rank"])) <= 1e-10,
              "BDD comparison orthonormal frame")
     currents = {k: _values(j[k], (nz+1,)).tolist() for k in ("current", "direct")}

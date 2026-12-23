@@ -9,15 +9,17 @@ import numpy as np
 
 from .equilibrium import _measure, _require, verify_equilibrium
 from .equilibrium_bdd_area import area_nodes
+from .equilibrium_bdd_blocks import HermitianBlocks, verify_transfer
 from .equilibrium_bdd_causal_direct import causal_direct
 from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_storage import verify_plan_storage
+from .equilibrium_bdd_width import width_controls
 
 _SCHEMA = "qcl-bdd-causal/v1"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
-         "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "currents")
+         "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "currents", "preparation", "transfer")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -41,13 +43,22 @@ def _header(t, src, digest, *, plan):
              "BDD causal versions")
     op = t["causal"]
     fields = {"subdivisions", "mode", "interpolation"}
+    if width_controls(t, plan=plan):
+        fields.update(("prepare_steps", "prepare_history"))
     if "limiter" in op:
         fields.add("limiter")
     if "thermal_scattering" in op:
         fields.add("thermal_scattering")
         _require(op["thermal_scattering"] == "real" and op.get("mode") == "neutral",
                  "BDD thermal scattering")
-    if area_nodes(t):
+    nodes = area_nodes(t)
+    verify_transfer(t, nodes, plan=plan)
+    if nodes:
+        if "area_format" in op:
+            _require(op["area_format"] == "hermitian-v1", "BDD area format")
+            fields.add("area_format")
+        if "verify_transfer" in op:
+            fields.add("verify_transfer")
         fields.add("area_order")
         if "area_refine" in op:
             fields.add("area_refine")
@@ -86,7 +97,9 @@ def _arrays(root, t):
     d = t["dimensions"]
     z, r, k, n = d["cells"], d["rank"], d["rings"], t["rule"]["length"]
     files = t["mode_files"]
-    _require(len(files) == 12 and {p.stem for p in root.glob("*.bin")} == set(files), "BDD causal file set")
+    prepared = "prepare_steps" in t["causal"]
+    _require(len(files) == 12+prepared and {p.stem for p in root.glob("*.bin")} == set(files),
+             "BDD causal file set")
 
     def load(name, shape, kind):
         key = "bdd_"+name
@@ -98,12 +111,19 @@ def _arrays(root, t):
     shape = (r, r, n, k, q) if q else (r, r, n, k)
 
     def state(prefix, names):
-        out = {name: load(prefix+name, shape, "ComplexF64") for name in names}
+        out = {}
+        for name in names:
+            if name != "h" and t["causal"].get("area_format") == "hermitian-v1":
+                out[name] = HermitianBlocks(load(prefix+name, shape, "Float64"))
+            else:
+                out[name] = load(prefix+name, shape, "ComplexF64")
         out["U"] = load(prefix+"U", (z,), "Float64")
         return out
 
     used, fresh = state("used_", "rnph"), state("fresh_", "np")
     data = {key: load(key, (z, k), "Float64") for key in ("T", "D", "I", "FA")}
+    if prepared:
+        data["width"] = load("width", (n*q, r*(r+1)//2, k), "Float64")
     return used, fresh, data
 
 
@@ -129,11 +149,16 @@ def _previous(root, t, src, digest):
     else:
         _require(transition or identical(before, after), "BDD causal changed quadrature")
     _require(before or "width_mix" not in t["causal"], "BDD mixing requires previous quadrature")
+    _require(before or "prepare_steps" not in t["causal"], "BDD preparation requires previous quadrature")
     if before:
         _require(earlier["causal"].get("area_rule") == t["causal"].get("area_rule")
                  and earlier["causal"].get("area_stencil") == t["causal"].get("area_stencil"),
                  "BDD causal changed quadrature options")
     inputs, state, _ = _arrays(root, earlier)
+    if "preparation" in t:
+        p = t["preparation"]
+        _require(identical(p["initial_mu"], earlier["fresh_mu"]) and np.array_equal(p["initial_U"], state["U"]),
+                 "BDD preparation previous state")
     if "width_mix" in t["causal"]:
         state = dict(state, previous=inputs)
     return dict(state, mu=earlier["fresh_mu"])
@@ -147,16 +172,33 @@ def _verify(card, source, step, restart):
     storage = _header(t, src, digest, plan=planned)
     state = _previous(restart, t, src, digest)
     old = verify_equilibrium(card, source)
+    origin = old["continuation"]
+    _require(origin["checkpoint"] or (origin["status"] in ("budget", "causal_seed")
+             and origin.get("scope") == "measurement_only"), "BDD causal source checkpoint")
+    if origin["status"] == "causal_seed":
+        _require(origin["zero_replay"]["agrees"] and origin["lower_free_count"] == 8,
+                 "BDD causal lower replay")
     out = dict(kind="bdd_causal_plan" if planned else "bdd_causal_step", diagnostic_only=True,
                physical_validation="pending", source_sha256=digest, summary_sha256=signature, storage=storage,
                source_status=old["continuation"]["status"], controls=t["causal"], rule=t["rule"])
     if not planned:
         used, fresh, data = _arrays(step, t)
+        if "transfer" in t:
+            out["transfer"] = t["transfer"]
+        if "preparation" in t:
+            state = dict(state, prepared_width=data.pop("width"))
+            out["preparation"] = t["preparation"]
         if state is not None and t["causal"]["mode"] == "free":
             _require(identical(state["mu"], t["used_mu"]), "BDD causal free mu")
             for key in ("U", "n", "p"):
                 x, y = used[key], state[key]
                 _require(x.shape == y.shape, "BDD causal free axes")
+                if x.ndim == 5:
+                    for j in range(x.shape[4]):
+                        for k in range(x.shape[3]):
+                            index = (..., k, j)
+                            _require(np.array_equal(x[index], y[index]), "BDD causal free "+key)
+                    continue
                 x, y = x.reshape(-1, order="F"), y.reshape(-1, order="F")
                 for start in range(0, len(x), 2**18):
                     sl = slice(start, start+2**18)
@@ -164,8 +206,10 @@ def _verify(card, source, step, restart):
         files = {k: _array(source, k, src["mode_files"][k], src["mode_endian"])
                  for k in ("bdd_frame", "bdd_diagonal", "bdd_links", "bdd_lower")}
         measure = _measure(src["configuration"], src["passport"])
-        out.update(checked_arrays=12, used_mu_E0=t["used_mu"],
+        out.update(checked_arrays=len(t["mode_files"]), used_mu_E0=t["used_mu"],
                    result=causal_direct(src, t, measure, files, state, used, fresh, data))
+        if "preparation" in t:
+            out["result"]["unverified"].append("intermediate_width_updates")
     _require(_document(directory, name)[1] == signature and _document(source, "summary.toml")[1] == digest
              and (restart is None or _document(restart, "summary.toml")[1] == t["previous_sha256"]),
              "BDD causal source changed")

@@ -66,6 +66,25 @@ def _impurity_mode(cfg, p):
     return cfg[key]
 
 
+def _bdd_basis_options(cfg, p, frame=None):
+    """Модель границы и выбор координатной рамы проверяем независимо."""
+    for key in ("bdd_coordinates", "bdd_interface"):
+        if key in cfg or key in p:
+            _require("matsubara_grid" in cfg and key in cfg and key in p
+                     and type(p[key]) is type(cfg[key]) and p[key] == cfg[key], "BDD passport "+key)
+    coordinates = cfg.get("bdd_coordinates", False)
+    interface = cfg.get("bdd_interface", "amplitude")
+    _require(type(coordinates) is bool, "BDD bdd_coordinates")
+    _require(interface in ("amplitude", "local_product")
+             and (interface == "amplitude" or "bdd_quadrature" not in cfg), "BDD bdd_interface")
+    if coordinates:
+        nz = sum(p["cells"])
+        _require(cfg["rank"] == nz and cfg["interface_count"] == 0 and "bdd_refinement" not in cfg,
+                 "BDD coordinate dimensions")
+        if frame is not None:
+            _require(np.array_equal(frame, np.eye(nz)), "BDD coordinate frame")
+
+
 def _gauss_measure(k, weights, upper, scale):
     """Check strict interior nodes before applying any floating-point tolerance."""
     _require(0 < k[0] < k[-1] < upper and np.all(np.diff(k) > 0)
@@ -151,6 +170,7 @@ def _acoustic(cfg, p, *, planned=False):
 
 def _measure(cfg, p, *, planned=False, unresolved=False):
     _impurity_mode(cfg, p)
+    _bdd_basis_options(cfg, p)
     physics = p["resolved_physics"]
     raw, scales = physics["physical"], physics["scales"]
     models, scattering = physics["physical_models"], physics["scattering"]
@@ -654,7 +674,8 @@ def _verify_equilibrium(card, root, *, restart=None, free=None):
     _require(p["device_sha256"] == p["author_inputs"][-1]["sha256"], "declared device SHA-256")
     with (card.parent/cfg["study"]).open("rb") as stream:
         _require(hashlib.file_digest(stream, "sha256").hexdigest() == p["study_sha256"], "study SHA-256")
-    imag_keys = {"matsubara_grid", "matsubara_compress", "matsubara_contour", "bdd_periods", "interface_count"}
+    imag_keys = {"matsubara_grid", "matsubara_compress", "matsubara_contour", "bdd_periods", "interface_count",
+                 "bdd_coordinates", "bdd_interface"}
     if imag_keys & cfg.keys() or "matsubara" in t:
         from .equilibrium_matsubara import verify_matsubara
 

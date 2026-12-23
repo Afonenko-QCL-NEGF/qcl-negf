@@ -86,7 +86,8 @@ function _bdd_layout(input,point,report)
     for (name,unit,stage) in (("projection_limit","relative","projection"),
             ("max_dress","steps","thermal"),("free_steps","steps","verification"),
             ("poisson_steps","steps","Poisson"),("field_steps","steps","field"),
-            ("bdd_radial_order","nodes","field"),("phase","step","energy"))
+            ("bdd_radial_order","nodes","field"),("bdd_coordinates","bool","projection"),
+            ("bdd_interface","model","IFR"),("phase","step","energy"))
         haskey(cfg,name) || continue
         row(name,cfg[name],cfg[name],cfg[name],unit,stage,"direct";
             source=haskey(input.requested,name) ? "card" : "default")
@@ -120,7 +121,8 @@ function _bdd_identities(report)
     p,cfg = report["passport"],report["configuration"]
     model = Dict(k=>p[k] for k in ("resolved_physics","donor_center_nm","roughness","spin","sheet_cm2"))
     model["LA"] = Dict(k=>p["acoustic"][k] for k in ("model","vertex","cutoff_meV"))
-    algorithm = Dict(k=>v for (k,v) in cfg if k ∉ ("study","donor_center_nm","roughness",
+    haskey(p,"bdd_interface") && (model["bdd_interface"]=p["bdd_interface"])
+    algorithm = Dict(k=>v for (k,v) in cfg if k ∉ ("study","donor_center_nm","roughness","bdd_interface",
         "la_vertex","la_cutoff_meV","dump_modes","dump_sources"))
     return Dict("input"=>report["input_sha256"],"model"=>_bdd_digest(model),
         "algorithm"=>_bdd_digest(algorithm),"implementation"=>_bdd_digest(report["source_identity"]))
@@ -130,6 +132,19 @@ function _bdd_applied!(report,chain,thermal)
     a = report["bdd_layout"]["axes"]
     p = thermal.problem
     applied = get!(report,"bdd_applied",Dict{String,Any}())
+    cfg = report["configuration"]
+    if haskey(cfg,"bdd_coordinates")
+        cfg["bdd_coordinates"] && !(chain.frame==I && p.v.coordinate_frame==I && p.v.la.frame==I) &&
+            error("BDD coordinate basis was not applied")
+        applied["bdd_coordinates"] = cfg["bdd_coordinates"]
+    end
+    if haskey(cfg,"bdd_interface")
+        String(p.v.interface)==cfg["bdd_interface"] || error("BDD interface model was not applied")
+        applied["bdd_interface"] = String(p.v.interface)
+        if p.v.interface===:local_product
+            applied["interface_covariance"] = [collect(c) for c in eachcol(p.v.interface_covariance)]
+        end
+    end
     q = get(applied,"quadrature",nothing)
     order = isnothing(q) ? a["la"]["order"] : q["applied"]["la_qz"]
     angles = isnothing(q) ? a["la"]["nangle"] : q["applied"]["la_angle"]

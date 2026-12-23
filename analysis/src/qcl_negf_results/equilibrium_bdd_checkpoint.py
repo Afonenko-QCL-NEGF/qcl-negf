@@ -7,7 +7,7 @@ import re
 import tomllib
 
 from .commits import safe_path
-from .equilibrium import _impurity_mode, _read_modes, _require, _same
+from .equilibrium import _bdd_basis_options, _impurity_mode, _read_modes, _require, _same
 from .equilibrium_bdd_chain import _complex_flux
 from .equilibrium_bdd_free_zero import repeated_zero, zero_rule
 from .equilibrium_bdd_history import AMPS, BALANCE, check_bridge, field_history
@@ -145,7 +145,9 @@ def _seal(root, t, names, *, diagnostic=False):
     if "screen_rule" in b:
         expected["screen_rule"] = b["screen_rule"]
     if "start_rule" in b:
-        expected.update(start_rule=b["start_rule"], start_origin_sha256=b["start_origin_sha256"])
+        expected["start_rule"] = b["start_rule"]
+        if b["status"] != "causal_seed":
+            expected["start_origin_sha256"] = b["start_origin_sha256"]
     expected["files"] = {name: t["mode_files"][name] for name in names}
     expected["thermal"] = {k: v for k, v in m.items() if k != "continuation"}
     expected.update(input=t["input_sha256"], source=t["source_identity"])
@@ -228,9 +230,13 @@ def checkpoint(root, t, cfg, files, restart):
     b = t["matsubara"]["continuation"]
     _require(restart is None or b["resume"], "BDD unexpected restart directory")
     diagnostic = "diagnostic_sha256" in b
+    if b["status"] == "causal_seed":
+        _require(diagnostic and b["checkpoint"] is False and b["resume"] is False
+                 and not any(k.startswith(("bdd_fresh_", "bdd_prepared_", "bdd_used_")) for k in files),
+                 "BDD causal seed scope")
     _require(safe_path(root, "bdd_diagnostic.toml").is_file() == diagnostic, "BDD diagnostic file")
     if diagnostic:
-        _require("bdd_layout" in t and b["status"] == "budget" and not b["resume"]
+        _require("bdd_layout" in t and b["status"] in ("budget", "causal_seed") and not b["resume"]
                  and not b["checkpoint"], "BDD diagnostic scope")
     if not b["checkpoint"]:
         _require(not safe_path(root, "bdd_checkpoint.toml").exists(), "BDD unexpected checkpoint")
@@ -257,6 +263,7 @@ def checkpoint(root, t, cfg, files, restart):
     for key in _PASSPORT:
         _require(identical(source["passport"][key], t["passport"][key]), "BDD restart "+key)
     _impurity_mode(cfg, source["passport"])
+    _bdd_basis_options(cfg, source["passport"])
     before = source["matsubara"]["continuation"]
     _require(before["checkpoint"] is True and before["checkpoint_sha256"] == b["checkpoint_sha256"],
              "BDD restart checkpoint")

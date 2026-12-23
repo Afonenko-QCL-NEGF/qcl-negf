@@ -60,7 +60,9 @@ function check_area(card,source,base,name,options)
     cases = [(area,centre,"neutral"),(free,area,"free")]
     if !isempty(options)
         push!(cases,(area*"-mix",area,"neutral"),(area*"-resume",area*"-mix","free"),
-            (area*"-double",area,"neutral"),(area*"-next",area*"-double","free"))
+            (area*"-double",area,"neutral"),(area*"-next",area*"-double","free"),
+            (area*"-plain",area,"neutral"),(area*"-history",area,"neutral"),
+            (area*"-direct",area*"-history","free"))
     end
     for (out,prior,mode) in cases
         args = ["equilibrium-causal",card,source,out,common...,"--restart",prior,"--mode",mode]
@@ -68,6 +70,9 @@ function check_area(card,source,base,name,options)
         args[findfirst(==("--area-order"),args)+1]=string(order)
         out==area*"-double" && append!(args,["--area-refine","true"])
         out==area*"-mix" && append!(args,["--width-mix","0.5","--thermal-scattering","real"])
+        if out in (area*"-plain",area*"-history")
+            append!(args,["--prepare-steps","3","--prepare-history",out==area*"-plain" ? "0" : "3"])
+        end
         open(out*".toml","w") do io
             redirect_stdout(io) do
                 iszero(Runner.main([args...,"--check","true"])) || error("area plan")
@@ -85,6 +90,14 @@ function check_area(card,source,base,name,options)
         @assert get(result["causal"],"area_rule","gauss")==(isempty(options) ? "gauss" : "midpoint")
         @assert get(result["causal"],"area_stencil",5)==(isempty(options) ? 5 : 7)
         @assert result["environment"]["field_storage"]==plan["environment"]["field_storage"]
+        @assert !haskey(plan,"preparation")
+        @assert haskey(result,"preparation")==(out in (area*"-plain",area*"-history"))
+        if haskey(result,"preparation")
+            @assert length(result["preparation"]["log"])==3
+            @assert result["causal"]["prepare_history"]==(out==area*"-plain" ? 0 : 3)
+            @assert haskey(result["mode_files"],"bdd_width")
+            @assert first(result["preparation"]["log"])["c"]==[1.]
+        end
         @assert result["metrics"]["roots"]>0 ? mode=="neutral" : mode=="free"
         if mode=="free"
             old = TOML.parsefile(joinpath(prior,"summary.toml"))

@@ -254,6 +254,9 @@ function _equilibrium_point(input)
         "energy_meV"=>g.ε.*s.E₀_eV.*1e3,"lo_meV"=>units["lo_phonon_energy_eV"]*1e3,
         "width_meV"=>units["lo_phonon_energy_eV"]*1e3/stride,"lo_steps"=>stride,
         "k_nm_inv"=>g.κ./(s.L₀_m*1e9),"radial_weights"=>g.wᵏ)
+    for key in ("bdd_coordinates","bdd_interface")
+        haskey(cfg,key) && (witness[key]=cfg[key])
+    end
     if haskey(cfg,"impurity_radial")
         witness["impurity_radial"] = cfg["impurity_radial"]
     end
@@ -379,7 +382,8 @@ function _equilibrium_operators!(report,point)
     cfg,witness = report["configuration"],report["passport"]
     rank = cfg["rank"]
     geo,cert = LinkedCore.linked_reference_geometry(p,n,s,g,profiles;
-        local_rank=rank,projection_tolerance=cfg["projection_limit"])
+        local_rank=rank,projection_tolerance=cfg["projection_limit"],
+        coordinates=get(cfg,"bdd_coordinates",false))
     witness["projection_loss"] = cert.maximum_mode_loss
     chain = nothing
     if _is_matsubara(cfg)
@@ -413,7 +417,8 @@ function _equilibrium_operators!(report,point)
         _equilibrium_la_witness!(kernel.la,a,report)
     else
         kernels = _linked_kernels(p,s,g,profiles,geo.local_frame,base,point.quadrature;
-            roughness=Symbol(cfg["roughness"]),impurity_radial=Symbol(get(cfg,"impurity_radial","node")))
+            roughness=Symbol(cfg["roughness"]),impurity_radial=Symbol(get(cfg,"impurity_radial","node")),
+            interface=Symbol(get(cfg,"bdd_interface","amplitude")))
         kernel = elastic ? kernels.kernel :
             _equilibrium_attach_la!(kernels.kernel,point,geo.local_frame,report)
         witness["longitudinal_quadrature"] = _equilibrium_plain(kernels.longitudinal)
@@ -441,7 +446,7 @@ function _equilibrium_operators!(report,point)
     return (;geo,chain,thermal,problem)
 end
 
-function _equilibrium_solve!(report,point,directory,start,observe,restart=nothing)
+function _equilibrium_solve!(report,point,directory,start,observe,restart=nothing;lower_only=false)
     (;s,g,profiles) = point
     cfg,witness = report["configuration"],report["passport"]
     (;geo,chain,thermal,problem) = _equilibrium_operators!(report,point)
@@ -453,7 +458,7 @@ function _equilibrium_solve!(report,point,directory,start,observe,restart=nothin
     end
     if !isnothing(chain)
         _bdd_applied!(report,chain,thermal)
-        return _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,restart)
+        return _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,restart;lower_only)
     end
     electrostatics = iszero(cfg["poisson_steps"]) ? nothing : (;profiles,grids=g,scales=s)
     dumped = cfg["dump_modes"] ?
@@ -569,12 +574,14 @@ function run_equilibrium(card::AbstractString,directory::AbstractString;check::B
     return _run_equilibrium(card,directory;check,observe,restart)
 end
 
-function _run_equilibrium(card,directory;check=false,observe=identity,restart=nothing,expected=nothing,budget=nothing,causal=nothing)
+function _run_equilibrium(card,directory;check=false,observe=identity,restart=nothing,expected=nothing,budget=nothing,causal=nothing,lower_only=false)
     return _with_execution_threads() do
         start = time()
         output = abspath(directory)
         (ispath(output) || islink(output)) && throw(ArgumentError("equilibrium requires a new output directory"))
         input = _equilibrium_card(abspath(card))
+        lower_only && !(isnothing(restart) && _is_matsubara(input.cfg) && haskey(input.cfg,"field_steps")) &&
+            throw(ArgumentError("causal seed requires a fresh BDD field card"))
         if !isnothing(budget)
             check && isnothing(restart) && _is_matsubara(input.cfg) && haskey(input.cfg,"field_steps") ||
                 throw(ArgumentError("external budget is only for planning a fresh BDD pair"))
@@ -614,7 +621,7 @@ function _run_equilibrium(card,directory;check=false,observe=identity,restart=no
         mkdir(output)
         _equilibrium_publish(output,report)
         try
-            _equilibrium_solve!(report,point,output,start,observe,initial)
+            _equilibrium_solve!(report,point,output,start,observe,initial;lower_only)
             report["process"] = "completed"
         catch error
             report["process"] = error isa InterruptException ? "cancelled" : "failed"

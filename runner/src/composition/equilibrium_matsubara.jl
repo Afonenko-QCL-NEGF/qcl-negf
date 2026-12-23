@@ -1,7 +1,8 @@
 # Отдельный тип нулевой точки внутри equilibrium. Разрешение на
 # продолжение в поле по одному совпадению μ и профиля не выдаётся.
 const _MATSUBARA_KEYS = ("matsubara_grid","bdd_periods","interface_count","matsubara_compress",
-    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","bdd_start","bdd_radial_order")
+    "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","bdd_start","bdd_radial_order",
+    "bdd_coordinates","bdd_interface")
 _is_matsubara(cfg) = haskey(cfg,"matsubara_grid")
 
 function _equilibrium_matsubara_options(cfg)
@@ -14,6 +15,14 @@ function _equilibrium_matsubara_options(cfg)
     periods isa Int && periods>=3 && isodd(periods) && count isa Int &&
         0<=count<=cfg["rank"]-cfg["modes"] && get(cfg,"matsubara_compress",false) isa Bool ||
         throw(ArgumentError("invalid BDD periods, interface directions or Matsubara compression"))
+    coordinates = get(cfg,"bdd_coordinates",false)
+    interface = get(cfg,"bdd_interface","amplitude")
+    coordinates isa Bool && (!coordinates ||
+        (count==0 && cfg["rank"]==sum(big,cfg["cells"]) && !haskey(cfg,"bdd_refinement"))) ||
+        throw(ArgumentError("BDD coordinates require rank = cells and no added directions or refinement"))
+    interface in ("amplitude","local_product") &&
+        !(interface=="local_product" && haskey(cfg,"bdd_quadrature")) ||
+        throw(ArgumentError("invalid or unsupported BDD interface model"))
     iszero(cfg["eta_meV"]) && iszero(cfg["phase"]) && cfg["poisson_steps"]>0 &&
         cfg["free_steps"]>=8 && cfg["dump_sources"] && cfg["dump_modes"] &&
         get(cfg,"acoustic_model","elastic")=="inelastic" && get(cfg,"la_algorithm","direct")=="direct" ||
@@ -98,7 +107,7 @@ function _matsubara_storage(input,la_storage,contour_grid,threads=Threads.nthrea
     return (;memory,dump,sources,history,bare,extra)
 end
 
-function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,restart)
+function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,restart;lower_only=false)
     cfg = report["configuration"]
     t = time()
     if !isnothing(restart)
@@ -147,6 +156,6 @@ function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,re
         report["matsubara"]["contour"] = _equilibrium_plain((;probe.passed,
             probe.profile_L1,rules=[v.report for v in probe.rules]))
     end
-    haskey(cfg,"field_steps") && _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,nothing)
+    haskey(cfg,"field_steps") && _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,nothing;lower_only)
     return
 end
