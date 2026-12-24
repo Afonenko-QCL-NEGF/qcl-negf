@@ -401,6 +401,29 @@ uv run --project analysis --locked qcl-negf-results verify-bdd-causal-zero "$car
 меры. Внутренние итерации подготовки Γ и заполненность внешних
 полос остаются вне этого контроля.
 
+Для переноса проверенного шага без смешивания используйте
+[`pack_causal_transport`](src/qcl_negf_results/equilibrium_bdd_transport.py).
+Например, для шага `fine` с полным предшественником `prepared` и опорой
+`causal_seed` в каталоге `seed` передайте пути `pathlib.Path`.
+
+```python
+from qcl_negf_results.equilibrium_bdd_transport import pack_causal_transport
+
+signature = pack_causal_transport(
+    card, root / "seed", root / "fine", packet, restart=root / "prepared"
+)
+```
+
+Функция заново проверяет полный шаг, включая 12 или 13 массивов.
+Поддерживаются пятимерные инжекции GL2 с эрмитовой упаковкой.
+Если есть каталог `mass`, он проверяется по своей сводке.
+Укажите новый каталог `packet` вне исходных данных в существующей папке.
+В нём появятся копии `summary.toml`, `causal.toml`, `bdd_fresh_n.bin`,
+`bdd_fresh_p.bin`, `bdd_fresh_U.bin` и квитанция `transport.toml`.
+Передайте возвращённый SHA-256 квитанции отдельно в `transport_sha256`
+и путь к пакету в `restart` для прямого свободного шага Runner на той же
+мере. Для независимой приёмки сохраните полный архив и внешние хеши масс.
+
 Поле `first_failure` сверяется с метриками Runner, а
 `independent_first_failure` использует пересчитанные метрики Analysis.
 Оба используют проверенный журнал переноса при V=0 до коррекции.

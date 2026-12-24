@@ -122,22 +122,70 @@ function _bdd_causal_seal(t)
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
-function _bdd_causal_restart(previous,report)
+const _BDD_TRANSPORT_ARRAYS = ("bdd_fresh_n","bdd_fresh_p","bdd_fresh_U")
+_bdd_transport_hash(x) = x isa AbstractString && ncodeunits(x)==64 && occursin(r"^[0-9a-f]{64}$",x)
+
+# Квитанцию выпускают только после проверки полного родителя. Ожидаемый
+# SHA-256 приходит отдельно от каталога. Сводка остаётся побитно исходной.
+function _bdd_transport_receipt(root,expected)
+    _bdd_transport_hash(expected) || throw(ArgumentError("invalid BDD transport SHA-256"))
+    names = ("transport.toml","summary.toml","causal.toml",map(k->k*".bin",_BDD_TRANSPORT_ARRAYS)...)
+    isdir(root) && !islink(root) && Set(readdir(root))==Set(names) &&
+        all(name->isfile(joinpath(root,name)) && !islink(joinpath(root,name)),names) ||
+        throw(ArgumentError("invalid BDD transport directory"))
+    raw = read(joinpath(root,"transport.toml"))
+    bytes2hex(sha256(raw))==expected || throw(ArgumentError("changed BDD transport receipt"))
+    receipt = TOML.parse(String(raw))
+    fields = ("summary_sha256","source_sha256","input_sha256","causal_sha256")
+    length(receipt)==6 && get(receipt,"schema",nothing)=="qcl-negf-bdd-transport/v1" &&
+        all(k->_bdd_transport_hash(get(receipt,k,nothing)),fields) &&
+        get(receipt,"verified_arrays",nothing) isa Int && receipt["verified_arrays"] in (12,13) ||
+        throw(ArgumentError("invalid BDD transport receipt"))
+    return receipt
+end
+
+function _bdd_transport_check(receipt,t,report)
+    receipt["source_sha256"]==t["restart_sha256"] && receipt["input_sha256"]==t["input_sha256"] &&
+        receipt["causal_sha256"]==t["causal_sha256"] &&
+        receipt["verified_arrays"]==length(t["mode_files"]) ||
+        throw(ArgumentError("different BDD transport origin"))
+    want = report["causal"]
+    get(want,"mode",nothing)=="free" && !haskey(want,"area_refine") &&
+        !haskey(want,"prepare_steps") && !haskey(want,"prepare_history") ||
+        throw(ArgumentError("BDD transport requires a direct free step"))
+    for row in (t,report)
+        op = row["causal"]
+        get(op,"area_format",nothing)=="hermitian-v1" && !haskey(op,"width_mix") &&
+            get(op,"area_order",0)>0 && get(op,"area_order",0)===want["area_order"] &&
+            get(row["configuration"],"bdd_radial_order",nothing)===2 &&
+            haskey(row,"radial") && get(row["radial"],"order",nothing)===2 ||
+            throw(ArgumentError("BDD transport requires unchanged packed GL2 quadrature"))
+    end
+end
+
+function _bdd_causal_restart(previous,report;transport_sha256=nothing)
+    transport = !isnothing(transport_sha256)
+    transport && isnothing(previous) && throw(ArgumentError("missing BDD transport restart"))
     isnothing(previous) && return nothing
     root = abspath(previous)
+    receipt = transport ? _bdd_transport_receipt(root,transport_sha256) : nothing
     path = joinpath(root,"summary.toml")
     isdir(root) && !islink(root) && isfile(path) && !islink(path) ||
         throw(ArgumentError("missing BDD causal restart"))
     raw = read(path)
-    t = TOML.parse(String(copy(raw)))
+    signature = bytes2hex(sha256(raw))
+    transport && signature!=receipt["summary_sha256"] && throw(ArgumentError("changed BDD transport summary"))
+    t = TOML.parse(String(raw))
     for k in ("schema","identities","input_sha256","configuration","source_identity","versions",
             "restart_sha256","mode_endian","bdd_layout","bdd_applied","rule","passport")
         get(t,k,nothing)==report[k] || throw(ArgumentError("different BDD causal restart $k"))
     end
     seal = joinpath(root,"causal.toml")
-    isfile(seal) && !islink(seal) && _linked_file_digest(seal)==t["causal_sha256"] &&
-        TOML.parsefile(seal)==_bdd_causal_seal(t) ||
+    isfile(seal) && !islink(seal) || throw(ArgumentError("missing BDD causal seal"))
+    sealed = read(seal)
+    bytes2hex(sha256(sealed))==t["causal_sha256"] && TOML.parse(String(sealed))==_bdd_causal_seal(t) ||
         throw(ArgumentError("changed BDD causal restart"))
+    transport && _bdd_transport_check(receipt,t,report)
     haskey(t,"currents") || throw(ArgumentError("missing BDD causal currents"))
     op = t["causal"]
     !haskey(op,"thermal_scattering") || (op["thermal_scattering"]=="real" && op["mode"]=="neutral") ||
@@ -160,10 +208,17 @@ function _bdd_causal_restart(previous,report)
     order>0 && (shape = (shape...,2order))
     files = t["mode_files"]
     function load(name,T,size;read_data=false)
-        v = files[name]
+        v = get(files,name,nothing)
+        v isa AbstractDict && get(v,"element",nothing)==string(T) && get(v,"shape",nothing)==collect(size) ||
+            throw(ArgumentError("malformed BDD causal metadata $name"))
+        if transport
+            length(v)==3 && v["shape"] isa Vector && all(d->d isa Int,v["shape"]) &&
+                _bdd_transport_hash(get(v,"sha256",nothing)) ||
+                throw(ArgumentError("malformed BDD transport metadata $name"))
+            name in _BDD_TRANSPORT_ARRAYS || return nothing
+        end
         file = joinpath(root,name*".bin")
-        v["element"]==string(T) && v["shape"]==collect(size) && isfile(file) &&
-            !islink(file) && filesize(file)==sizeof(T)*prod(big,size) ||
+        isfile(file) && !islink(file) && filesize(file)==sizeof(T)*prod(big,size) ||
             throw(ArgumentError("malformed BDD causal restart $name"))
         if read_data
             a = read!(file,Array{T}(undef,size))
@@ -193,7 +248,7 @@ function _bdd_causal_restart(previous,report)
     n = load("bdd_fresh_n",hermitian,shape;read_data=iszero(order))
     p = load("bdd_fresh_p",hermitian,shape;read_data=iszero(order))
     U = load("bdd_fresh_U",Float64,(z,);read_data=true)
-    report["previous_sha256"] = bytes2hex(sha256(raw))
+    report["previous_sha256"] = signature
     if order>0
         readblock = _bdd_area_store(root,shape;previous=true,packed,mixed=haskey(report["causal"],"width_mix"))
         state = (;get=readblock,U,mu=t["fresh_mu"],order)
@@ -248,7 +303,8 @@ end
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
         width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false,
-        prepare_steps=0, prepare_history=0, packed_area=area_order!=0, restart=nothing, check=false)
+        prepare_steps=0, prepare_history=0, packed_area=area_order!=0, restart=nothing,
+        transport_sha256=nothing, check=false)
 
 Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
@@ -280,6 +336,10 @@ end
 На квадратуре по умолчанию пять эрмитовых полей записываются без потерь,
 `h` остаётся комплексной. Для контроля задайте `packed_area=false`.
 На свободной квадратуре сверяется вход полевого Дайсона при V=0.
+Для компактного рестарта укажите в `transport_sha256` внешний SHA-256
+квитанции `transport.toml` от проверенного полного предшественника.
+Допускается только `mode=:free` на той же упакованной мере GL2 без
+смешивания. По умолчанию требуются все массивы предшественника.
 При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
 """
@@ -287,15 +347,20 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
         limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0,packed_area::Bool=area_order!=0,
-        restart=nothing,check::Bool=false)
+        restart=nothing,transport_sha256=nothing,check::Bool=false)
     return _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,area_rule,
         area_stencil,width_mix,thermal_scattering,limiter,area_refine,prepare_steps,prepare_history,
-        packed_area,restart,check)
+        packed_area,restart,transport_sha256,check)
 end
 
 function _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,
         area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,
-        prepare_steps,prepare_history,packed_area,restart,check=false,mass=false)
+        prepare_steps,prepare_history,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
+    if !isnothing(transport_sha256)
+        _bdd_transport_hash(transport_sha256) && restart isa AbstractString &&
+            mode===:free && packed_area===true && area_order isa Int && area_order>0 && width_mix===1. ||
+            throw(ArgumentError("invalid BDD transport controls"))
+    end
     mass && !(mode===:free && area_order===24 && area_rule===:midpoint && area_stencil===7) &&
         throw(ArgumentError("unexpected BDD mass route"))
     subdivisions isa Int && subdivisions in (1,2,4) && interpolation in (:linear,:hermite5) &&
@@ -364,7 +429,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         rule,m = initial.rule,subdivisions
         report["rule"] = _equilibrium_plain((;rule...,length=rule.length*m,first=rule.first*m,
             pad=rule.pad*m,step=rule.step/m,y=rule.y*m))
-        state = _bdd_causal_restart(restart,report)
+        state = _bdd_causal_restart(restart,report;transport_sha256)
         check && return report
         cfg = report["configuration"]
         mkpath(dirname(root))
@@ -399,7 +464,11 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
                 throw(ArgumentError("changed BDD source"))
             isnothing(restart) || _linked_file_digest(joinpath(restart,"summary.toml"))==
                 report["previous_sha256"] || throw(ArgumentError("changed BDD restart"))
-            if !isnothing(state) && hasproperty(state,:get)
+            if !isnothing(transport_sha256)
+                # После последнего чтения повторно сверяем квитанцию,
+                # состав каталога, обе инжекции и потенциал.
+                _bdd_causal_restart(restart,report;transport_sha256)
+            elseif !isnothing(state) && hasproperty(state,:get)
                 prior = TOML.parsefile(joinpath(restart,"summary.toml"))
                 inputs = width_mix<1 ? ("bdd_used_n","bdd_used_p","bdd_fresh_n","bdd_fresh_p") :
                     ("bdd_fresh_n","bdd_fresh_p")
