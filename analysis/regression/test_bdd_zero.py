@@ -39,13 +39,14 @@ def test_causal_zero(tmp_path, interface, depth, radial):
     (tmp_path / "verified.json").write_text(json.dumps(report, allow_nan=False))
     full = verify_causal_step(card, seed, tmp_path / "dense", restart=root / "fine")
     assert full["result"] == direct
-    if interface == "local_product" and depth == 0:
+    check_blocks = depth == 0 or radial is not None
+    if interface == "local_product" and check_blocks:
         from qcl_negf_results.equilibrium_bdd_batches import verify_causal_batches
 
         batches = verify_causal_batches(root, tmp_path / "batches")
         assert batches["index_sha256"] == report["summary_sha256"] and batches["free_steps_added"] == 0
         assert batches["axes"]["batch"] == 10 and len(batches["gamma24"]) == 4
-    if depth == 0:
+    if check_blocks:
         from qcl_negf_results.equilibrium_bdd_batches import verify_causal_batches
 
         with pytest.raises((OSError, ValueError)):

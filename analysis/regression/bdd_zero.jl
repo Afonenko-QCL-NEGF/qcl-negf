@@ -50,7 +50,8 @@ end
 
 # На том же входе сравниваем два последовательных прямых действия.
 # У последнего пакета другая длина. Эталонные файлы не изменяются.
-if interface=="local_product" && depth=="0"
+check_blocks = depth=="0" || haskey(settings,"bdd_radial_order")
+if interface=="local_product" && check_blocks
     target = joinpath(root,"batches")
     blocks = Runner.replay_causal_batches(card,out,target;batch=10)
     @assert isequal(TOML.parsefile(joinpath(target,"summary.toml")),blocks)
@@ -60,7 +61,7 @@ if interface=="local_product" && depth=="0"
     @assert !isfile(joinpath(target,"bdd_fresh_n.bin"))
 end
 
-if depth=="0"
+if check_blocks
     # Рабочие полосы 127 и остаток, отдельно второй проход переноса.
     # Обрыв посреди пары инжекций не должен создавать готовую сводку.
     function interrupt(e)
