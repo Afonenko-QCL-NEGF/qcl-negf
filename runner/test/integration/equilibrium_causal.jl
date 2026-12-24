@@ -73,6 +73,7 @@ end
         value = (;preparation=(;state,log=[row]))
         @test_throws ErrorException Runner._bdd_width_save!(t,root,value,nothing)
         Runner._bdd_width_save!(t,root,value,watch)
+        @test !haskey(only(t["preparation"]["log"]),"backtracks")
         @test t["mode_files"]["bdd_width"]["shape"]==[12,3,1]
         @test read!(joinpath(root,"bdd_width.bin"),similar(state.width))==state.width
         @test Runner._bdd_width_report(TOML.parse(sprint(io->TOML.print(io,t))))
@@ -82,6 +83,29 @@ end
             corrupted["preparation"]["log"][1][key] = bad
             @test_throws ArgumentError Runner._bdd_width_report(corrupted)
         end
+        counted = Runner._bdd_width_observer(initial)
+        @test_throws ArgumentError counted.observe((;event...,backtracks=1))
+        counted.observe((;event...,backtracks=0))
+        second = (;row...,j=2,mu_in=state.mu,extra=true,accepted=true,c=[-.5,1.5])
+        counted.observe((;event...,previous=state,row=second,backtracks=2))
+        third = (;second...,j=3,accepted=false,c=[0.,1.])
+        counted.observe((;event...,previous=state,row=third,backtracks=4))
+        op["prepare_steps"]=3
+        op["prepare_history"]=2
+        updated = (;preparation=(;state,log=[row,second,third]))
+        mktempdir() do folder
+            Runner._bdd_width_save!(t,folder,updated,counted)
+        end
+        saved = TOML.parse(sprint(io->TOML.print(io,t)))
+        @test [x["backtracks"] for x in saved["preparation"]["log"]]==[0,2,4]
+        @test Runner._bdd_width_report(saved)
+        for (j,bad) in ((1,1),(2,true),(2,1.),(2,-1),(2,5),(2,4),(3,2))
+            corrupted = deepcopy(saved)
+            corrupted["preparation"]["log"][j]["backtracks"]=bad
+            @test_throws ArgumentError Runner._bdd_width_report(corrupted)
+        end
+        delete!(saved["preparation"]["log"][2],"backtracks")
+        @test_throws ArgumentError Runner._bdd_width_report(saved)
     end
 end
 

@@ -20,6 +20,17 @@ function _bdd_width_storage(n,q,r,k,z,threads,steps,history)
         prepare_buffers=states+derivatives+transform+log)
 end
 
+# При каждом делении c заменяется на (c+e_m)/2. Проверяем предел нормы
+# до первого деления. При отказе сохраняются только веса прямого шага.
+function _bdd_width_backtracks(n,c,extra,accepted)
+    n isa Int && 0<=n<=4 || return false
+    n==0 && return true
+    extra || return false
+    accepted || return n==4
+    scale=2^n
+    return scale*sum(abs,c[1:end-1])+abs(1+scale*(last(c)-1))<=16+1e-10
+end
+
 function _bdd_width_observer(initial)
     rows=Dict{String,Any}[]
     mu=Ref(initial.mu)
@@ -30,7 +41,14 @@ function _bdd_width_observer(initial)
             row.mu_in===previous.mu && row.mu===state.mu ||
             error("changed BDD preparation input")
         # Буферы Solver изменяются на следующем шаге.
-        push!(rows,_equilibrium_plain((;row...,profile=copy(out.profile),raw_U=copy(out.U),U=copy(state.U))))
+        entry=_equilibrium_plain((;row...,profile=copy(out.profile),raw_U=copy(out.U),U=copy(state.U)))
+        # У старого Solver нет счётчика. Отсутствие наблюдения отличается от нуля.
+        if hasproperty(event,:backtracks)
+            _bdd_width_backtracks(event.backtracks,row.c,row.extra,row.accepted) ||
+                throw(ArgumentError("invalid BDD preparation backtracks"))
+            entry["backtracks"]=event.backtracks
+        end
+        push!(rows,entry)
         mu[]=state.mu
         potential[]=copy(state.U)
     end
@@ -54,6 +72,7 @@ function _bdd_width_report(t)
     steps isa Int && depth isa Int && 0<=depth<=steps && steps>0 &&
         length(p["log"])==steps && finite(mu) && values_ok(p["initial_U"],z) ||
         throw(ArgumentError("invalid BDD preparation log"))
+    counted=haskey(first(p["log"]),"backtracks")
     for (j,row) in enumerate(p["log"])
         c=row["c"]
         m=max(1,min(j,depth))
@@ -66,6 +85,8 @@ function _bdd_width_report(t)
             abs(sum(row["profile"])-row["I"])<=1e-10 && values_ok(row["raw_U"],z) && values_ok(row["U"],z) &&
             accepted isa Bool && row["extra"] isa Bool && (!row["extra"] || m>1) &&
             values_ok(c,m) && abs(sum(c)-1)<=1e-10 && sum(abs,c)<=16+1e-10 &&
+            haskey(row,"backtracks")==counted &&
+            (!counted || _bdd_width_backtracks(row["backtracks"],c,row["extra"],accepted)) &&
             (accepted ? row["extra"] && any(!iszero,c[1:end-1]) :
                 all(iszero,c[1:end-1]) && last(c)==1.) ||
             throw(ArgumentError("invalid BDD preparation step $j"))

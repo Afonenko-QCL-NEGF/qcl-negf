@@ -44,9 +44,12 @@ def _check_log(t, steps, depth):
     mu, u = p["initial_mu"], np.array(p["initial_U"])
     mixed = []
     numbers = {"mu_in", "mu", "Iold", "I", "rP", "residual", "check", "psd"}
+    fields = numbers | {"j", "extra", "accepted", "limited", "c", "profile", "raw_U", "U"}
+    if "backtracks" in p["log"][0]:
+        fields.add("backtracks")
     for j, row in enumerate(p["log"], 1):
         m = max(1, min(j, depth))
-        _require(set(row) == numbers | {"j", "extra", "accepted", "limited", "c", "profile", "raw_U", "U"}
+        _require(set(row) == fields
                  and all(finite(row[k]) for k in numbers) and identical(row["j"], j)
                  and identical(mu, row["mu_in"]) and type(row["limited"]) is int and 0 <= row["limited"] <= points
                  and row["rP"] >= 0 and row["residual"] >= 0 and 0 <= row["check"] <= 1e-10
@@ -58,6 +61,14 @@ def _check_log(t, steps, depth):
                  and vector(c, m) and abs(math.fsum(c)-1) <= 1e-10 and math.fsum(map(abs, c)) <= 16+1e-10
                  and (extra and any(c[:-1]) if accepted else c == [0.]*(m-1)+[1.]),
                  "BDD preparation Anderson decision")
+        if "backtracks" in row:
+            n = row["backtracks"]
+            _require(type(n) is int and 0 <= n <= 4 and (n == 0 or extra and (accepted or n == 4)),
+                     "BDD preparation backtracks")
+            if accepted and n:
+                # Восстанавливаем веса до делений по c' = (c + e_m)/2.
+                original = [math.ldexp(x, n) for x in c[:-1]] + [1+math.ldexp(c[-1]-1, n)]
+                _require(math.fsum(map(abs, original)) <= 16+1e-10, "BDD preparation backtracks norm")
         delta, gauss = _poisson(t["passport"], u, row["profile"])
         _require(np.max(abs(u+delta-row["raw_U"])) <= 1e-10
                  and abs(gauss["r_P"]-row["rP"]) <= 1e-10+gauss["r_P_roundoff_bound"],

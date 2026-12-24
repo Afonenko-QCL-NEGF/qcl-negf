@@ -38,7 +38,7 @@ def test_preparation_plan():
         width_controls(t, plan=True)
 
 
-def test_preparation_log():
+def _preparation():
     t = _plan()
     t["causal"].update(prepare_steps=3)
     layer = dict(thickness="2e-9 m", relative_permittivity=12.)
@@ -59,6 +59,11 @@ def test_preparation_log():
                         limited=12, Iold=.8, I=1., psd=.01, residual=.1, rP=g["r_P"],
                         profile=profile, raw_U=raw.tolist(), U=u.tolist()))
         mu += .01
+    return t
+
+
+def test_preparation_log():
+    t = _preparation()
     assert width_controls(t, plan=False)
     for k, v in (("j", True), ("mu_in", .5), ("U", [0., 0.]), ("raw_U", [0., 0.]), ("rP", 1.5),
                  ("psd", -.5), ("limited", 25), ("accepted", True), ("c", [.5, .5]),
@@ -67,6 +72,24 @@ def test_preparation_log():
         bad["preparation"]["log"][1][k] = v
         with pytest.raises(ValueError, match="preparation"):
             width_controls(bad, plan=False)
+
+
+def test_preparation_backtracks():
+    t = _preparation()
+    rows = t["preparation"]["log"]
+    for row, n in zip(rows, (0, 4, 2)):
+        row["backtracks"] = n
+    assert width_controls(t, plan=False)
+    for j, bad in ((0, 1), (1, 2), (2, True), (2, 1.), (2, -1), (2, 5), (2, 4)):
+        changed = deepcopy(t)
+        changed["preparation"]["log"][j]["backtracks"] = bad
+        with pytest.raises(ValueError, match="preparation backtracks"):
+            width_controls(changed, plan=False)
+    for j in range(len(rows)):
+        changed = deepcopy(t)
+        del changed["preparation"]["log"][j]["backtracks"]
+        with pytest.raises(ValueError, match="preparation step"):
+            width_controls(changed, plan=False)
 
 
 def test_unpack_and_rebuild_lines():
