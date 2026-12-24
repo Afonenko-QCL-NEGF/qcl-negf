@@ -15,8 +15,10 @@ function _bdd_area_store(root,shape;previous=false,mixed=false,packed::Bool=fals
     scratch = packed ? Array{Float64}(undef,r,c,min(n,64)) : nothing
     function transfer!(io,a,writing)
         x = reshape(a,r,c,:)
-        for start in 1:64:size(x,3)
-            stop=min(size(x,3),start+63)
+        # При чтении всех колец число строк может превышать n.
+        rows = size(scratch,3)
+        for start in 1:rows:size(x,3)
+            stop=min(size(x,3),start+rows-1)
             part=view(x,:,:,start:stop)
             buffer=view(scratch,:,:,1:stop-start+1)
             if writing

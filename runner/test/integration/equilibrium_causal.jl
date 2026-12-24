@@ -359,6 +359,16 @@ end
     end
 end
 
+@testset "Все кольца в одной упакованной позиции короче 64 энергий" begin
+    mktempdir() do root
+        storage = Runner._bdd_area_store(root,(2,2,3,2,4);packed=true)
+        a = [ComplexF64(10k+e+i+j,i-j) for i in 1:2,j in 1:2,e in 1:3,k in 1:2]
+        storage.put(:fresh_n,1,0,a)
+        @test storage.get(:fresh_n,1,0)==a
+        @test storage.get(:fresh_n,1,2)==a[:,:,:,2]
+    end
+end
+
 @testset "Переходы между позициями, кольцами и блоками по 64 энергии" begin
     mktempdir() do root
         shape = (3,3,67,2,4)
