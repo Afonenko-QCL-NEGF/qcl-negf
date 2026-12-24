@@ -167,9 +167,9 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
     transport = !isnothing(transport_sha256)
     transport && isnothing(previous) && throw(ArgumentError("missing BDD transport restart"))
     isnothing(previous) && return nothing
-    root = abspath(previous)
+    path = joinpath(abspath(previous),"summary.toml")
+    root = dirname(path) # Конечный разделитель скрывает ссылку от islink.
     receipt = transport ? _bdd_transport_receipt(root,transport_sha256) : nothing
-    path = joinpath(root,"summary.toml")
     isdir(root) && !islink(root) && isfile(path) && !islink(path) ||
         throw(ArgumentError("missing BDD causal restart"))
     raw = read(path)
