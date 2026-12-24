@@ -18,8 +18,6 @@ function _zero_plan(card,root,history,budget)
     route = _zero_route(history)
     plan = _run_equilibrium(card,root;check=true,lower_only=true,budget)
     _bdd_match_plan(plan,plan)
-    haskey(plan["configuration"],"bdd_radial_order") &&
-        throw(ArgumentError("causal zero requires common radial nodes, without field-only quadrature"))
     versions = plan["versions"] = _bdd_versions()
     versions["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver tree"))
     env = plan["environment"]

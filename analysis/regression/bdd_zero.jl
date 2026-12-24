@@ -2,12 +2,14 @@ using Pkg, TOML, YAML
 import QCLNEGFRunner as Runner
 include("../../runner/test/support/equilibrium_pair.jl")
 
+length(ARGS) in (3,4) || error("expected ROOT INTERFACE HISTORY [RADIAL_ORDER]")
 root, interface, depth = ARGS
 settings = Dict{String,Any}(
     "rings"=>4, "kmax_nm_inv"=>0.4, "max_dress"=>300, "poisson_steps"=>40,
     "la_cutoff_meV"=>19.0, "bdd_periods"=>9, "field_steps"=>1050, "bdd_start"=>"first-map-v2",
     "angles"=>64, "qz_nodes"=>129, "gauss_edges"=>[0.,1/36,1/4,25/36,1.],
     "gauss_orders"=>ones(Int,4), "bdd_coordinates"=>true, "bdd_interface"=>interface)
+length(ARGS)==4 && (settings["bdd_radial_order"]=parse(Int,ARGS[4]))
 card = small_card(root;temperature=300,settings)
 out = joinpath(root,"zero")
 options = ["equilibrium-causal-zero",card,out,"--prepare-history",depth]
@@ -26,6 +28,14 @@ dense = Runner.causal_equilibrium_step(card,joinpath(out,"seed"),joinpath(root,"
     restart=joinpath(out,"fine"),subdivisions=2,interpolation=:hermite5,limiter=:continuous,
     area_rule=:midpoint,area_order=24,area_stencil=7,mode=:free,packed_area=false)
 free = TOML.parsefile(joinpath(out,"free","summary.toml"))
+if haskey(settings,"bdd_radial_order")
+    @assert !haskey(TOML.parsefile(joinpath(out,"centre","summary.toml")),"radial")
+    @assert free["radial"]["order"]==settings["bdd_radial_order"]
+    for stage in ("base","prepared","fine","replay")
+        @assert isequal(TOML.parsefile(joinpath(out,stage,"summary.toml"))["radial"],free["radial"])
+    end
+    @assert isequal(dense["radial"],free["radial"])
+end
 for key in ("metrics","currents","transfer","used_mu","fresh_mu","previous_sha256","nodes")
     @assert isequal(dense[key],free[key])
 end

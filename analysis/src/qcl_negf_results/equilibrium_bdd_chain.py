@@ -208,14 +208,19 @@ def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=N
 
 def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None, spectral=None):
     """Решаем физическую цепь на каждом узле до сложения по площади."""
-    order = t["matsubara"]["continuation"].get("radial_order") if shift else None
+    causal = "causal" in t
+    if causal:
+        _require(shift == 0 and spectral is not None, "BDD causal radial response")
+        order = t.get("radial", {}).get("order")
+    else:
+        order = t["matsubara"]["continuation"].get("radial_order") if shift else None
     if order is None:
         upper, anti, high = _project(y, h, q, a["h"], ends, radius, shift, step, g["Y"],
-                                     upper=True, source=source)
+                                     upper=True, source=None if causal else source)
         diag, flow, seam, diff, low = _kinetics(z, h, q, ends, radius, shift, step, a, c, g,
                                                moments=source, spectral=spectral)
         return upper, anti, diag, flow, seam, diff, max(high, low)
-    _require(type(order) is int and 1 <= order <= 128 and spectral is None, "BDD integrated field")
+    _require(type(order) is int and 1 <= order <= 128 and (causal or spectral is None), "BDD integrated field")
     radial = t["bdd_applied"]["radial"]
     left, right = radial["faces"][k:k+2]
     node = radial["nodes"][k]
@@ -227,6 +232,9 @@ def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None
     moments = None if source is None else np.empty_like(source)
     if source is not None:
         source.fill(0.)
+    density = None if spectral is None else np.empty_like(spectral)
+    if spectral is not None:
+        spectral.fill(0.)
     for key in tmp:
         g[key].fill(0.)
     repeat = np.empty((2, *g["G"].shape), complex)
@@ -237,15 +245,17 @@ def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None
         t2 = (left+right+(right-left)*point)/2
         live = h+np.diag(slope*(t2-node**2))
         upper, anti, high = _project(y, live, q, a["h"], ends, radius, shift, step, tmp["Y"],
-                                     upper=True, source=moments)
+                                     upper=True, source=None if causal else moments)
         diag, flow, seam, _, low = _kinetics(z, live, q, ends, radius, shift, step, a, c, tmp,
-                                            moments=moments, repeated=repeat)
+                                            moments=moments, repeated=repeat, spectral=density)
         err = max(err, high, low)
         for key in tmp:
             g[key] += weight*tmp[key]
         trial += weight*repeat
         if source is not None:
             source += weight*moments
+        if spectral is not None:
+            spectral += weight*density
         sample = upper, anti, diag, flow, seam
         if values is None:
             values = [np.zeros_like(x) for x in sample]

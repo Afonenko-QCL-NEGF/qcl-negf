@@ -8,7 +8,7 @@ import numpy as np
 from .equilibrium import _require
 from .equilibrium_bdd_area import area_lines, area_nodes
 from .equilibrium_bdd_causal_flow import add_ring, finish_flow, fold_flow, verify_flow, zero_flow
-from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _kinetics, _minimum, _project, _ring
+from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _live_pair, _minimum, _ring
 from .equilibrium_bdd_direct import _scatter, _split
 from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
 from .equilibrium_bdd_smooth import smooth_line_errors
@@ -105,7 +105,8 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
     base, _, _, kt = _grid(src, measure)
     step, pad, n = rule["step"], rule["pad"], rule["length"]
     _require(base*m == n, "BDD causal length")
-    # Для нуля нет полевого сдвига, радиальная мера поля не применяется.
+    # Сдвиг равен нулю. После перехода с центров берём меру из самой
+    # причинной подстановки, независимо от сдвига в исходной карточке.
     b = dict(src["matsubara"], continuation=dict(rule=rule, shift=0, voltage=0., potential=used["U"]))
     q, ends, radius, z, y, _, live = _geometry(b, cfg, measure, files, used)
     (_, left, window), (_, _, thermal), fb, _ = _split(rule, mu, kt)
@@ -134,14 +135,13 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
             else:
                 lines.append(_line_errors(width, a, count, height))
         g = {key: val[k] for key, val in green.items()}
-        upper, anti, high = _project(y, h, q, a["h"], ends, radius, 0, step, g["Y"], upper=True)
         spectral = np.empty((len(z), nz))
         moments = None if flow is None else flow["moments"]
-        diag, bonds, seam, _, low = _kinetics(z, h, q, ends, radius, 0, step, a, c, g,
-                                              spectral=spectral, moments=moments)
+        upper, anti, diag, bonds, seam, _, gap = _live_pair(
+            t, k, z, y, h, q, ends, radius, 0, step, a, c, g, spectral=spectral, source=moments)
         if flow is not None:
             add_ring(flow, wk[k], anti, bonds, seam, g, a, c)
-        err = max(err, high, low)
+        err = max(err, gap)
         l, v = diag[:, centre]
         terms[:, :, k] = (-2*(thermal[centre] @ upper[centre]).imag,
                           (fb+left)[centre] @ l-window[centre] @ v,

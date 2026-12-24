@@ -24,7 +24,13 @@ function _bdd_batch_plan(plan,row,batch,workers,block;cache=:memory)
     _equilibrium_plain(reference)==s || throw(ArgumentError("changed causal storage"))
     one==s["single_matrix"] || throw(ArgumentError("changed causal batch storage"))
     extra = one*(4batch+2) + (one÷nk)*(24+4batch+6) + buffers
-    overhead = big(env["required_memory_bytes"])-env["field_storage"]["memory"]
+    # При интегрировании по кольцу бюджет затравки разделяет память
+    # поля и тепловой задачи, а причинная подстановка сохраняет обе.
+    peak = big(env["field_storage"]["memory"])
+    if haskey(env,"bdd_field_carry_bytes")
+        peak = max(0,peak+env["bdd_field_carry_bytes"]-env["matsubara_storage"]["memory"])
+    end
+    overhead = big(env["required_memory_bytes"])-peak
     overhead>=0 && overhead+s["memory"]==st["memory_bytes"] ||
         throw(ArgumentError("inconsistent causal batch memory"))
     memory = overhead+s["memory"]-s["kernels"]+extra
@@ -80,7 +86,8 @@ function _bdd_batch_compare(result,row,hashes,free;verified=Dict{String,String}(
         isequal(metrics,merge(row["metrics"],Dict("roots"=>0))) &&
         isequal(result.used_mu,row["used_mu"]) && isequal(result.fresh.mu,row["fresh_mu"]) &&
         isequal(_equilibrium_plain(result.currents),row["currents"]) &&
-        isequal(_equilibrium_plain(result.nodes),row["nodes"]) ||
+        isequal(_equilibrium_plain(result.nodes),row["nodes"]) &&
+        isequal(_equilibrium_plain(get(result,:radial,nothing)),get(row,"radial",nothing)) ||
         error("causal batch differs in observables")
     if free
         iszero(row["metrics"]["roots"]) && isequal(_equilibrium_plain(result.transfer),row["transfer"]) ||
@@ -94,7 +101,8 @@ function _bdd_batch_return(state,axes,storage,rule,U,mu,free;strip=0)
     return LinkedCore.linked_bdd_width_return(problem,chain,out,initial.lower,storage,rule,U,mu;
         thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
-        grid=Symbol(cfg["matsubara_grid"]),workers=axes.workers,verify_transfer=free,strip)
+        grid=Symbol(cfg["matsubara_grid"]),workers=axes.workers,verify_transfer=free,strip,
+        _bdd_causal_radial(cfg,24)...)
 end
 
 """

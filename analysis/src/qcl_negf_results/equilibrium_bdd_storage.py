@@ -105,6 +105,14 @@ def _causal_storage(t, layout, m, threads):
         kernels = max(buffers, lattice, root)
         smooth = dict(smooth_buffers=buffers, area_positions=q, lattice_buffers=lattice,
                       root_buffers=root, retained_inputs=extra)
+        if "bdd_radial_order" in t.get("configuration", {}):
+            order = t["configuration"]["bdd_radial_order"]
+            _require(type(order) is int and 1 <= order <= 128, "BDD causal radial order")
+            radial = 8*k*(z+2+z*threads)*order
+            if order > 1:
+                radial += 16*(n+2*pad)*k*(4*r*r+6*z+1)
+            smooth["radial_buffers"] = radial
+            extra += radial
     if t.get("causal", {}).get("thermal_scattering") == "real":
         buffers = 8*k*(pairs*tile+2*r*r*(n+pad))+48*n*groups+512*threads*(k+1)
         work += buffers-32*k*tile*pairs

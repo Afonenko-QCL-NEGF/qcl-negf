@@ -149,6 +149,17 @@ end
     la = (;kernel=23520)
     base = Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5)
     @test Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,0)==base
+    gl2 = (;input...,cfg=merge(input.cfg,Dict("bdd_radial_order"=>2)))
+    @test Runner._bdd_causal_storage(gl2,grid,2,la,2,:hermite5,0)==base
+    if isdefined(Runner.LinkedCore,:linked_bdd_radial_rule)
+        direct = Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,2)
+        integrated = Runner._bdd_causal_storage(gl2,grid,2,la,2,:hermite5,2)
+        @test integrated.radial_buffers==8*4*(7+2+7*2)*2+16*1584*4*(4*49+6*7+1)
+        @test integrated.memory==direct.memory+integrated.radial_buffers
+        @test integrated.disk==direct.disk
+    else
+        @test_throws ArgumentError Runner._bdd_causal_storage(gl2,grid,2,la,2,:hermite5,2)
+    end
     for order in (2,4,6,8)
         a = Runner._bdd_causal_storage(input,grid,2,la,2,:hermite5,order)
         @test a.area_positions==2order
@@ -256,6 +267,25 @@ end
         s = Runner._bdd_causal_restart(root,expected)
         @test s.order==2 && s.mu==-.4 && s.U==[-1.,0.,1.]
         @test s.get(:fresh_n,2,1)==fill(ComplexF64(2),2,2,3)
+        radial = (;order=2,nodes=[[.1,.4],[.2,.9]],weights=[.5,.5],faces=[0.,.5,1.])
+        gr = deepcopy(t)
+        gr["configuration"]["bdd_radial_order"] = 2
+        gr["radial"] = Runner._equilibrium_plain(radial)
+        @test_throws ErrorException Runner._bdd_causal_save!(gr,root,state,storage)
+        Runner._bdd_causal_save!(gr,root,(;state...,radial),storage)
+        Runner._equilibrium_publish(root,gr)
+        @test Runner._bdd_causal_restart(root,deepcopy(gr)).radial==radial
+        for (key,bad) in (("nodes",reverse(radial.nodes)),("weights",[.45,.55]),
+                ("faces",[0.,.6,1.]),("order",1))
+            changed = deepcopy(gr)
+            changed["radial"][key] = bad
+            @test_throws ArgumentError Runner._bdd_causal_restart(root,changed)
+        end
+        gr["radial"]["weights"] = [.45,.55]
+        Runner._equilibrium_publish(root,gr)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(gr))
+        Runner._bdd_causal_save!(t,root,state,storage)
+        Runner._equilibrium_publish(root,t)
         mixed=deepcopy(t)
         mixed["causal"]["width_mix"]=.5
         @test_throws ArgumentError Runner._bdd_area_previous(previous,mixed)

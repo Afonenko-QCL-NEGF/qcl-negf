@@ -50,7 +50,7 @@ def _controls(options):
 def zero_storage(plan, layout, seed):
     """Сверить полный план. Память занята по очереди, каталоги остаются на диске."""
     cfg, versions = plan["configuration"], plan["versions"]
-    _require(plan["channels"] == _CHANNELS and "field_steps" in cfg and "bdd_radial_order" not in cfg
+    _require(plan["channels"] == _CHANNELS and "field_steps" in cfg
              and cfg.get("matsubara_contour") is True and cfg.get("field_kinetics") == "direct",
              "BDD zero plan measure")
     _require(versions["tree_verified"] is True and versions["julia"] == plan["toolchain"]["julia_version"]
@@ -63,13 +63,19 @@ def zero_storage(plan, layout, seed):
     _require(type(depth) is int and depth in (0, 3), "BDD zero history")
     initial = seed["field_storage"]
     memory, disk = seed["required_memory_bytes"], seed["required_disk_bytes"]
+    # Поле с ленточным решением делит буферы с тепловой задачей,
+    # а при причинном повторе их размеры складываются.
+    peak = initial["memory"]
+    if "original_band" in initial:
+        env = plan["environment"]
+        peak = max(0, peak + env["bdd_field_carry_bytes"] - env["matsubara_storage"]["memory"])
     stages = {}
     for name, previous, count in _ROUTE:
         options = _options(name, count, depth)
         # У этого маршрута измерение тока обязательно даже в центрах.
         spec = dict(plan, causal=_controls(options), environment=dict(field_storage=dict(flow_buffers=0)))
         storage = _causal_storage(spec, layout, options["subdivisions"], seed["julia_threads"])
-        ram = seed["required_memory_bytes"]-initial["memory"]+storage["memory"]
+        ram = seed["required_memory_bytes"]-peak+storage["memory"]
         space = seed["required_disk_bytes"]-initial["disk"]+storage["disk"]
         stages[name] = dict(options=options, previous=previous, storage=storage, memory_bytes=ram, disk_bytes=space)
         memory, disk = max(memory, ram), disk+space
@@ -202,6 +208,8 @@ def _read(card, root):
                               la_algorithm=seed["passport"]["acoustic"]["algorithm"],
                               radial_method=seed["passport"]["radial_method"],
                               gauss_orders=cfg.get("gauss_orders", []))
+        if "bdd_radial_order" in cfg:
+            out["applied"]["bdd_radial_order"] = cfg["bdd_radial_order"]
         for name, prior, _ in _ROUTE:
             directory = root/name
             row, digest = _document(directory, "summary.toml")

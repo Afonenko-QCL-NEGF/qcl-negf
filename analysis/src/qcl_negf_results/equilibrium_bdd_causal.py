@@ -7,7 +7,7 @@ import re
 
 import numpy as np
 
-from .equilibrium import _measure, _require, verify_equilibrium
+from .equilibrium import _EPS, _measure, _require, _same, _values, verify_equilibrium
 from .equilibrium_bdd_area import area_nodes
 from .equilibrium_bdd_blocks import HermitianBlocks, verify_transfer
 from .equilibrium_bdd_causal_direct import causal_direct
@@ -19,7 +19,8 @@ from .equilibrium_bdd_width import width_controls
 
 _SCHEMA = "qcl-bdd-causal/v1"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
-         "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "currents", "preparation", "transfer")
+         "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "radial",
+         "currents", "preparation", "transfer")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -27,6 +28,30 @@ def _rule(base, m):
     _require(type(m) is int and m in (1, 2, 4), "BDD causal subdivisions")
     return dict(base, first=base["first"]*m, length=base["length"]*m, pad=base["pad"]*m,
                 step=base["step"]/m, y=base["y"]*m)
+
+
+def _radial_rule(t, cfg):
+    """Грани в κ, узлы в κ². Положительные веса нормированы внутри каждого кольца."""
+    enabled = "area_order" in t["causal"] and "bdd_radial_order" in cfg
+    _require(("radial" in t) == enabled, "BDD causal radial presence")
+    if not enabled:
+        return
+    a = t["radial"]
+    order, nk = cfg["bdd_radial_order"], cfg["rings"]
+    _require(type(order) is int and 1 <= order <= 128 and set(a) == {"order", "nodes", "weights", "faces"}
+             and identical(a["order"], order), "BDD causal radial order")
+    faces = _values(t["bdd_layout"]["axes"]["k"]["faces_t"], (nk+1,))
+    _require(faces[0] == 0 and np.all(np.diff(faces) > 0), "BDD causal radial cells")
+    _same(t["bdd_applied"]["radial"]["faces"], faces, "BDD causal radial operator")
+    _same(a["faces"], np.sqrt(faces), "BDD causal radial faces")
+    x, w = np.polynomial.legendre.leggauss(order)
+    weights = _values(a["weights"], (order,))
+    nodes = _values(a["nodes"], (order, nk))
+    _require(np.all(weights > 0) and abs(weights.sum()-1.) <= 64*_EPS
+             and np.all((faces[:-1] < nodes) & (nodes < faces[1:])), "BDD causal radial domain")
+    _same(weights, w/2, "BDD causal radial weights", atol=128*_EPS)
+    _same(nodes, faces[:-1]+.5*(1+x[:, None])*np.diff(faces), "BDD causal radial nodes",
+          atol=64*_EPS*np.diff(faces))
 
 
 def _header(t, src, digest, *, plan):
@@ -57,6 +82,7 @@ def _header(t, src, digest, *, plan):
         _require(op["thermal_scattering"] == "real" and op.get("mode") == "neutral",
                  "BDD thermal scattering")
     nodes = area_nodes(t)
+    _radial_rule(t, src["configuration"])
     if nodes and op["mode"] == "free" and src["matsubara"]["continuation"].get("status") == "causal_seed":
         _require(op.get("verify_transfer") is True, "BDD causal seed requires transfer at zero")
     verify_transfer(t, nodes, plan=plan)
@@ -158,6 +184,7 @@ def _previous(root, t, src, digest):
     _require(before or "width_mix" not in t["causal"], "BDD mixing requires previous quadrature")
     _require(before or "prepare_steps" not in t["causal"], "BDD preparation requires previous quadrature")
     if before:
+        _require(identical(earlier.get("radial"), t.get("radial")), "BDD causal changed radial rule")
         _require(earlier["causal"].get("area_rule") == t["causal"].get("area_rule")
                  and earlier["causal"].get("area_stencil") == t["causal"].get("area_stencil"),
                  "BDD causal changed quadrature options")
@@ -191,6 +218,8 @@ def _verify(card, source, step, restart, *, verified_source=None):
     out = dict(kind="bdd_causal_plan" if planned else "bdd_causal_step", diagnostic_only=True,
                physical_validation="pending", source_sha256=digest, summary_sha256=signature, storage=storage,
                source_status=old["continuation"]["status"], controls=t["causal"], rule=t["rule"])
+    if "radial" in t:
+        out["radial"] = t["radial"]
     if not planned:
         used, fresh, data = _arrays(step, t)
         if "transfer" in t:

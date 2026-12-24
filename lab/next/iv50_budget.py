@@ -50,6 +50,7 @@ def checked_plan(path):
     require(
         origin["interface"] == cfg["bdd_interface"]
         and origin["projection"] == ("coordinates" if cfg["bdd_coordinates"] else "Q23")
+        and origin.get("radial_order") == cfg.get("bdd_radial_order")
         and (cfg["bdd_coordinates"] or cfg["rank"] == 23)
         and {"M": 23, "F": 26}.get(origin["measure"]) == cfg["rings"]
         and cfg["gauss_orders"] == [1] * cfg["rings"],
@@ -341,7 +342,7 @@ def budget(plan, *, batch=1, block=2, workers=1, tile=57):
     # Четыре поля на пакет, две копии на позицию, одно упакованное
     # кольцо Γ48, четыре поля на кольцо пакета и рабочие копии кольца.
     batch_cost = {
-        "seed_and_operators": env["required_memory_bytes"] - field["memory"],
+        "seed_and_operators": stages["free"]["memory_bytes"] - fine["memory"],
         "direct_and_transfer": fine["memory"] - fine["kernels"],
         "positions": matrix * (4 * batch + 2),
         "ring_and_copies": matrix // k * (q // 2 + 4 * batch + 6),
@@ -356,20 +357,21 @@ def budget(plan, *, batch=1, block=2, workers=1, tile=57):
         "data": replay_data(matrix, q0, q, batch, width),
     }
     mass_phase = retained + mass["memory_bytes"]
+    radial = fine.get("radial_buffers", 0)
     live = {
         "seed_lower": lower_seed,
         "centre_direct": retained + direct + 4 * matrix,
-        "base_direct": retained + direct + 2 * matrix,
+        "base_direct": retained + radial + direct + 2 * matrix,
         "prepare": retained + history + width_work,
         "prepare_history_on_disk": retained + history - depth * width + width_work,
         "prepare_history_on_disk_serial_dispersion": retained
         + history
         - depth * width
         + one_worker_work,
-        "prepared_direct": retained + width + direct,
-        "fine_direct": retained + direct,
-        "free_direct": retained + direct,
-        "free_transfer": retained + transfer,
+        "prepared_direct": retained + radial + width + direct,
+        "fine_direct": retained + radial + direct,
+        "free_direct": retained + radial + direct,
+        "free_transfer": retained + radial + transfer,
         "mass_single_worker_reserve": mass_phase,
         "prepared_columns": retained + width + line24,
         "refine_columns": retained + 16 * b * N + doubling,

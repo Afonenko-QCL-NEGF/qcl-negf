@@ -14,6 +14,7 @@ from .equilibrium_bdd_replay import _gap, _MATRIX
 
 def _link(prior, digest, step):
     _require(step["previous_sha256"] == digest, "BDD chain predecessor")
+    _require(identical(step.get("radial"), prior.get("radial")), "BDD chain radial measure")
     for key in ("restart_sha256", "input_sha256", "source_identity", "versions", "toolchain",
                 "configuration", "rule", "nodes", "mode_endian", "discrete_residual_limit"):
         _require(identical(step[key], prior[key]), "BDD chain "+key)
@@ -38,6 +39,7 @@ def _report(row, digest, report):
              and identical(report["used_mu_E0"], row["used_mu"])
              and identical(report["controls"], row["causal"]) and identical(report["rule"], row["rule"])
              and identical(report.get("transfer"), row.get("transfer"))
+             and identical(report.get("radial"), row.get("radial"))
              and identical(report.get("preparation"), row.get("preparation")), "BDD chain report")
     metrics = report["result"]["metrics"]
     _require(metrics.keys() == row["metrics"].keys()-{"roots"}, "BDD chain metrics")

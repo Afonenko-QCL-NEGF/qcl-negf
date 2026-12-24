@@ -10,11 +10,77 @@ from test_equilibrium_bdd_layout import _case
 from test_equilibrium_bdd_storage import plans
 
 from qcl_negf_results import equilibrium_bdd_causal_zero as zero
+from qcl_negf_results.equilibrium_bdd_causal import _radial_rule
+from qcl_negf_results.equilibrium_bdd_chain import _live_pair
 from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan
 from qcl_negf_results.equilibrium_bdd_screen import evaluate_screen
 from qcl_negf_results.equilibrium_bdd_storage import _causal_storage
 
 exported = sample.exported
+
+
+def test_causal_radial_rule():
+    cfg = dict(bdd_radial_order=2, rings=2)
+    faces = [0., .25, 1.]
+    nodes = [(np.array(faces[:-1])+w*np.diff(faces)).tolist()
+             for w in (.5-.5/np.sqrt(3), .5+.5/np.sqrt(3))]
+    radial = dict(order=2, weights=[.5, .5], faces=[0., .5, 1.], nodes=nodes)
+    t = dict(causal=dict(area_order=12), bdd_layout=dict(axes=dict(k=dict(faces_t=faces))),
+             bdd_applied=dict(radial=dict(faces=faces)), radial=radial)
+    _radial_rule(t, cfg)
+    for key, bad in (("order", 2.), ("nodes", nodes[::-1]), ("weights", [.6, .4]),
+                     ("faces", faces), ("nodes", np.sqrt(nodes).tolist())):
+        with pytest.raises(ValueError, match="BDD causal radial"):
+            _radial_rule(dict(t, radial=radial | {key: bad}), cfg)
+    with pytest.raises(ValueError, match="presence"):
+        _radial_rule(dict(t, causal={}), cfg)
+    del t["radial"]
+    with pytest.raises(ValueError, match="presence"):
+        _radial_rule(t, cfg)
+    _radial_rule(dict(t, causal={}), cfg)
+
+
+def test_causal_radial_storage():
+    layout = dict(dimensions=dict(rank=7, cells=7, rings=4), working_nodes=776, pad=8)
+    step = dict(passport=dict(acoustic=dict(shifts=5)), causal=dict(area_order=2, interpolation="hermite5"))
+    plain = _causal_storage(step, layout, 2, 2)
+    gl2 = _causal_storage(dict(step, configuration=dict(bdd_radial_order=2)), layout, 2, 2)
+    assert gl2["radial_buffers"] == 8*4*(7+2+7*2)*2+16*1584*4*(4*49+6*7+1)
+    assert gl2["memory"] == plain["memory"]+gl2["radial_buffers"]
+    assert gl2["disk"] == plain["disk"]
+
+
+def test_causal_radial_response():
+    # Одна изолированная ячейка. Аналитические G, Y, L и P на двух
+    # радиусах отличаются от решения при среднем гамильтониане.
+    t = dict(causal=dict(area_order=2), radial=dict(order=2),
+             bdd_applied=dict(radial=dict(nodes=[np.sqrt(.5)], faces=[0., 1.], slope=[1.])))
+    z = np.array([-.4, .6, 1.6], complex)
+    y = z+.25j
+    a = {key: np.array([[[value]]], complex)
+         for key, value in dict(r=0., n=.1, p=.3, h=-.1j).items()}
+    g = {key: np.empty((3, 1, 1), complex) for key in ("Y", "G", "L", "P")}
+    source, spectral = np.empty((2, 1, 1), complex), np.empty((3, 1))
+
+    def run(row):
+        return _live_pair(row, 0, z, y, np.array([[.5]]), np.eye(1), (0., 0., 0.), 1,
+                          0, 1., a, a, g, source=source, spectral=spectral)
+
+    upper, _, diag, *_ = run(t)
+    nodes = .5+np.array([-1., 1.])/(2*np.sqrt(3))
+    lo = 1/(z[:, None]-nodes+np.array([0., .2j, 0.])[:, None])
+    hi = 1/(y[:, None]-nodes+np.array([0., .1j, 0.])[:, None])
+    np.testing.assert_allclose(upper[:, 0], hi.mean(1))
+    np.testing.assert_allclose(g["Y"][:, 0, 0], hi.mean(1))
+    np.testing.assert_allclose(g["G"][:, 0, 0], lo.mean(1))
+    np.testing.assert_allclose(spectral[:, 0], -2*lo.imag.mean(1))
+    for i, weight in enumerate((.1, .3)):
+        expected = weight*np.mean(abs(lo[1])**2)
+        np.testing.assert_allclose(diag[i, 1, 0], expected)
+        np.testing.assert_allclose(g[("L", "P")[i]][1, 0, 0], expected)
+    np.testing.assert_allclose(source, 0., atol=1e-14)
+    _, _, midpoint, *_ = run(dict(causal={}))
+    assert abs(midpoint[0, 1, 0]-diag[0, 1, 0]) > .1
 
 
 def _publish(root, value, name="summary.toml"):

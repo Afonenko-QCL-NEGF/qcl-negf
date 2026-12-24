@@ -1,3 +1,13 @@
+# Первое решение в центрах даёт лишь стартовую ширину. От первой
+# квадратуры по энергии до свободного повтора используется мера поля.
+function _bdd_causal_radial(cfg,area_order)
+    (iszero(area_order) || !haskey(cfg,"bdd_radial_order")) && return (;)
+    isdefined(LinkedCore,:linked_bdd_radial_rule) &&
+        hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
+            (:radial_order,)) || throw(ArgumentError("Solver lacks radial BDD causal quadrature"))
+    return (;radial_order=cfg["bdd_radial_order"])
+end
+
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
@@ -58,6 +68,15 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
     flow = 8*(z*k*threads+12n+64z+128)
     memory = kernels+work+contacts+retained+flow
     disk = 6matrix*positions+16z+32z*k
+    radial = _bdd_causal_radial(input.cfg,area_order)
+    if !isempty(radial)
+        # Диагонали всех радиусов и одна дополнительная пара линий
+        # с двумя кинетиками, пока предыдущая сумма ещё в памяти.
+        order = radial.radial_order
+        radial_buffers = 8k*(z+2+z*threads)*order + (order>1 ? 16full*k*(4r^2+6z+1) : 0)
+        memory += radial_buffers
+        smooth = (;smooth...,radial_buffers)
+    end
     if packed
         area_order>0 || throw(ArgumentError("packed storage requires area quadrature"))
         packing = 8r^2*min(n,64)
@@ -99,7 +118,7 @@ const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v1"
 
 function _bdd_causal_seal(t)
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
-        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","currents","preparation","transfer")
+        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","radial","currents","preparation","transfer")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -135,6 +154,9 @@ function _bdd_causal_restart(previous,report)
     z,r,k = sum(cfg["cells"]),cfg["rank"],cfg["rings"]
     shape = (r,r,t["rule"]["length"],k)
     order = _bdd_area_previous(t,report)
+    radial = order>0 && haskey(cfg,"bdd_radial_order")
+    radial==haskey(t,"radial") && (!radial || isequal(t["radial"],get(report,"radial",nothing))) ||
+        throw(ArgumentError("changed BDD causal radial quadrature"))
     order>0 && (shape = (shape...,2order))
     files = t["mode_files"]
     function load(name,T,size;read_data=false)
@@ -175,6 +197,10 @@ function _bdd_causal_restart(previous,report)
     if order>0
         readblock = _bdd_area_store(root,shape;previous=true,packed,mixed=haskey(report["causal"],"width_mix"))
         state = (;get=readblock,U,mu=t["fresh_mu"],order)
+        if radial
+            a = t["radial"]
+            state = (;state...,radial=(;order=a["order"],nodes=a["nodes"],weights=a["weights"],faces=a["faces"]))
+        end
         if haskey(op,"area_rule")
             state = (;state...,area_rule=Symbol(op["area_rule"]),area_stencil=op["area_stencil"])
         end
@@ -185,6 +211,8 @@ function _bdd_causal_restart(previous,report)
 end
 
 function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothing)
+    isequal(get(report,"radial",nothing),_equilibrium_plain(get(result,:radial,nothing))) ||
+        error("different applied BDD causal radial quadrature")
     files = report["mode_files"] = Dict{String,Any}()
     if isnothing(storage)
         _bdd_save_state!(files,root,"used",result.used)
@@ -324,6 +352,11 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         (;chain,thermal,problem) = _equilibrium_operators!(report,point)
         isnothing(thermal) && throw(ArgumentError("BDD quadrature unresolved"))
         _bdd_applied!(report,chain,thermal)
+        radial = _bdd_causal_radial(input.cfg,area_order)
+        if !isempty(radial)
+            rule = LinkedCore.linked_bdd_radial_rule(chain,point.g.κ,point.g.wᵏ,radial.radial_order)
+            report["radial"] = _equilibrium_plain(rule)
+        end
         out,initial = _bdd_restore!(report,point,chain,thermal,nothing,original)
         report["passport"]==original.t["passport"] || throw(ArgumentError("changed BDD passport"))
         delete!(report,"matsubara")
@@ -350,7 +383,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
                 grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,area_rule,area_stencil,storage,
-                width_mix,thermal_scattering,limiter,area_refine,prepare_steps,prepare_history,verify_transfer,options...)
+                width_mix,thermal_scattering,limiter,area_refine,prepare_steps,prepare_history,verify_transfer,radial...,options...)
             get(timed.value,:limiter,:dyadic)===limiter &&
                 get(timed.value.fresh,:limiter,:dyadic)===limiter || error("changed BDD limiter")
             get(timed.value,:thermal_scattering,:direct)===thermal_scattering ||

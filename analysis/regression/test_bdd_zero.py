@@ -10,12 +10,16 @@ from qcl_negf_results.equilibrium_bdd_causal import verify_causal_step
 from qcl_negf_results.equilibrium_bdd_causal_zero import verify_causal_zero
 
 
-@pytest.mark.parametrize("interface,depth", [("local_product", 0), ("local_product", 3), ("amplitude", 0)])
-def test_causal_zero(tmp_path, interface, depth):
+@pytest.mark.parametrize("interface,depth,radial", [
+    ("local_product", 0, None), ("local_product", 3, None), ("amplitude", 0, None),
+    pytest.param("local_product", 3, 2, id="gl2"),
+])
+def test_causal_zero(tmp_path, interface, depth, radial):
     script = Path(__file__).with_name("bdd_zero.jl")
     project = os.environ.get("QCL_NEGF_SOLVER_PROJECT", script.parents[2] / "runner")
     subprocess.run(["julia", "--startup-file=no", "--check-bounds=yes", "--threads=2", "-O1",
-                    f"--project={project}", script, tmp_path, interface, str(depth)],
+                    f"--project={project}", script, tmp_path, interface, str(depth),
+                    *([] if radial is None else [str(radial)])],
                    env=dict(os.environ, OPENBLAS_NUM_THREADS="1"), check=True)
     root = tmp_path / "zero"
     card, seed = tmp_path / "field.toml", root / "seed"
@@ -24,6 +28,11 @@ def test_causal_zero(tmp_path, interface, depth):
     assert report["seed_status"] == "causal_seed"
     assert report["diagnostic_only"] and report["mass"]["matrices_per_run"] == 7
     prepared = report["stages"]["prepared"]
+    if radial is not None:
+        assert "radial" not in report["stages"]["centre"]
+        rule = prepared["radial"]
+        assert rule["order"] == radial
+        assert rule == report["stages"]["free"]["radial"] == report["stages"]["replay"]["radial"]
     assert prepared["controls"]["prepare_history"] == depth
     assert len(prepared["preparation"]["log"]) == 6
     direct = report["stages"]["free"]["result"]

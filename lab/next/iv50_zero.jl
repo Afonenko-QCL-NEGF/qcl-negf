@@ -5,7 +5,7 @@ using Pkg, SHA, TOML, QCLNEGFRunner
 const IV50_ROOT = normpath(joinpath(@__DIR__,"..",".."))
 const IV50_SOURCE = joinpath(IV50_ROOT,"examples","v843-spectrum")
 
-function iv50_zero_config(;projection="coordinates",interface="local_product",measure="M")
+function iv50_zero_config(;projection="coordinates",interface="local_product",measure="M",radial_order=0)
     projection in ("coordinates","Q23") && interface in ("local_product","amplitude") &&
         measure in ("M","F") || throw(ArgumentError("unknown IV50 control"))
     cfg = TOML.parsefile(joinpath(IV50_SOURCE,"iv50-default.toml"))
@@ -13,8 +13,11 @@ function iv50_zero_config(;projection="coordinates",interface="local_product",me
         cfg["gauss_orders"]==ones(Int,23) && length(cfg["gauss_edges"])==24 &&
         cfg["bdd_radial_order"]==2 && cfg["study"]=="zero-50K.yaml" ||
         error("review changed IV50 default")
-    # Полевое GL2 при узловых вершинах сюда не переносим.
-    delete!(cfg,"bdd_radial_order")
+    # Ноль оставляет прежний узловой контроль. Вариант GL2 использует
+    # ровно тот же порядок, что и поле исходной карточки.
+    radial_order isa Int && radial_order in (0,cfg["bdd_radial_order"]) ||
+        throw(ArgumentError("expected nodal control or the field radial order"))
+    iszero(radial_order) && delete!(cfg,"bdd_radial_order")
     cfg["bdd_coordinates"] = projection=="coordinates"
     if cfg["bdd_coordinates"]
         cfg["rank"] = sum(cfg["cells"])
@@ -31,8 +34,8 @@ function iv50_zero_config(;projection="coordinates",interface="local_product",me
 end
 
 function iv50_zero_plan(root;cpus,memory_bytes,disk_bytes,prepare_history=0,
-        projection="coordinates",interface="local_product",measure="M")
-    cfg = iv50_zero_config(;projection,interface,measure)
+        projection="coordinates",interface="local_product",measure="M",radial_order=0)
+    cfg = iv50_zero_config(;projection,interface,measure,radial_order)
     (ispath(root) || islink(root)) && throw(ArgumentError("expected a new IV50 directory"))
     device = joinpath(root,"inputs","v843")
     mkpath(device)
@@ -54,14 +57,16 @@ function iv50_zero_plan(root;cpus,memory_bytes,disk_bytes,prepare_history=0,
         "projection"=>projection,"interface"=>interface,"measure"=>measure,
         "default_sha256"=>bytes2hex(open(sha256,joinpath(IV50_SOURCE,"iv50-default.toml"))),
         "check_sha256"=>bytes2hex(open(sha256,joinpath(root,"check.toml"))))
+    iszero(radial_order) || (origin["radial_order"] = radial_order)
     open(io->TOML.print(io,origin;sorted=true),joinpath(root,"origin.toml"),"w")
     return plan
 end
 
 if abspath(PROGRAM_FILE)==abspath(@__FILE__)
-    length(ARGS) in (4,8) || error("OUTPUT CPUS MEMORY_MIB DISK_MIB [PROJECTION IFR MEASURE DEPTH]")
+    length(ARGS) in (4,8,9) || error("OUTPUT CPUS MEMORY_MIB DISK_MIB [PROJECTION IFR MEASURE DEPTH [RADIAL_ORDER]]")
     controls = length(ARGS)==4 ? (;) :
-        (;projection=ARGS[5],interface=ARGS[6],measure=ARGS[7],prepare_history=parse(Int,ARGS[8]))
+        (;projection=ARGS[5],interface=ARGS[6],measure=ARGS[7],prepare_history=parse(Int,ARGS[8]),
+          radial_order=length(ARGS)==9 ? parse(Int,ARGS[9]) : 0)
     plan = iv50_zero_plan(ARGS[1];cpus=parse(Int,ARGS[2]),
         memory_bytes=Base.checked_mul(parse(Int,ARGS[3]),2^20),
         disk_bytes=Base.checked_mul(parse(Int,ARGS[4]),2^20),controls...)
