@@ -210,7 +210,8 @@ def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None
     """Решаем физическую цепь на каждом узле до сложения по площади."""
     causal = "causal" in t
     if causal:
-        _require(shift == 0 and spectral is not None, "BDD causal radial response")
+        expected = t["causal"].get("drive_shift", 0) if t["causal"].get("mode") == "driven" else 0
+        _require(shift == expected and spectral is not None, "BDD causal radial response")
         order = t.get("radial", {}).get("order")
     else:
         order = t["matsubara"]["continuation"].get("radial_order") if shift else None

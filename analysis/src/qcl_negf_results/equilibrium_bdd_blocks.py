@@ -41,13 +41,14 @@ def verify_transfer(t, nodes, *, plan):
     _require(("transfer" in t) == (requested and not plan), "BDD transfer presence")
     if not requested:
         return
-    _require(t["causal"]["verify_transfer"] is True and t["causal"]["mode"] == "free"
+    _require(t["causal"]["verify_transfer"] is True and t["causal"]["mode"] in ("free", "driven")
              and nodes and "previous_sha256" in t, "BDD transfer mode")
     if plan:
         return
     report = t["transfer"]
     _require(set(report) == {"stride", "correction", "rows", "passed"}
-             and type(report["stride"]) is int and report["stride"] == 0 and report["correction"] is False
+             and type(report["stride"]) is int and report["stride"] == t["causal"].get("drive_shift", 0)
+             and report["correction"] is False
              and isinstance(report["rows"], list) and len(report["rows"]) == len(nodes),
              "BDD transfer axes")
     rule = t["rule"]

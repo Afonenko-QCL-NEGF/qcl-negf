@@ -105,9 +105,11 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
     base, _, _, kt = _grid(src, measure)
     step, pad, n = rule["step"], rule["pad"], rule["length"]
     _require(base*m == n, "BDD causal length")
-    # Сдвиг равен нулю. После перехода с центров берём меру из самой
-    # причинной подстановки, независимо от сдвига в исходной карточке.
-    b = dict(src["matsubara"], continuation=dict(rule=rule, shift=0, voltage=0., potential=used["U"]))
+    # Только явный переход в поле включает напряжение. На каждой
+    # позиции сдвигаем оба контакта на одно и то же целое число узлов.
+    shift = t["causal"].get("drive_shift", 0)
+    voltage = shift*step
+    b = dict(src["matsubara"], continuation=dict(rule=rule, shift=shift, voltage=voltage, potential=used["U"]))
     q, ends, radius, z, y, _, live = _geometry(b, cfg, measure, files, used)
     (_, left, window), (_, _, thermal), fb, _ = _split(rule, mu, kt)
     centre = slice(pad, -pad)
@@ -121,7 +123,7 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
     green = {key: np.empty((nk, len(z), r, r), complex) for key in ("G", "L", "P", "Y")}
     err = 0.
     lines, limits = [], []
-    flow = zero_flow(rule, mu, kt, p, files["bdd_links"]) if "currents" in t else None
+    flow = zero_flow(rule, mu, kt, p, files["bdd_links"], shift=shift) if "currents" in t else None
     for k, h in enumerate(live):
         a = _ring(used, k, matrix)
         c = {name: fresh[name][..., k].transpose(2, 0, 1) for name in ("n", "p")}
@@ -138,7 +140,7 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
         spectral = np.empty((len(z), nz))
         moments = None if flow is None else flow["moments"]
         upper, anti, diag, bonds, seam, _, gap = _live_pair(
-            t, k, z, y, h, q, ends, radius, 0, step, a, c, g, spectral=spectral, source=moments)
+            t, k, z, y, h, q, ends, radius, shift, step, a, c, g, spectral=spectral, source=moments)
         if flow is not None:
             add_ring(flow, wk[k], anti, bonds, seam, g, a, c)
         err = max(err, gap)

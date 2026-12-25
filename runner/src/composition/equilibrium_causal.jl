@@ -18,7 +18,7 @@ end
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
-        area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false)
+        area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false,driven::Bool=false)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule)
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
@@ -70,6 +70,15 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         throw(ArgumentError("unknown BDD thermal scattering"))
     end
     contacts = 16full*(r+2)^2*min(k,threads)+512z^2*threads
+    if driven
+        shift = abs(big(input.cfg["field_stride"]))*grid.stride*m
+        0<shift<n && area_order>0 && area_rule===:midpoint && verify_transfer ||
+            throw(ArgumentError("invalid causal field shift or measure"))
+        # Для обеих границ за пределами центральной полосы сохраняются
+        # две строки контакта для каждого кольца и каждой энергии.
+        reach = shift*(input.cfg["bdd_periods"]÷2)
+        contacts += 32*(2reach)*(r+2)*k
+    end
     # Локальный источник на ячейку, кольцо и поток, интегралы
     # и буферы балансов для одной позиции энергетической меры.
     flow = 8*(z*k*threads+12n+64z+128)
@@ -184,6 +193,32 @@ function _bdd_transport_check(receipt,t,report)
     end
 end
 
+function _bdd_drive!(report,initial,m)
+    cfg = report["configuration"]
+    shift = Base.checked_mul(cfg["field_stride"],report["bdd_layout"]["axes"]["contour"]["stride"])
+    shift===initial.shift && 0<abs(big(shift))<initial.rule.length ||
+        throw(ArgumentError("changed BDD field shift at origin"))
+    s = Base.checked_mul(m,shift)
+    report["causal"]["drive_shift"] = s
+    report["causal"]["voltage"] = s*report["rule"]["step"]
+end
+
+function _bdd_drive_previous(op,want)
+    if op["mode"]=="driven"
+        want["mode"]=="driven" && op["drive_shift"]===want["drive_shift"] &&
+            op["voltage"]===want["voltage"] && get(op,"verify_transfer",false)===true ||
+            throw(ArgumentError("changed BDD drive on restart"))
+    elseif haskey(op,"drive_shift") || haskey(op,"voltage")
+        throw(ArgumentError("unexpected BDD drive at zero bias"))
+    end
+    if want["mode"]=="driven"
+        get(op,"area_format",nothing)=="hermitian-v1" &&
+            (op["mode"] in ("free","driven") || (op["mode"]=="neutral" && get(op,"prepare_metric","")=="root")) ||
+            throw(ArgumentError("BDD field requires a packed free step or root on the same measure"))
+    end
+    return nothing
+end
+
 function _bdd_causal_restart(previous,report;transport_sha256=nothing)
     transport = !isnothing(transport_sha256)
     transport && isnothing(previous) && throw(ArgumentError("missing BDD transport restart"))
@@ -213,10 +248,11 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
     !haskey(op,"thermal_scattering") || (op["thermal_scattering"]=="real" && op["mode"]=="neutral") ||
         throw(ArgumentError("incompatible BDD thermal scattering"))
     t["process"]=="completed" && t["physical_validation"]=="pending" &&
-        op["mode"] in ("neutral","free") && op["subdivisions"]===report["causal"]["subdivisions"] &&
+        op["mode"] in ("neutral","free","driven") && op["subdivisions"]===report["causal"]["subdivisions"] &&
         op["interpolation"]==report["causal"]["interpolation"] &&
         t["fresh_mu"] isa Float64 && isfinite(t["fresh_mu"]) && t["used_mu"]==t["fresh_mu"] ||
         throw(ArgumentError("incompatible BDD causal restart"))
+    _bdd_drive_previous(op,report["causal"])
     get(op,"limiter",nothing)==get(report["causal"],"limiter",nothing) &&
         (!haskey(op,"limiter") || (op["limiter"]=="continuous" && op["interpolation"]=="hermite5")) ||
         throw(ArgumentError("changed BDD causal limiter"))
@@ -274,6 +310,7 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
     if order>0
         readblock = _bdd_area_store(root,shape;previous=true,packed,mixed=haskey(report["causal"],"width_mix"))
         state = (;get=readblock,U,mu=t["fresh_mu"],order)
+        op["mode"]=="driven" && (state=(;state...,drive_shift=op["drive_shift"]))
         if radial
             a = t["radial"]
             state = (;state...,radial=(;order=a["order"],nodes=a["nodes"],weights=a["weights"],faces=a["faces"]))
@@ -308,6 +345,10 @@ function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothi
         name = "bdd_$(k)"
         files[name] = _equilibrium_binary(root,name,a)
     end
+    op = report["causal"]
+    get(result,:drive_shift,nothing)===get(op,"drive_shift",nothing) &&
+        get(result,:voltage,nothing)===get(op,"voltage",nothing) ||
+        error("different applied BDD field shift")
     report["metrics"] = _equilibrium_plain(result.metrics)
     if hasproperty(result,:potential_factors)
         report["potential_factors"] = copy(result.potential_factors)
@@ -337,6 +378,11 @@ end
 БДД и каталог primary или replay с той же версией. Первый шаг определяет
 тепловой корень. При повторе передайте каталог предыдущего шага как
 `restart`. В режиме `:free` обе инжекции, U и μ берутся без поправок.
+Для `:driven` нужен прямой шаг или корень Γ на той же упакованной
+срединной мере. Смещение из карточки переводится в узлы текущего
+шага энергии. По каждой позиции проверяется обычный полевой проход
+без подбора заряда. Из поля допустимо продолжение только в том же поле.
+Это диагностический режим, KMS в поле не накладывается.
 Первый шаг использует линейные шапки. Для пересобранной ширины задайте
 `:linear` или `:hermite5` до начала серии и сохраняйте выбор при повторе.
 Число частей энергетической ячейки 1, 2 или 4. Для `hermite5` можно перейти
@@ -413,7 +459,9 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         area_refine isa Bool && (!area_refine || (width_mix==1. && mode===:neutral &&
             area_rule===:midpoint && area_order in (4,8,12,16,24))) &&
         (isnothing(restart) || restart isa AbstractString) &&
-        (mode===:neutral || (mode===:free && !isnothing(restart))) ||
+        (mode===:neutral || (mode===:free && !isnothing(restart)) ||
+            (mode===:driven && restart isa AbstractString && packed_area===true && area_order>0 &&
+                area_rule===:midpoint && limiter===:continuous)) ||
         throw(ArgumentError("invalid causal BDD controls"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule,mode,width_mix,area_refine;prepare_metric)
     compare_refinement isa Bool && (!compare_refinement || area_refine) ||
@@ -425,11 +473,11 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
             (:prepare_metric,)) || throw(ArgumentError("Solver lacks BDD preparation metric selection"))
     end
-    verify_transfer = area_order!=0 && mode===:free
+    verify_transfer = area_order!=0 && mode in (:free,:driven)
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true,
         causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
-            prepare_steps,prepare_history,packed_area,verify_transfer))
+            prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
@@ -487,6 +535,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         rule,m = initial.rule,subdivisions
         report["rule"] = _equilibrium_plain((;rule...,length=rule.length*m,first=rule.first*m,
             pad=rule.pad*m,step=rule.step/m,y=rule.y*m))
+        mode===:driven && _bdd_drive!(report,initial,m)
         state = _bdd_causal_restart(restart,report;transport_sha256)
         check && return report
         cfg = report["configuration"]

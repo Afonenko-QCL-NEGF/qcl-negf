@@ -60,3 +60,51 @@ def test_flow_storage():
     new = _causal_storage(dict(x, environment=dict(field_storage=dict(flow_buffers=0))), layout, 2, 8)
     assert new["disk"] == old["disk"]
     assert new["memory"]-old["memory"] == new["flow_buffers"] == 8*(72*11*8+12*1920+64*72+128)
+
+
+@pytest.mark.parametrize("sign", (-1, 1))
+def test_field_flow_and_contacts(sign):
+    rule = dict(length=4, first=-1, pad=1, phase=.5, step=.125, y=.1, tau=1., cut=0.)
+    passport = dict(E0_eV=.2, spin=2, L0_m=1.e-8, acoustic=dict(shifts=4))
+    links = np.array([-.7])
+    row = zero_flow(rule, .1, .2, passport, links, shift=2*sign)
+    left = 2 if sign > 0 else 0
+    right = left-2*sign
+    row["current"][left, 0] = 3.
+    row["current"][right, -1] = 3.
+    row["collision"][:, 0] = row["current"][:, -1]-row["current"][:, 0]
+    part = finish_flow(row)
+    b = part["balance"]
+    assert b["field"] == pytest.approx(.15*sign)
+    assert b["seam_L1"] == b["continuity_L1"] == 0.
+    assert abs(b["seam_power"]) < 1e-14 and abs(b["field_plus_used"]) < 1e-14
+    assert row["energy"][0] == pytest.approx((-.5-sign)*.125*.2)
+    layout = dict(dimensions=dict(rank=23, cells=72, rings=11), working_nodes=960, pad=64)
+    t = dict(passport=passport, configuration=dict(bdd_periods=21))
+    a = _causal_storage(t, layout, 2, 8)
+    d = _causal_storage(dict(t, causal=dict(mode="driven", drive_shift=54*sign)), layout, 2, 8)
+    assert d["disk"] == a["disk"]
+    assert d["memory"]-a["memory"] == d["thread_contacts"]-a["thread_contacts"] == 64*540*25*11
+
+
+def test_field_shift_controls_and_restart():
+    from qcl_negf_results.equilibrium_bdd_causal import _drive, _drive_previous
+
+    seed = dict(shift=-6, voltage=-.75, rule=dict(length=64))
+    src = dict(configuration=dict(field_stride=-3), bdd_layout=dict(axes=dict(contour=dict(stride=2))),
+               matsubara=dict(continuation=seed))
+    op = dict(mode="driven", subdivisions=2, drive_shift=-12, voltage=-.75,
+              area_format="hermitian-v1", area_rule="midpoint", limiter="continuous", verify_transfer=True)
+    t = dict(causal=op, rule=dict(step=.0625))
+    assert _drive(t, src, (1,)) == {"drive_shift", "voltage"}
+    for key, value in (("drive_shift", 12), ("drive_shift", -6), ("voltage", .75), ("mode", "free"),
+                       ("subdivisions", 4), ("area_refine", True), ("verify_transfer", False),
+                       ("thermal_scattering", "real"), ("area_rule", "gauss"), ("width_mix", .5)):
+        with pytest.raises(ValueError):
+            _drive(dict(t, causal=dict(op, **{key: value})), src, (1,))
+    for mode in ("neutral", "free", "driven"):
+        _drive_previous(dict(op, mode=mode, prepare_metric="root"), op)
+    for earlier, later in ((op, dict(mode="neutral")), (op, dict(mode="free")),
+                           (op, dict(op, drive_shift=12)), (dict(op, mode="neutral"), op)):
+        with pytest.raises(ValueError):
+            _drive_previous(earlier, later)

@@ -56,6 +56,38 @@ def _radial_rule(t, cfg):
           atol=64*_EPS*np.diff(faces))
 
 
+def _drive(t, src, nodes):
+    """Смещение периода в узлах текущей меры. Знак определяет карточка."""
+    op = t["causal"]
+    if op["mode"] != "driven":
+        _require("drive_shift" not in op and "voltage" not in op, "BDD unexpected drive at zero")
+        return set()
+    cfg, seed = src["configuration"], src["matsubara"]["continuation"]
+    shift = cfg["field_stride"]*src["bdd_layout"]["axes"]["contour"]["stride"]
+    m = op["subdivisions"]
+    _require(nodes and op.get("area_format") == "hermitian-v1" and op.get("area_rule") == "midpoint"
+             and op.get("limiter") == "continuous" and op.get("verify_transfer") is True
+             and not {"area_refine", "width_mix", "prepare_steps", "thermal_scattering"} & op.keys(),
+             "BDD driven quadrature")
+    _require(type(m) is int and m in (1, 2, 4) and type(shift) is int and shift == seed["shift"]
+             and 0 < abs(shift) < seed["rule"]["length"]
+             and type(op.get("drive_shift")) is int and op["drive_shift"] == m*shift
+             and type(op.get("voltage")) is float and op["voltage"] == m*shift*t["rule"]["step"]
+             and op["voltage"] == seed["voltage"], "BDD driven field shift")
+    return {"drive_shift", "voltage"}
+
+
+def _drive_previous(old, new):
+    if old["mode"] == "driven":
+        _require(new["mode"] == "driven" and old["drive_shift"] == new["drive_shift"]
+                 and old["voltage"] == new["voltage"], "BDD changed drive on restart")
+    if new["mode"] == "driven":
+        _require(old.get("area_format") == "hermitian-v1" and
+                 (old["mode"] in ("free", "driven") or
+                  (old["mode"] == "neutral" and old.get("prepare_metric") == "root")),
+                 "BDD driven step requires a packed free step or root")
+
+
 def _header(t, src, digest, *, plan):
     _require(t["schema"] == _SCHEMA and t["restart_sha256"] == digest
              and t["physical_validation"] == "pending" and t["discrete_stationary"] is False
@@ -103,6 +135,7 @@ def _header(t, src, digest, *, plan):
     _radial_rule(t, src["configuration"])
     if nodes and op["mode"] == "free" and src["matsubara"]["continuation"].get("status") == "causal_seed":
         _require(op.get("verify_transfer") is True, "BDD causal seed requires transfer at zero")
+    fields.update(_drive(t, src, nodes))
     verify_transfer(t, nodes, plan=plan)
     if nodes:
         if "area_format" in op:
@@ -118,7 +151,7 @@ def _header(t, src, digest, *, plan):
         if "area_rule" in op:
             fields.update(("area_rule", "area_stencil"))
     _require(set(op) == fields and op["interpolation"] in ("linear", "hermite5")
-             and op["mode"] in ("neutral", "free") and (op["mode"] == "neutral" or "previous_sha256" in t),
+             and op["mode"] in ("neutral", "free", "driven") and (op["mode"] == "neutral" or "previous_sha256" in t),
              "BDD causal controls")
     if "previous_sha256" in t:
         _digest(t["previous_sha256"])
@@ -198,6 +231,7 @@ def _previous(root, t, src, digest):
              "BDD causal changed limiter")
     _require(("currents" in earlier) == ("flow_buffers" in t["environment"]["field_storage"]),
              "BDD causal changed flow")
+    _drive_previous(earlier["causal"], t["causal"])
     before, after = area_nodes(earlier), area_nodes(t)
     transition = not before and bool(after) and t["causal"]["mode"] == "neutral"
     if t["causal"].get("area_refine"):
@@ -256,7 +290,7 @@ def _verify(card, source, step, restart, *, verified_source=None):
         if "preparation" in t:
             state = dict(state, prepared_width=data.pop("width"))
             out["preparation"] = t["preparation"]
-        if state is not None and t["causal"]["mode"] == "free":
+        if state is not None and t["causal"]["mode"] in ("free", "driven"):
             _require(identical(state["mu"], t["used_mu"]), "BDD causal free mu")
             for key in ("U", "n", "p"):
                 x, y = used[key], state[key]

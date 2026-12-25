@@ -13,6 +13,36 @@ import QCLNEGFRunner as Runner
     end
 end
 
+@testset "Полевое смещение при рестарте БДД" begin
+    input = (;nz=7,cfg=Dict("rank"=>7,"rings"=>4,"field_steps"=>1050,
+        "field_stride"=>-3,"bdd_periods"=>9))
+    grid = (;length=776,pad=8,stride=2)
+    args = (input,grid,2,(;kernel=23520),2,:hermite5,4,:midpoint,7,:direct,0,0,true,true)
+    zero = Runner._bdd_causal_storage(args...)
+    field = Runner._bdd_causal_storage(args...,true)
+    @test field.disk==zero.disk
+    @test field.memory-zero.memory==field.thread_contacts-zero.thread_contacts==64*12*4*9*4
+    op = Dict{String,Any}("mode"=>"driven","area_format"=>"hermitian-v1","verify_transfer"=>true)
+    report = Dict{String,Any}("causal"=>op,"configuration"=>input.cfg,
+        "bdd_layout"=>Dict("axes"=>Dict("contour"=>Dict("stride"=>2))),
+        "rule"=>Dict("step"=>0.0625))
+    initial=(;shift=-6,rule=grid)
+    Runner._bdd_drive!(report,initial,2)
+    @test op["drive_shift"]===-12 && op["voltage"]===-.75
+    @test_throws ArgumentError Runner._bdd_drive!(report,(;shift=6,rule=grid),2)
+    before=Dict("mode"=>"free","area_format"=>"hermitian-v1")
+    @test isnothing(Runner._bdd_drive_previous(before,op))
+    @test isnothing(Runner._bdd_drive_previous(op,copy(op)))
+    @test_throws ArgumentError Runner._bdd_drive_previous(op,before)
+    @test_throws ArgumentError Runner._bdd_drive_previous(op,merge(op,Dict("drive_shift"=>12)))
+    @test_throws ArgumentError Runner._bdd_drive_previous(op,merge(op,Dict("voltage"=>.75)))
+    @test_throws ArgumentError Runner._bdd_drive_previous(Dict("mode"=>"neutral"),op)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";mode=:driven)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";mode=:driven,restart="old")
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";mode=:driven,restart="old",
+        area_order=2,area_rule=:midpoint,limiter=:continuous,interpolation=:hermite5,packed_area=false)
+end
+
 @testset "Нулевая подстановка БДД. Оси и пределы памяти" begin
     input = (;nz=7,cfg=Dict("rank"=>7,"rings"=>4,"field_steps"=>1050))
     grid = (;length=776,pad=8)

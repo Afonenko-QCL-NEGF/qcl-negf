@@ -1,4 +1,4 @@
-"""Нулевой шаг БДД. Токи, мощность и локальный источник на прямой кинетике."""
+"""Причинная подстановка БДД. Токи, мощность и локальный источник на прямой кинетике."""
 from __future__ import annotations
 
 import numpy as np
@@ -9,7 +9,7 @@ from .equilibrium_bdd_direct import _split
 from .equilibrium_bdd_replay import _AMPS, _CURRENT, _POWER, _gap
 
 
-def zero_flow(rule, mu, kt, passport, links):
+def zero_flow(rule, mu, kt, passport, links, *, shift=0):
     """Фазу задаёт фактическая энергетическая сетка одной подстановки."""
     n, pad = rule["length"], rule["pad"]
     nz = len(links)+1
@@ -17,7 +17,9 @@ def zero_flow(rule, mu, kt, passport, links):
     (z, b, f), (y, _, fy), fb, _ = _split(rule, mu, kt)
     ev = passport["E0_eV"]
     scale = _E**2*ev/(_HBAR*passport["L0_m"]**2*1e4)
-    return dict(centre=centre, energy=z[centre]*ev, eta=y[0].imag*ev, thermal=fy[centre],
+    voltage = shift*rule["step"]
+    return dict(centre=centre, energy=(z[centre]-.5*voltage)*ev, eta=y[0].imag*ev,
+                shift=shift, voltage=voltage*ev, thermal=fy[centre],
                 scale=passport["spin"]*rule["step"]*scale/(2*np.pi), links=links,
                 left=(fb+b)[centre], window=f[centre], current=np.zeros((n, nz+1)),
                 direct=np.zeros(nz+1), cross=np.zeros(nz-1), collision=np.zeros((n, 2)),
@@ -43,7 +45,7 @@ def finish_flow(row):
     """Модули берутся на своих энергиях до сложения по позициям."""
     row["direct"][[0, -1]] = row["current"][:, [0, -1]].sum(0)
     result = _moments(row["current"], row["direct"], row["collision"], row["energy"],
-                      0, 0., cross=row["cross"])
+                      row["shift"], row["voltage"], cross=row["cross"])
     return dict(current=result["current"], direct=result["direct"], flux=result["flux"],
                 source=row["source"].tolist(), balance=result["balance"])
 
