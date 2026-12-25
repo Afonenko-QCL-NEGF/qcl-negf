@@ -13,7 +13,9 @@ function _bdd_replay_input(initial,source,used,step)
         !islink(directory) && isfile(path) && !islink(path) ||
             throw(ArgumentError("missing free-state index"))
         index = TOML.parsefile(path)
-        index["schema"]=="qcl-bdd-free/v2" && index["steps"]==steps &&
+        names = _bdd_free_names(index["schema"],steps)
+        index["steps"]==steps && keys(index["files"])==names &&
+            Set(file for file in readdir(directory) if endswith(file,".bin"))==Set(name*".bin" for name in names) &&
             index["input_sha256"]==t["input_sha256"] &&
             index["summary_sha256"]==_linked_file_digest(joinpath(root,"summary.toml")) ||
             throw(ArgumentError("incompatible free-state index"))
@@ -108,7 +110,7 @@ end
         step=nothing, profile=nothing, operator=nothing, check=false, probes=(), compare_update=false, control=(;))
 
 Проверить и воспроизвести сохранённый вход БДД. `source` — каталог primary
-или replay. Для `state=:free` обязателен номер `step` из индекса v2.
+или replay. Для `state=:free` обязателен номер `step` из индекса v1, v2 или v3.
 `:used` выбирает последний вход. В режиме `:poisson` передайте профиль
 в долях листа на ячейку. `:feedback` проверяет нуль отдельно от поля.
 `operator` заменяет один оператор на том же входе при `mode=:step`.

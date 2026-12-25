@@ -112,6 +112,30 @@ struct _BDDEvidence{F}
 end
 (s::_BDDEvidence)(row) = s.progress(row)
 
+# В старом v2 на NTFS имена p и P совпадали. В v3 разные пространства
+# имён нужны для всех четырёх функций Грина, в том числе на последнем шаге.
+function _bdd_free_names(schema,steps)
+    schema in ("qcl-bdd-free/v1","qcl-bdd-free/v2","qcl-bdd-free/v3") ||
+        throw(ArgumentError("unknown BDD free schema"))
+    names = Set{String}()
+    for step in steps
+        prefix = "bdd_free_$(step)_"
+        if step != last(steps)
+            for k in _BDD_STATE_KEYS
+                push!(names,prefix*string(k))
+                schema=="qcl-bdd-free/v1" || push!(names,prefix*"fresh_"*string(k))
+            end
+        end
+        if schema != "qcl-bdd-free/v1"
+            green = schema=="qcl-bdd-free/v3" ? "green_" : ""
+            for k in (:G,:Y,:L,:P)
+                push!(names,prefix*green*string(k))
+            end
+        end
+    end
+    return names
+end
+
 function _bdd_capture!(s::_BDDEvidence,step,state,final)
     if isempty(s.steps)
         mkdir(s.directory)
@@ -124,7 +148,7 @@ function _bdd_capture!(s::_BDDEvidence,step,state,final)
         _bdd_save_state!(s.files,s.directory,"free_$(step)_fresh",state.fresh)
     end
     for key in (:G,:Y,:L,:P)
-        name = "bdd_free_$(step)_$key"
+        name = "bdd_free_$(step)_green_$key"
         s.files[name] = _equilibrium_binary(s.directory,name,getproperty(state.data,key))
     end
     return nothing
@@ -133,10 +157,12 @@ end
 function _bdd_publish_capture(s::_BDDEvidence,path,report)
     history = get(report["matsubara"]["continuation"],"history",[])
     expected = [row["step"] for row in history if row["mode"]=="free"]
-    expected==s.steps && length(s.files)==10max(0,length(expected)-1)+4length(expected) ||
+    schema = "qcl-bdd-free/v3"
+    expected==s.steps && keys(s.files)==_bdd_free_names(schema,expected) &&
+        length(Set(lowercase.(collect(keys(s.files)))))==length(s.files) ||
         error("incomplete free-state export")
     isempty(expected) && return
-    data = Dict("schema"=>"qcl-bdd-free/v2","steps"=>expected,"files"=>s.files,
+    data = Dict("schema"=>schema,"steps"=>expected,"files"=>s.files,
         "input_sha256"=>report["input_sha256"],
         "summary_sha256"=>_linked_file_digest(joinpath(path,"summary.toml")))
     _equilibrium_publish(s.directory,data,"index.toml")

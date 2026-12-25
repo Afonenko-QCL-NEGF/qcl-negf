@@ -65,8 +65,9 @@ def _state(source, src, digest, op):
         step = op["step"]
         folder = source.with_name(source.name+"_free")
         info, _ = _index(folder, src, digest, steps)
-        _require(info["schema"] == "qcl-bdd-free/v2" and type(step) is int and step in steps,
-                 "BDD measurement free step")
+        # _index уже сверил версию, опись и точные имена. Во всех трёх
+        # версиях вход шага хранится под одним и тем же префиксом.
+        _require(type(step) is int and step in steps, "BDD measurement free step")
         prefix = "bdd_used_"
         if step != steps[-1]:
             index, directory, prefix = info, folder, f"bdd_free_{step}_"

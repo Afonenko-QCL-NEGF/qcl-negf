@@ -14,16 +14,25 @@ from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _RATE, _
 from .equilibrium_matsubara import _relative
 from .resolution import _number
 
-_V1, _V2 = "qcl-bdd-free/v1", "qcl-bdd-free/v2"
+_V1, _V2, _V3 = "qcl-bdd-free/v1", "qcl-bdd-free/v2", "qcl-bdd-free/v3"
+_FULL = (_V2, _V3)
 _STATE = "rnphU"
 _GREEN = "GYLP"
 _LABELS = {*_GREEN, *(kind+"_"+k for kind in ("used", "fresh") for k in _STATE)}
 
 
+def _green_name(schema, step, key):
+    """В v3 физические имена p и P различаются и без учёта регистра."""
+    _require(schema in _FULL and key in _GREEN, "BDD free Green name")
+    prefix = "green_" if schema == _V3 else ""
+    return f"bdd_free_{step}_{prefix}{key}"
+
+
 def _index(root, t, summary_sha256, steps):
     raw = safe_path(root, "index.toml").read_bytes()
     index = tomllib.loads(raw.decode())
-    _require(index["schema"] in (_V1, _V2), "BDD free schema")
+    schema = index["schema"]
+    _require(schema in (_V1, *_FULL), "BDD free schema")
     _require(set(index) == {"schema", "summary_sha256", "input_sha256", "steps", "files"}
              and index["summary_sha256"] == summary_sha256
              and index["input_sha256"] == t["input_sha256"], "BDD free source")
@@ -32,10 +41,10 @@ def _index(root, t, summary_sha256, steps):
     for i in steps:
         if i != steps[-1]:
             names.extend(f"bdd_free_{i}_{key}" for key in _STATE)
-            if index["schema"] == _V2:
+            if schema in _FULL:
                 names.extend(f"bdd_free_{i}_fresh_{key}" for key in _STATE)
-        if index["schema"] == _V2:
-            names.extend(f"bdd_free_{i}_{key}" for key in _GREEN)
+        if schema in _FULL:
+            names.extend(_green_name(schema, i, key) for key in _GREEN)
     present = {p.stem for p in root.glob("*.bin")}
     for name in names:
         _require(name in index["files"] and name in present, "BDD free files missing "+name)
@@ -66,7 +75,7 @@ def _block_error(left, right, label):
 def _green(root, index, step, previous):
     errors = {}
     for key in _GREEN:
-        name = f"bdd_free_{step}_{key}"
+        name = _green_name(index["schema"], step, key)
         actual = previous[key].transpose(2, 3, 1, 0)
         data = _read_modes(root, index, name, actual.shape)
         errors[key] = _block_error(data, actual, "BDD free "+name)
@@ -89,7 +98,7 @@ def replay_free(root, t, cfg, measure, files, summary_sha256):
     rows = [r for r in f["history"] if r["mode"] == "free"]
     steps = [r["step"] for r in rows]
     index, digest = _index(root, t, summary_sha256, steps)
-    full = index["schema"] == _V2
+    full = index["schema"] in _FULL
     _require(f["checkpoint"] and steps[0] > 1 and steps == list(range(steps[0], len(f["history"])+1)),
              "BDD free sequence")
 
@@ -128,7 +137,7 @@ def replay_free(root, t, cfg, measure, files, summary_sha256):
     if full:
         from .equilibrium_bdd_decision import first_free_failure
 
-        chain.update(schema=_V2, checked_links=len(steps)-1, matrix_limit=_MATRIX,
+        chain.update(schema=index["schema"], checked_links=len(steps)-1, matrix_limit=_MATRIX,
                      first_failure=first_free_failure(chain))
     return replay, chain
 
@@ -139,10 +148,10 @@ def _pair_files(root, folder, chain):
     t = tomllib.loads(raw.decode())
     steps = [r["step"] for r in chain["rows"]]
     index, digest = _index(folder, t, chain["summary_sha256"], steps)
-    _require(digest == chain["index_sha256"], "BDD free changed index")
+    _require(digest == chain["index_sha256"] and index["schema"] == chain["schema"], "BDD free changed index")
     for step in steps:
         prefix = f"bdd_free_{step}_"
-        files = {k: (folder, index, prefix+k) for k in _GREEN}
+        files = {k: (folder, index, _green_name(index["schema"], step, k)) for k in _GREEN}
         for kind in ("used", "fresh"):
             for key in _STATE:
                 label = kind+"_"+key
@@ -172,12 +181,12 @@ def free_pair(original, restart, free, restart_free, readings):
     """Сравнимы номера с начала free. Номера шагов истории после загрузки другие."""
     names = ("original", "restart")
     chains = {r["role"]: r["free_chain"] for r in readings if r["role"] in names and "free_chain" in r}
-    if not any(c.get("schema") == _V2 for c in chains.values()):
+    if not any(c.get("schema") in _FULL for c in chains.values()):
         return None
     missing = [k for k in names if k not in chains]
     if missing:
         return dict(status="incomplete", missing=missing)
-    _require(all(c.get("schema") == _V2 for c in chains.values()), "BDD free pair schema")
+    _require(all(c.get("schema") in _FULL for c in chains.values()), "BDD free pair schema")
     a, b = chains["original"], chains["restart"]
     _require(len(a["rows"]) <= len(b["rows"]), "BDD free pair shortened restart")
     rows = []
@@ -197,13 +206,13 @@ def _within(value, bound):
 
 
 def verify_free_metrics(chain, first):
-    """Сохранённые ошибки v2 должны укладываться в допуски прямого чтения."""
+    """Ошибки v2 и v3 должны укладываться в допуски прямого чтения."""
     rows = chain["rows"]
     if "schema" not in chain:
         _require(not {"matrix_limit", "checked_links", "first_failure"}.intersection(chain)
                  and not any("green_errors" in r for r in rows), "BDD free missing schema")
         return
-    _require(chain["schema"] == _V2 and identical(chain["checked_links"], len(rows)-1)
+    _require(chain["schema"] in _FULL and identical(chain["checked_links"], len(rows)-1)
              and identical(chain["matrix_limit"], _MATRIX)
              and identical(first, chain["first_failure"]), "BDD free replay evidence")
     rings, blocks = chain["rings"], rows[0]["checked_blocks"]
@@ -263,9 +272,9 @@ def _free_steps(reading, *, restart, summary=None):
 
 
 def verify_free_field(field):
-    """Привязываем каждую последовательность v2 к полевому результату."""
+    """Привязываем последовательности v2 и v3 к полевому результату."""
     chain = field["free_chain"]
-    if chain.get("schema") != _V2:
+    if chain.get("schema") not in _FULL:
         return
     _free_steps(field, restart=field["resume"])
     _same(chain["rows"][0]["voltage_mV"], field["voltage_mV"], "BDD free field voltage")
@@ -276,7 +285,7 @@ def verify_free_field(field):
 def verify_free_record(field, record):
     """Сверяем знак и величину сдвига, исходные файлы и роль контрольной точки."""
     chain = field.get("free_chain", {})
-    if chain.get("schema") != _V2:
+    if chain.get("schema") not in _FULL:
         return
     cfg, rule = record["cfg"], record["axes"]["rule"]
     _require(all(identical(chain[k], record[k]) for k in ("input_sha256", "summary_sha256"))
@@ -301,10 +310,10 @@ def verify_free_pair(report, summaries):
     metrics = report["physical_decision"].get("metrics", {})
     _require("original" in chains or not {"r_green", "r_l", "r_u"}.intersection(metrics),
              "BDD free missing primary sequence")
-    if not any(c.get("schema") == _V2 for c in chains.values()):
-        _require("free_pair" not in report, "BDD free pair without v2")
+    if not any(c.get("schema") in _FULL for c in chains.values()):
+        _require("free_pair" not in report, "BDD free pair without v2 or v3")
         return
-    _require(all(c.get("schema") == _V2 for c in chains.values()), "BDD free pair schema")
+    _require(all(c.get("schema") in _FULL for c in chains.values()), "BDD free pair schema")
     steps = {k: _free_steps(readings[k], restart=k == "restart", summary=summaries.get(c["summary_sha256"]))
              for k, c in chains.items()}
     pair = report.get("free_pair")
