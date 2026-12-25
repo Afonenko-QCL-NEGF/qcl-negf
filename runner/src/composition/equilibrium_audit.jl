@@ -5,6 +5,8 @@ function _bdd_audit_options(mode,control,report)
         isempty(control) || throw(ArgumentError("unexpected BDD audit parameters"))
         return nothing
     end
+    mode===:tails && haskey(report["configuration"],"bdd_kernel_groups") &&
+        throw(ArgumentError("rebuild grouped kernels explicitly on changed tail axes"))
     raw = Dict(Symbol(k)=>v for (k,v) in pairs(control))
     keys_allowed = mode===:basis ? (:ring,:frequency) :
         mode===:joint ? (:order,:max_steps,:max_dress,:max_upper) :

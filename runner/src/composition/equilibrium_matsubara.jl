@@ -2,8 +2,18 @@
 # продолжение в поле по одному совпадению μ и профиля не выдаётся.
 const _MATSUBARA_KEYS = ("matsubara_grid","bdd_periods","interface_count","matsubara_compress",
     "matsubara_contour","impurity_radial","bdd_refinement","bdd_quadrature","bdd_start","bdd_radial_order",
-    "bdd_coordinates","bdd_interface")
+    "bdd_coordinates","bdd_interface","bdd_kernel_groups","bdd_kernel_reduced","bdd_contour_span")
 _is_matsubara(cfg) = haskey(cfg,"matsubara_grid")
+
+# На прежней связке не передаём новый ключ даже со значением по умолчанию.
+function _bdd_contour_options(cfg)
+    haskey(cfg,"bdd_contour_span") || return (;)
+    span = cfg["bdd_contour_span"]
+    span isa Int && span>=7 && get(cfg,"matsubara_contour",false)===true &&
+        !haskey(cfg,"bdd_quadrature") && !haskey(cfg,"bdd_refinement") ||
+        throw(ArgumentError("BDD contour span requires a fixed grid, both contours and an integer >= 7"))
+    return (;contour_span=span)
+end
 
 function _equilibrium_matsubara_options(cfg)
     any(k->haskey(cfg,k),_MATSUBARA_KEYS) || return
@@ -15,6 +25,14 @@ function _equilibrium_matsubara_options(cfg)
     periods isa Int && periods>=3 && isodd(periods) && count isa Int &&
         0<=count<=cfg["rank"]-cfg["modes"] && get(cfg,"matsubara_compress",false) isa Bool ||
         throw(ArgumentError("invalid BDD periods, interface directions or Matsubara compression"))
+    if haskey(cfg,"bdd_kernel_groups") || haskey(cfg,"bdd_kernel_reduced")
+        groups = get(cfg,"bdd_kernel_groups",nothing)
+        reduced = get(cfg,"bdd_kernel_reduced",nothing)
+        groups isa Int && 1<=groups<=cfg["rings"] && reduced isa Bool &&
+            (!reduced || groups==1) && !haskey(cfg,"bdd_quadrature") &&
+            !get(cfg,"matsubara_compress",false) && isdefined(LinkedCore,:group_radial_kernels!) ||
+            throw(ArgumentError("BDD kernel requires 1:rings groups and explicit reduced flag, no adaptation or compression"))
+    end
     coordinates = get(cfg,"bdd_coordinates",false)
     interface = get(cfg,"bdd_interface","amplitude")
     coordinates isa Bool && (!coordinates ||
@@ -39,6 +57,12 @@ function _equilibrium_matsubara_options(cfg)
     contour = get(cfg,"matsubara_contour",false)
     contour isa Bool && (!contour || isdefined(LinkedCore,:linked_contour_grid)) ||
         throw(ArgumentError("matsubara_contour requires a boolean and a solver supporting the contour check"))
+    if !isempty(_bdd_contour_options(cfg))
+        hasmethod(LinkedCore.linked_contour_grid,Tuple{Int,Float64,Float64},(:contour_span,)) &&
+            hasmethod(LinkedCore.linked_matsubara_equilibrium,Tuple{LinkedCore.LinkedProblem,Any},
+                (:contour_span,)) ||
+            throw(ArgumentError("Solver lacks explicit BDD contour span"))
+    end
     if haskey(cfg,"bdd_radial_order")
         order = cfg["bdd_radial_order"]
         order isa Int && 1<=order<=128 && haskey(cfg,"field_steps") &&
@@ -115,7 +139,8 @@ function _equilibrium_matsubara!(report,point,chain,thermal,directory,observe,re
         return _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initial)
     end
     controls = get(cfg,"matsubara_contour",false) ?
-        (;contour=true,observe_contour=row->observe((;stage=:contour,row...))) : (;)
+        (;contour=true,observe_contour=row->observe((;stage=:contour,row...)),
+            _bdd_contour_options(cfg)...) : (;)
     out = LinkedCore.linked_matsubara_equilibrium(thermal.problem,chain;
         thermal.thermal_energy,thermal.phonon_energy,
         electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),

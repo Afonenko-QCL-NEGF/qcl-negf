@@ -259,7 +259,7 @@ function _equilibrium_point(input)
         "energy_meV"=>g.ε.*s.E₀_eV.*1e3,"lo_meV"=>units["lo_phonon_energy_eV"]*1e3,
         "width_meV"=>units["lo_phonon_energy_eV"]*1e3/stride,"lo_steps"=>stride,
         "k_nm_inv"=>g.κ./(s.L₀_m*1e9),"radial_weights"=>g.wᵏ)
-    for key in ("bdd_coordinates","bdd_interface")
+    for key in ("bdd_coordinates","bdd_interface","bdd_kernel_groups","bdd_kernel_reduced","bdd_contour_span")
         haskey(cfg,key) && (witness[key]=cfg[key])
     end
     if haskey(cfg,"impurity_radial")
@@ -426,6 +426,10 @@ function _equilibrium_operators!(report,point)
             interface=Symbol(get(cfg,"bdd_interface","amplitude")))
         kernel = elastic ? kernels.kernel :
             _equilibrium_attach_la!(kernels.kernel,point,geo.local_frame,report)
+        if haskey(cfg,"bdd_kernel_groups")
+            kernel = LinkedCore.group_radial_kernels!(kernel,cfg["bdd_kernel_groups"];
+                reduced=cfg["bdd_kernel_reduced"])
+        end
         witness["longitudinal_quadrature"] = _equilibrium_plain(kernels.longitudinal)
         witness["qz_unit"] = "1/L0"
         if !isnothing(kernels.angular_relative_errors)

@@ -15,7 +15,7 @@ function _bdd_layout(input,point,report)
         grid=Symbol(cfg["matsubara_grid"]),cutoff=a.cutoff_meV*u"meV",
         a.order,a.nangle,a.phase_limit,vertex=Symbol(a.vertex),longitudinal=method,
         impurity=Symbol(get(cfg,"impurity_radial","node")),periods=cfg["bdd_periods"],
-        stride=get(cfg,"field_stride",0))
+        stride=get(cfg,"field_stride",0),_bdd_contour_options(cfg)...)
     if 1 in get(cfg,"gauss_orders",())
         # Грани панели с несколькими узлами и грани ячеек меры различны.
         cutoff = cfg["kmax_nm_inv"] * (point.s.L₀_m*1e9)
@@ -87,7 +87,9 @@ function _bdd_layout(input,point,report)
             ("max_dress","steps","thermal"),("free_steps","steps","verification"),
             ("poisson_steps","steps","Poisson"),("field_steps","steps","field"),
             ("bdd_radial_order","nodes","field"),("bdd_coordinates","bool","projection"),
-            ("bdd_interface","model","IFR"),("phase","step","energy"))
+            ("bdd_interface","model","IFR"),("bdd_kernel_groups","count","scattering"),
+            ("bdd_kernel_reduced","bool","scattering"),("bdd_contour_span","LO","energy"),
+            ("phase","step","energy"))
         haskey(cfg,name) || continue
         row(name,cfg[name],cfg[name],cfg[name],unit,stage,"direct";
             source=haskey(input.requested,name) ? "card" : "default")
@@ -122,7 +124,8 @@ function _bdd_identities(report)
     model = Dict(k=>p[k] for k in ("resolved_physics","donor_center_nm","roughness","spin","sheet_cm2"))
     model["LA"] = Dict(k=>p["acoustic"][k] for k in ("model","vertex","cutoff_meV"))
     haskey(p,"bdd_interface") && (model["bdd_interface"]=p["bdd_interface"])
-    algorithm = Dict(k=>v for (k,v) in cfg if k ∉ ("study","donor_center_nm","roughness","bdd_interface",
+    haskey(p,"bdd_kernel_groups") && (model["bdd_kernel_groups"]=p["bdd_kernel_groups"])
+    algorithm = Dict(k=>v for (k,v) in cfg if k ∉ ("study","donor_center_nm","roughness","bdd_interface","bdd_kernel_groups",
         "la_vertex","la_cutoff_meV","dump_modes","dump_sources"))
     return Dict("input"=>report["input_sha256"],"model"=>_bdd_digest(model),
         "algorithm"=>_bdd_digest(algorithm),"implementation"=>_bdd_digest(report["source_identity"]))
@@ -133,6 +136,12 @@ function _bdd_applied!(report,chain,thermal)
     p = thermal.problem
     applied = get!(report,"bdd_applied",Dict{String,Any}())
     cfg = report["configuration"]
+    if haskey(cfg,"bdd_kernel_groups")
+        p.v.radial_groups==cfg["bdd_kernel_groups"] && p.v.reduced===cfg["bdd_kernel_reduced"] ||
+            error("BDD radial kernel was not applied")
+        applied["bdd_kernel_groups"] = p.v.radial_groups
+        applied["bdd_kernel_reduced"] = p.v.reduced
+    end
     if haskey(cfg,"bdd_coordinates")
         cfg["bdd_coordinates"] && !(chain.frame==I && p.v.coordinate_frame==I && p.v.la.frame==I) &&
             error("BDD coordinate basis was not applied")
@@ -172,7 +181,11 @@ function _bdd_window!(report,thermal,out)
     applied["moment"] = out.moment
     hasproperty(out,:contour) || return
     cfg = report["configuration"]
-    grid = LinkedCore.linked_contour_grid(cfg["lo_steps"],thermal.phonon_energy,thermal.thermal_energy)
+    grid = LinkedCore.linked_contour_grid(cfg["lo_steps"],thermal.phonon_energy,thermal.thermal_energy;
+        _bdd_contour_options(cfg)...)
+    grid.span==a["contour"]["span"] && grid.length==a["contour"]["length"] &&
+        get(out,:contour_span,nothing)==get(cfg,"bdd_contour_span",nothing) ||
+        throw(ArgumentError("BDD contour span differs from plan"))
     windows = LinkedCore.linked_bdd_window(grid,thermal.phonon_energy,out.mu;
         periods=cfg["bdd_periods"],stride=get(cfg,"field_stride",0))
     for (i,line) in pairs(out.contour.rules)

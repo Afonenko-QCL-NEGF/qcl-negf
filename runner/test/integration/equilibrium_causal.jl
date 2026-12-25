@@ -2,6 +2,17 @@ module EquilibriumCausalTests
 using Test, TOML
 import QCLNEGFRunner as Runner
 
+@testset "Ширина рабочего контура в карточке БДД" begin
+    c=Dict{String,Any}("matsubara_contour"=>true,"bdd_contour_span"=>27)
+    @test isempty(Runner._bdd_contour_options(Dict()))
+    @test Runner._bdd_contour_options(c)==(;contour_span=27)
+    for (key,value) in (("bdd_contour_span",6),("bdd_contour_span",27.0),
+            ("bdd_contour_span",true),("matsubara_contour",false),
+            ("bdd_quadrature",Dict()),("bdd_refinement",Dict()))
+        @test_throws ArgumentError Runner._bdd_contour_options(merge(c,Dict(key=>value)))
+    end
+end
+
 @testset "Нулевая подстановка БДД. Оси и пределы памяти" begin
     input = (;nz=7,cfg=Dict("rank"=>7,"rings"=>4,"field_steps"=>1050))
     grid = (;length=776,pad=8)

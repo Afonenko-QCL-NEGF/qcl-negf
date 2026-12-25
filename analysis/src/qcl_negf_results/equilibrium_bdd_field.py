@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .equilibrium import _gauss_panels, _require, _same, _values
+from .equilibrium import _bdd_contour_options, _gauss_panels, _require, _same, _values
 from .equilibrium_bdd_chain import _complex_flux, _minimum, _ring
 from .equilibrium_bdd_checkpoint import (
     checked_mass_shapes, checkpoint, identical, mass_guard, mass_rule, provenance,
@@ -45,12 +45,14 @@ _REQUIRED = {*_INTS, *_REALS, "schema", "study", "roughness", "cells", "fft", "d
 _OPTIONAL = {"gauss_edges", "gauss_orders", "impurity_radial", "angular_depth", "lo_longitudinal",
              "spectral_scatter", "packed_vertices", "packed_kinetics", "poisson_interval", "la_vertex",
              "la_nangle", "la_order", "la_phase_limit", "la_algorithm", "matsubara_compress",
-             "bdd_refinement", "bdd_quadrature", "bdd_start", "bdd_radial_order", "bdd_coordinates", "bdd_interface"}
+             "bdd_refinement", "bdd_quadrature", "bdd_start", "bdd_radial_order", "bdd_coordinates",
+             "bdd_interface", "bdd_kernel_groups", "bdd_kernel_reduced", "bdd_contour_span"}
 
 
 def _card_options(cfg):
     """Для продолжения действует набор полей Runner БДД. Старые карточки читаются отдельно."""
     _require(_REQUIRED <= cfg.keys() <= _REQUIRED | _OPTIONAL, "BDD card fields")
+    _bdd_contour_options(cfg)
     for key in _INTS | ({"angular_depth", "poisson_interval", "la_order", "la_nangle"} & cfg.keys()):
         _require(type(cfg[key]) is int and -(2**63) <= cfg[key] < 2**63, "BDD integer "+key)
     for key in _REALS | ({"la_phase_limit"} & cfg.keys()):

@@ -90,7 +90,7 @@ def _axes(cfg, p, measure):
     indices = _mesh(*_GRIDS[grid][:2])
     imaginary = dict(grid=grid, indices=indices, omega=math.pi*kt*(2*indices+1),
                      control_indices=_control_indices(indices), weights="moment")
-    contour = contour_dimensions(quantum, lo, kt)
+    contour = contour_dimensions(quantum, lo, kt, span=cfg.get("bdd_contour_span"))
     shift = cfg.get("field_stride", 0)*contour["stride"]
     _require(abs(shift) < contour["length"], "BDD window overlap")
     impurity = dict(method=cfg.get("impurity_radial", "node"))
@@ -162,6 +162,9 @@ def _extended_settings(layout, cfg, given, p, *, schema=_V2_SCHEMA):
                              ("free_steps", "steps", "verification"), ("poisson_steps", "steps", "Poisson"),
                              ("field_steps", "steps", "field"), ("bdd_radial_order", "nodes", "field"),
                              ("bdd_coordinates", "bool", "projection"), ("bdd_interface", "model", "IFR"),
+                             ("bdd_kernel_groups", "count", "scattering"),
+                             ("bdd_kernel_reduced", "bool", "scattering"),
+                             ("bdd_contour_span", "LO", "energy"),
                              ("seed_meV", "meV", "thermal"),
                              ("eta_meV", "meV", "thermal"), ("phase", "step", "energy")):
         if key in cfg:
@@ -225,7 +228,8 @@ def verify_layout(t, given, measure, files=None):
     if not keys and not planned:
         _require(1 not in given.get("gauss_orders", ()), "BDD midpoint layout missing")
         _require("bdd_radial_order" not in given, "BDD integrated layout missing")
-        _require(not {"bdd_coordinates", "bdd_interface"} & given.keys(), "BDD coordinate layout missing")
+        _require("bdd_contour_span" not in given, "BDD contour layout missing")
+        _require(not {"bdd_coordinates", "bdd_interface", "bdd_kernel_groups", "bdd_kernel_reduced"} & given.keys(), "BDD coordinate layout missing")
         return None
     expected = {"bdd_layout", "identities"} if planned else {"bdd_layout", "identities", "bdd_applied"}
     _require(keys == expected, "BDD layout fields "+str(sorted(keys ^ expected)))
@@ -235,7 +239,8 @@ def verify_layout(t, given, measure, files=None):
     _expect(t["identities"], identities(t), "identities")
     saved = t["bdd_layout"]
     _require(saved["schema"] in (_SCHEMA, _V2_SCHEMA, _CURRENT_SCHEMA), "bdd_layout.schema")
-    if {"bdd_radial_order", "bdd_coordinates", "bdd_interface"} & given.keys():
+    if {"bdd_radial_order", "bdd_coordinates", "bdd_interface", "bdd_kernel_groups",
+        "bdd_kernel_reduced", "bdd_contour_span"} & given.keys():
         _require(saved["schema"] == _CURRENT_SCHEMA, "BDD integrated layout version")
     _require(len(saved["axes"]["angular"]["nodes"]) == cfg["angles"] > 0, "bdd_layout.axes.angular.nodes")
     if p["lo_longitudinal"] == "axis":
@@ -268,7 +273,9 @@ def verify_layout(t, given, measure, files=None):
     out = dict(schema=saved["schema"], identities=t["identities"], dimensions=dim, planned=planned,
                working_nodes=layout["settings"]["working_nodes"]["applied"],
                pad=layout["settings"]["pad"]["applied"], shift=axes["shift"])
-    out.update({k: cfg[k] for k in ("bdd_coordinates", "bdd_interface") if k in cfg})
+    for key in ("bdd_coordinates", "bdd_interface", "bdd_kernel_groups", "bdd_kernel_reduced", "bdd_contour_span"):
+        if key in cfg:
+            out[key] = cfg[key]
     if adaptive:
         out["quadrature"] = verify_quadrature(t, planned=planned, expect=_expect)
     if planned:
@@ -282,7 +289,7 @@ def verify_layout(t, given, measure, files=None):
     applied = dict(rank=cfg["rank"], periods=cfg["bdd_periods"], maximum_mode_loss=p["projection_loss"],
                    nangle=a["nangle"], order=a["order"], la_groups=len(a["emission"]),
                    active_la=a["active"], moment=files["matsubara_moment"])
-    applied.update({k: cfg[k] for k in ("bdd_coordinates", "bdd_interface") if k in cfg})
+    applied.update({k: cfg[k] for k in ("bdd_coordinates", "bdd_interface", "bdd_kernel_groups", "bdd_kernel_reduced") if k in cfg})
     if cfg.get("bdd_coordinates"):
         _require("bdd_frame" in files, "BDD coordinate frame missing")
         _bdd_basis_options(cfg, p, files["bdd_frame"])

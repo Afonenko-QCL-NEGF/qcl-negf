@@ -128,6 +128,23 @@ def _interfaces(p, raw, x, widths, frame):
     return probes, strength, length
 
 
+def _grouped_kernel(p, kernel):
+    """Независимая двойная сумма по упорядоченным парам, до множителей ванны."""
+    count = p.get("bdd_kernel_groups")
+    n = len(kernel)
+    if count is None or count == n:
+        return kernel
+    w = np.asarray(p["radial_weights"], dtype=float)
+    _require(type(count) is int and 1 <= count <= n and w.shape == (n,) and kernel.shape[:2] == (n, n)
+             and np.all(np.isfinite(w) & (w > 0)), "BDD kernel measure")
+    blocks = [slice(a*n//count, (a+1)*n//count) for a in range(count)]
+    for i in blocks:
+        for j in blocks:
+            coeff = np.outer(w[i], w[j])
+            kernel[i, j] = np.einsum("ab,ab...->...", coeff/coeff.sum(), kernel[i, j])
+    return kernel
+
+
 def _elastic(p, raw, x, widths, frame, k, angles, *, source=None):
     angles = (source or {}).get("quadrature", {}).get("ifr", angles)
     probes, strength, length = _interfaces(p, raw, x, widths, frame)
@@ -166,7 +183,7 @@ def _elastic(p, raw, x, widths, frame, k, angles, *, source=None):
             amplitude *= np.sqrt(transfer)[:, None, None]
         vertices = amplitude.swapaxes(0, 1).reshape(len(x), -1)
         impurity[i, j] = impurity[j, i] = vertices @ vertices.T/(len(q) if transfer is None else 1)
-    return impurity, probes, strength, weights
+    return _grouped_kernel(p, impurity), probes, strength, _grouped_kernel(p, weights)
 
 
 def _gram(x, z, weights, widths=None):
@@ -214,7 +231,7 @@ def _optical(p, cfg, raw, x, k, *, source=None):
             coeff = w*np.mean(1/(decay[:, None]**2+z**2), axis=0)
             kernel = _gram(x, z, coeff[None])[0]
         result[i, j] = result[j, i] = scale*kernel
-    return result
+    return _grouped_kernel(p, result)
 
 
 def _shell(x, widths, q, m, start, stop, rule, phase_step, scale):
@@ -264,9 +281,9 @@ def _acoustic(p, raw, x, widths, k, step, kT):
             lo, hi = _shell(x, widths, q, m, start, stop, rule, phase_step, step/hv)
             carry[i, j] = carry[j, i] = carry[i, j]+lo
             right[i, j] = right[j, i] = hi
-        yield strength*carry
+        yield _grouped_kernel(p, strength*carry)
         carry = right
-    yield strength*carry
+    yield _grouped_kernel(p, strength*carry)
 
 
 def _spatial(g, frame, kernel, wk):
@@ -417,7 +434,7 @@ def _verify(p, cfg, measure, frame, green, fresh, indices, omega, kT, applied,
         control_sink(extra)
     order = _impurity_order(p, source)
     return {"checked_channels": _CHANNELS.copy(), "unchecked_channels": [],
-            **{key: p[key] for key in ("bdd_coordinates", "bdd_interface") if key in p},
+            **{key: p[key] for key in ("bdd_coordinates", "bdd_interface", "bdd_kernel_groups", "bdd_kernel_reduced") if key in p},
             **({"impurity_angular_order": order} if order is not None else {}),
             **({"impurity_radial": rule} if "impurity_radial" in cfg else {}),
             "channel_residuals": residuals, "channel_block_max": peaks,

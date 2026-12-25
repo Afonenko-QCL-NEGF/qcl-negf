@@ -66,12 +66,25 @@ def _impurity_mode(cfg, p):
     return cfg[key]
 
 
+def _bdd_contour_options(cfg):
+    if "bdd_contour_span" in cfg:
+        span = cfg["bdd_contour_span"]
+        _require(type(span) is int and 7 <= span < 2**63 and cfg.get("matsubara_contour") is True
+                 and not {"bdd_quadrature", "bdd_refinement"} & cfg.keys(), "BDD contour span")
+
+
 def _bdd_basis_options(cfg, p, frame=None):
     """Модель границы и выбор координатной рамы проверяем независимо."""
-    for key in ("bdd_coordinates", "bdd_interface"):
+    _bdd_contour_options(cfg)
+    for key in ("bdd_coordinates", "bdd_interface", "bdd_kernel_groups", "bdd_kernel_reduced", "bdd_contour_span"):
         if key in cfg or key in p:
             _require("matsubara_grid" in cfg and key in cfg and key in p
                      and type(p[key]) is type(cfg[key]) and p[key] == cfg[key], "BDD passport "+key)
+    if "bdd_kernel_groups" in cfg or "bdd_kernel_reduced" in cfg:
+        groups, reduced = cfg.get("bdd_kernel_groups"), cfg.get("bdd_kernel_reduced")
+        _require(type(groups) is int and 1 <= groups <= cfg["rings"] and type(reduced) is bool
+                 and (not reduced or groups == 1) and "bdd_quadrature" not in cfg
+                 and not cfg.get("matsubara_compress", False), "BDD radial kernel")
     coordinates = cfg.get("bdd_coordinates", False)
     interface = cfg.get("bdd_interface", "amplitude")
     _require(type(coordinates) is bool, "BDD bdd_coordinates")
@@ -675,7 +688,7 @@ def _verify_equilibrium(card, root, *, restart=None, free=None):
     with (card.parent/cfg["study"]).open("rb") as stream:
         _require(hashlib.file_digest(stream, "sha256").hexdigest() == p["study_sha256"], "study SHA-256")
     imag_keys = {"matsubara_grid", "matsubara_compress", "matsubara_contour", "bdd_periods", "interface_count",
-                 "bdd_coordinates", "bdd_interface"}
+                 "bdd_coordinates", "bdd_interface", "bdd_kernel_groups", "bdd_kernel_reduced", "bdd_contour_span"}
     if imag_keys & cfg.keys() or "matsubara" in t:
         from .equilibrium_matsubara import verify_matsubara
 

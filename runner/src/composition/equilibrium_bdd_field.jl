@@ -324,7 +324,8 @@ function _bdd_inputs(report;diagnostic=false,seed=false)
     nz,r,k = sum(cfg["cells"]),cfg["rank"],cfg["rings"]
     count = cfg["matsubara_grid"]=="standard" ? 106 : 160
     Ω = p["lo_meV"]/(1e3*p["E0_eV"])
-    grid = LinkedCore.linked_contour_grid(cfg["lo_steps"],Ω,p["acoustic"]["kT"])
+    grid = LinkedCore.linked_contour_grid(cfg["lo_steps"],Ω,p["acoustic"]["kT"];
+        _bdd_contour_options(cfg)...)
     shape = (r,r,grid.length,k)
     imshape = (r,r,count,k)
     set = Dict{String,Tuple}("bdd_frame"=>(Float64,(nz,r)),"bdd_diagonal"=>(Float64,(nz,k)),
@@ -384,6 +385,8 @@ function _bdd_checkpoint(directory,report;measurement=false)
     end
     get(t["passport"],"impurity_radial",nothing)==get(report["passport"],"impurity_radial",nothing) ||
         throw(ArgumentError("different BDD restart passport impurity_radial"))
+    get(t["passport"],"bdd_contour_span",nothing)===get(cfg,"bdd_contour_span",nothing) ||
+        throw(ArgumentError("different BDD restart contour span"))
     for k in ("study_sha256","device_sha256","resolved_physics","faces_nm","interfaces_nm",
             "required_faces_nm","donor_cells_cm2","sheet_cm2","spin","k_nm_inv","radial_weights",
             "lo_meV","E0_eV","L0_m","lattice_K","lo_K","cells")
@@ -475,7 +478,7 @@ function _bdd_restore!(report,point,chain,thermal,directory,restart)
     end
     out = (;status=:converged,potential=b["potential"],mu=b["mu"],omega=m["omega"],indices=m["indices"],
         moment=array("matsubara_moment"),G=array("matsubara_G"),used=array("matsubara_used"),
-        contour=(;passed=true,rules=(line(1),line(2))))
+        contour=(;passed=true,rules=(line(1),line(2))),_bdd_contour_options(report["configuration"])...)
     _bdd_window!(report,thermal,out)
     report["bdd_applied"]==t["bdd_applied"] ||
         throw(ArgumentError("changed BDD contour or moment at restart"))

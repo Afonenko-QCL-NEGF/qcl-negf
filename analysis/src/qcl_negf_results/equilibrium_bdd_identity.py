@@ -57,8 +57,10 @@ def identities(t):
     model["LA"] = {k: p["acoustic"][k] for k in ("model", "vertex", "cutoff_meV")}
     if "bdd_interface" in p:
         model["bdd_interface"] = p["bdd_interface"]
+    if "bdd_kernel_groups" in p:
+        model["bdd_kernel_groups"] = p["bdd_kernel_groups"]
     exclude = {"study", "donor_center_nm", "roughness", "la_vertex", "la_cutoff_meV", "dump_modes", "dump_sources",
-               "bdd_interface"}
+               "bdd_interface", "bdd_kernel_groups"}
     algorithm = {k: v for k, v in t["configuration"].items() if k not in exclude}
     return dict(input=t["input_sha256"], model=_digest(model), algorithm=_digest(algorithm),
                 implementation=_digest(t["source_identity"]))

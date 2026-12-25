@@ -135,7 +135,8 @@ function _equilibrium_la_admission!(input,point,destination;budget=nothing,causa
     la_guard_storage = a.algorithm == "guarded_local_fft" ?
         LinkedCore.la_guard_storage(axes...,min(workers,n.N_E)) : nothing
     contour_grid = get(input.cfg,"matsubara_contour",false) ?
-        LinkedCore.linked_contour_grid(stride,scaled_value(p.ħωᴸᴼ,s,:energy),kT) : nothing
+        LinkedCore.linked_contour_grid(stride,scaled_value(p.ħωᴸᴼ,s,:energy),kT;
+            _bdd_contour_options(input.cfg)...) : nothing
     quadrature_plan = _bdd_quadrature_plan(input.cfg,point,a,workers)
     environment = _equilibrium_admission(input,destination;la_storage,la_guard_storage,contour_grid,budget,quadrature_plan,causal)
     if !isnothing(quadrature_plan)

@@ -15,7 +15,7 @@ from .equilibrium_bdd_start import compare_starts
 
 # Ключи, способные изменить численную ось в штатном варианте.
 _K = {"rings", "kmax_nm_inv", "gauss_edges", "gauss_orders"}
-_E = {"field_stride", "lo_steps", "energy_lo_min", "energy_lo_max"}
+_E = {"field_stride", "lo_steps", "energy_lo_min", "energy_lo_max", "bdd_contour_span"}
 _AXES = {"cells": "z", "rank": "rank", "modes": "modes", "periods": "basis_periods",
          "bdd_periods": "periods", "angles": "angles", "la_nangle": "la_angles",
          "qz_nodes": "q_z", "qmax_nm_inv": "q_z_cutoff", "lo_longitudinal": "q_z_rule",
@@ -101,9 +101,14 @@ def _changes(a, b, changed):
         axes.add("energy_step")
     if (u["pad"] != v["pad"]) != ("lo_steps" in changed):
         issues.append("energy_step_mismatch")
+    for record, rule in ((a, u), (b, v)):
+        if "bdd_contour_span" in record["cfg"]:
+            span = record["cfg"]["bdd_contour_span"]
+            if type(span) is not int or span < 7 or rule["length"] != (2*span+1)*rule["pad"]:
+                issues.append("contour_span_mismatch")
     if _energy(x) != _energy(y):
         axes.add("energy_window")
-    elif changed & {"energy_lo_min", "energy_lo_max"}:
+    elif changed & {"energy_lo_min", "energy_lo_max"} or ("bdd_contour_span" in changed and u["pad"] == v["pad"]):
         issues.append("inactive_energy_window")
     if (not _near(u["phase"], v["phase"]) or not _near(u["y"], v["y"])
             or not _near(u["tau"]/u["step"], v["tau"]/v["step"])

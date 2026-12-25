@@ -10,11 +10,15 @@ from .equilibrium_matsubara import _central, _minimum, _poisson, _relative
 from .equilibrium_matsubara_sources import _acoustic, _alloy, _elastic, _optical, _sites, operator_source
 
 
-def contour_dimensions(quantum, stride, kt):
+def contour_dimensions(quantum, stride, kt, *, span=None):
+    """Ширина в квантах LO может только расширить тепловое окно при прежнем шаге."""
     s = max(1, math.ceil(4*quantum/(stride*kt)))
     pad = stride*s
     h = quantum/pad
     m = max(7, math.ceil((40*kt+144*h)/quantum))
+    if span is not None:
+        _require(type(span) is int and span >= m and (2*span+3)*pad < 2**63, "BDD contour span")
+        m = span
     return dict(stride=s, pad=pad, step=h, span=m, length=(2*m+1)*pad)
 
 
@@ -29,7 +33,7 @@ def contour_mesh(t, measure):
     quantum, stride = p["lo_meV"]/(1e3*p["E0_eV"]), p["lo_steps"]
     _require(type(stride) is int and stride > 0 and quantum > 0, "contour LO")
     _same(measure[2], quantum/stride, "contour base step")
-    grid = contour_dimensions(quantum, stride, kt)
+    grid = contour_dimensions(quantum, stride, kt, span=p.get("bdd_contour_span"))
     first = (math.floor(mu/quantum)-grid["span"])*grid["pad"]
     return grid["length"], grid["pad"], grid["stride"], first, grid["step"], mu, kt
 

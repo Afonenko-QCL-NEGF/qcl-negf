@@ -102,9 +102,11 @@ def _card(root, cfg, p, kt, gauss, impurity_radial):
     return data, u
 
 
-def _model_bdd(root, *, gauss=None, impurity_radial=None):
+def _model_bdd(root, *, gauss=None, impurity_radial=None, contour_span=None):
     t, cfg, _, files, _ = _model(root)
     b, p = t["matsubara"], t["passport"]
+    if contour_span is not None:
+        p["bdd_contour_span"] = cfg["bdd_contour_span"] = contour_span
     kt = b["kT"]
     data, u = _card(root, cfg, p, kt, gauss, impurity_radial)
     measure = eq._measure(cfg, p)
