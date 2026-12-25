@@ -40,10 +40,10 @@ def main() -> None:
     measurement = commands.add_parser("verify-bdd-measurement", help="проверить повторное измерение БДД")
     for arg in ("card", "source", "measurement"):
         measurement.add_argument(arg, type=Path, metavar=arg.upper())
-    causal = commands.add_parser("verify-bdd-causal", help="проверить нулевой шаг БДД или его план TOML")
+    causal = commands.add_parser("verify-bdd-causal", help="проверить шаг БДД в нуле или поле либо план TOML")
     for arg in ("card", "source", "step"):
         causal.add_argument(arg, type=Path, metavar=arg.upper())
-    causal.add_argument("--restart", type=Path, metavar="PREVIOUS", help="предыдущий нулевой шаг")
+    causal.add_argument("--restart", type=Path, metavar="PREVIOUS", help="каталог предыдущего шага БДД")
     zero = commands.add_parser("verify-bdd-causal-zero", help="проверить нуль БДД от нижней линии до повтора")
     zero.add_argument("card", type=Path, metavar="CARD")
     zero.add_argument("results", type=Path, metavar="OUTPUT")
