@@ -197,6 +197,49 @@ def replay_data(matrix, q0, q, batch, width):
     }
 
 
+def stage_budget(plan):
+    """Файлы Runner и рабочий диск для шага из сохранённого предшественника.
+
+    План предварительно проверяет Analysis. В отдельном слоте остаются
+    seed, предыдущий этап и текущий выход. Проверка повторяемости читает
+    сводку и хеш массы первого возврата. Передача и архив считаются отдельно.
+    """
+    env, zero = plan["environment"], plan["zero"]
+    stages, mass = zero["stages"], zero["mass_storage"]
+    runner = {
+        "memory": zero["required_memory_bytes"],
+        "disk": zero["required_disk_bytes"],
+        "stages": {
+            "seed": {
+                "memory": env["required_memory_bytes"],
+                "disk": env["required_disk_bytes"],
+            }
+        },
+    }
+    for key, stage in stages.items():
+        extra = mass if stage["options"]["mode"] == "free" else {}
+        runner["stages"][key] = {
+            "memory": stage["memory_bytes"] + extra.get("memory_bytes", 0),
+            "disk": stage["disk_bytes"] + extra.get("disk_bytes", 0),
+        }
+    require(
+        runner["memory"] == max(t["memory"] for t in runner["stages"].values())
+        and runner["disk"] == sum(t["disk"] for t in runner["stages"].values()),
+        "сумма по этапам",
+    )
+    sizes = runner["stages"]
+    workspace = {"seed": sizes["seed"]["disk"]}
+    for key, stage in stages.items():
+        parent = stage["previous"]
+        require(not parent or parent in stages, "нет предыдущего этапа")
+        workspace[key] = sizes["seed"]["disk"] + sizes[key]["disk"]
+        if parent:
+            workspace[key] += sizes[parent]["disk"]
+    runner["workspace_by_stage"] = workspace
+    runner["peak_workspace"] = max(workspace.values())
+    return runner
+
+
 def budget(plan, *, batch=1, block=2, workers=1, tile=57):
     """План Runner и расчёт отдельных массивов в последовательных фазах."""
     env, zero = plan["environment"], plan["zero"]
@@ -239,12 +282,13 @@ def budget(plan, *, batch=1, block=2, workers=1, tile=57):
     field = env["field_storage"]
     seed = env["required_disk_bytes"] - field["disk"] + field["single_matrix"]
     mass = zero["mass_storage"]
-    # Сценарий с центральной копией входа, итоговой Γ24 и двумя измерениями массы.
+    # Сценарий с центральной копией входа, итоговой Γ24 и массой каждого шага.
     # Учитываем только одну копию повторяемых выходных n,p после точной сверки.
     # После контрольного прямого шага мнимая часть Γ мала, но ненулевая.
     # Храним эрмитову сумму обеих фактических инжекций без проекции.
     direct_width = matrix * q0 // 2
-    checkpoint = seed + direct_width + prepared["prepare_log"] + 2 * mass["disk_bytes"]
+    masses = sum(row["options"]["mode"] == "free" for row in stages.values())
+    checkpoint = seed + direct_width + prepared["prepare_log"] + masses * mass["disk_bytes"]
     disk = {
         "seed_with_summary_reserve": seed,
         "prepared_gamma24": width,
@@ -389,27 +433,7 @@ def budget(plan, *, batch=1, block=2, workers=1, tile=57):
         "ring_comparison": 6 * (matrix // k) * q,
         "direct_phase": 5 * matrix + 6 * padded,
     }
-    runner = {
-        "memory": zero["required_memory_bytes"],
-        "disk": zero["required_disk_bytes"],
-        "stages": {
-            "seed": {
-                "memory": env["required_memory_bytes"],
-                "disk": env["required_disk_bytes"],
-            }
-        },
-    }
-    for key, stage in stages.items():
-        extra = mass if key in ("free", "replay") else {}
-        runner["stages"][key] = {
-            "memory": stage["memory_bytes"] + extra.get("memory_bytes", 0),
-            "disk": stage["disk_bytes"] + extra.get("disk_bytes", 0),
-        }
-    require(
-        runner["memory"] == max(t["memory"] for t in runner["stages"].values())
-        and runner["disk"] == sum(t["disk"] for t in runner["stages"].values()),
-        "сумма по этапам",
-    )
+    runner = stage_budget(plan)
     return {
         "axes": {
             "rank": r,

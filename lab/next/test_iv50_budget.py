@@ -20,6 +20,37 @@ import iv50_budget as ib
 RETURNS = os.environ.get("QCL_IV50_RETURNS")
 
 
+class StageBudget(unittest.TestCase):
+    def test_free_mass_and_restart_parent(self):
+        def step(previous, disk, free=True):
+            return dict(
+                options=dict(mode="free" if free else "neutral"),
+                previous=previous, memory_bytes=5, disk_bytes=disk,
+            )
+
+        stages = dict(
+            fine=step("", 7, False), reclosed=step("fine", 20, False),
+            free=step("reclosed", 10), replay=step("reclosed", 10),
+        )
+        for j in range(2, 6):
+            stages[f"free{j}"] = step("free" if j == 2 else f"free{j-1}", 10)
+        plan = dict(
+            environment=dict(required_memory_bytes=6, required_disk_bytes=2),
+            zero=dict(
+                stages=stages, mass_storage=dict(memory_bytes=4, disk_bytes=3),
+                required_memory_bytes=9, required_disk_bytes=2 + 7 + 20 + 6 * 13,
+            ),
+        )
+        result = ib.stage_budget(plan)
+        disk = result["workspace_by_stage"]
+        self.assertEqual(disk["free5"], 2 + 13 + 13)
+        self.assertEqual(disk["replay"], disk["free"])
+        self.assertEqual(result["peak_workspace"], 2 + 20 + 13)
+        plan["zero"]["required_disk_bytes"] -= 4 * 3
+        with self.assertRaisesRegex(ValueError, "сумма по этапам"):
+            ib.stage_budget(plan)
+
+
 class Columns(unittest.TestCase):
     def test_refine_uses_parent(self):
         for workers, memory in ((1, 62881344), (4, 144124992), (8, 252449856)):
