@@ -124,8 +124,14 @@ end
 const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v1"
 
 function _bdd_causal_seal(t)
+    if haskey(t,"potential_factors")
+        t["causal"]["mode"]=="neutral" && haskey(t,"nodes") ||
+            throw(ArgumentError("BDD potential factors outside neutral quadrature"))
+        _bdd_potential_factors(t,t["metrics"])
+    end
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
-        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","radial","currents","preparation","transfer","frozen")
+        "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","radial",
+        "currents","preparation","transfer","frozen","potential_factors")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -303,6 +309,9 @@ function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothi
         files[name] = _equilibrium_binary(root,name,a)
     end
     report["metrics"] = _equilibrium_plain(result.metrics)
+    if hasproperty(result,:potential_factors)
+        report["potential_factors"] = copy(result.potential_factors)
+    end
     report["currents"] = _equilibrium_plain(result.currents)
     report["used_mu"] = result.used_mu
     report["fresh_mu"] = result.fresh.mu

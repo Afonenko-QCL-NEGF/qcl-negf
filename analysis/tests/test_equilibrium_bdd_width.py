@@ -217,6 +217,25 @@ def test_neutral_root_log():
     p["log"] = [dict(row, wp=.01), dict(row, j=2, direction="direct"),
                 dict(row, j=3, status="stalled", direction="stalled", reset=True, halvings=4)]
     assert width_controls(t, plan=False)
+    mixed = deepcopy(t)
+    mixed["metrics"]["roots"] = 3
+    mixed["potential_factors"] = [1., .5]
+    for entry in mixed["preparation"]["log"][1:]:
+        entry.update(roots=3, potential_factors=[1., .5])
+    assert width_controls(mixed, plan=False)
+    for invalid in ([True, .5], [1., .04], [1., 1.], [1., 1.01], [.7, .5], [1.], [1., .5, .5],
+                    [1., float("nan")], None):
+        bad = deepcopy(mixed)
+        bad["preparation"]["log"][1]["potential_factors"] = invalid
+        with pytest.raises(ValueError, match="BDD root"):
+            width_controls(bad, plan=False)
+    bad = deepcopy(mixed)
+    bad["preparation"]["log"][1]["potential_factors"] = [1., .6]
+    with pytest.raises(ValueError, match="BDD restored root"):
+        width_controls(bad, plan=False)
+    del mixed["potential_factors"]
+    with pytest.raises(ValueError, match="BDD root"):
+        width_controls(mixed, plan=False)
     for k, v in (("wn", .1), ("wp", .01), ("profile", [.5, .5]), ("raw_U", [0., 1.]), ("U", [.1, -.1]),
                  ("mu_in", .5), ("roots", 0), ("status", "limit"), ("kms", 1e-6), ("halvings", 5),
                  ("reset", True), ("direction", "anderson"), ("rP", 1e-6)):

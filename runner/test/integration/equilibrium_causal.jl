@@ -582,6 +582,22 @@ end
     end
 end
 
+@testset "Доли обновлений внутреннего потенциала" begin
+    t=Dict{String,Any}("causal"=>Dict("mode"=>"neutral"),"nodes"=>[1,2],
+        "metrics"=>Dict("roots"=>3))
+    @test !haskey(Runner._bdd_causal_seal(t),"potential_factors")
+    t["potential_factors"]=[1.,.5]
+    @test Runner._bdd_causal_seal(t)["potential_factors"]==[1.,.5]
+    for bad in ([.5,1.],[1.,1.],[1.,.04],[1.,1.1],[1.,NaN],[1.],[1.,.5,.5],Any[true,.5])
+        @test_throws ArgumentError Runner._bdd_causal_seal(merge(t,Dict("potential_factors"=>bad)))
+    end
+    t["causal"]["mode"]="free"
+    @test_throws ArgumentError Runner._bdd_causal_seal(t)
+    t["causal"]["mode"]="neutral"
+    delete!(t,"nodes")
+    @test_throws ArgumentError Runner._bdd_causal_seal(t)
+end
+
 @testset "Повторный корень после удвоения меры" begin
     route=Runner._zero_route(3,5)
     @test length(route)==7 && route[3].options.prepare_metric===:root

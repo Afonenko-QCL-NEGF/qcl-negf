@@ -1,3 +1,15 @@
+# Каждый множитель соединяет два прямых решения по μ. Первое
+# обновление полное. При отсутствии смешивания поле не записывается.
+function _bdd_potential_factors(row,metrics=row)
+    haskey(row,"potential_factors") || return nothing
+    a=row["potential_factors"]
+    n=get(metrics,"roots",nothing)
+    n isa Int && 3<=n<=20 && a isa AbstractVector && length(a)==n-1 &&
+        first(a)===1. && all(x->x isa Float64 && .05<=x<=1.,a) && any(<(1.),a) ||
+        throw(ArgumentError("invalid BDD potential factors"))
+    return a
+end
+
 # Число шагов ограничивает принятые обновления. Первая строка содержит
 # внутренний корень исходной Γ, при стагнации последняя повторяет его
 # для последней принятой Γ. Все четыре проверки независимы от смешивания.
@@ -14,6 +26,11 @@ function _bdd_root_report(t,steps,depth,z)
     fields=("I","rP","wn","wp","width","psd","kms","jump","L1","roots")
     for (j,row) in enumerate(rows)
         move=row["direction"]
+        factors=_bdd_potential_factors(row)
+        if move=="stalled"
+            j>1 && factors==get(rows[j-1],"potential_factors",nothing) ||
+                throw(ArgumentError("changed BDD restored potential factors"))
+        end
         c=row["c"]
         row["j"]===j && row["mu_in"]===mu && finite(row["mu"]) &&
             all(k->finite(row[k]) && row[k]>=0,("wn","wp","width","L1","area","rP","kms","jump")) &&
@@ -39,7 +56,8 @@ function _bdd_root_report(t,steps,depth,z)
         score=next
         mu=row["mu"]
     end
-    mu===t["used_mu"] && all(k->last(rows)[k]===t["metrics"][k],fields) ||
+    mu===t["used_mu"] && all(k->last(rows)[k]===t["metrics"][k],fields) &&
+        get(last(rows),"potential_factors",nothing)==_bdd_potential_factors(t,t["metrics"]) ||
         throw(ArgumentError("different final BDD root"))
     return true
 end

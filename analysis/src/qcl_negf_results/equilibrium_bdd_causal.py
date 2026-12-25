@@ -15,14 +15,14 @@ from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_frozen import verify_frozen
 from .equilibrium_bdd_measurement import _array
-from .equilibrium_bdd_root import root_arrays
+from .equilibrium_bdd_root import potential_factors, root_arrays
 from .equilibrium_bdd_storage import verify_plan_storage
 from .equilibrium_bdd_width import width_controls
 
 _SCHEMA = "qcl-bdd-causal/v1"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
          "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "radial",
-         "currents", "preparation", "transfer", "frozen")
+         "currents", "preparation", "transfer", "frozen", "potential_factors")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -141,6 +141,9 @@ def _arrays(root, t):
              "BDD causal seal")
     _require(type(t["used_mu"]) is float and identical(t["fresh_mu"], t["used_mu"]), "BDD causal mu")
     metrics = t["metrics"]
+    if potential_factors(t, metrics) is not None:
+        _require(t["causal"]["mode"] == "neutral" and "nodes" in t,
+                 "BDD potential factors outside neutral quadrature")
     _require(set(metrics) == _METRICS and type(metrics["roots"]) is int
              and (1 <= metrics["roots"] <= 20 if t["causal"]["mode"] == "neutral" else metrics["roots"] == 0)
              and all(type(v) is float and math.isfinite(v) for k, v in metrics.items() if k != "roots"),
@@ -273,6 +276,10 @@ def _verify(card, source, step, restart, *, verified_source=None):
         measure = _measure(src["configuration"], src["passport"])
         out.update(checked_arrays=len(t["mode_files"]), used_mu_E0=t["used_mu"],
                    result=causal_direct(src, t, measure, files, state, used, fresh, data))
+        if "potential_factors" in t:
+            out["potential_factors"] = t["potential_factors"]
+        if "potential_factors" in t or any("potential_factors" in r for r in t.get("preparation", {}).get("log", [])):
+            out["result"]["unverified"].append("intermediate_potential_steps")
         if "frozen" in t:
             out["result"]["frozen"] = verify_frozen(src, t, measure, files, state)
         if "preparation" in t:

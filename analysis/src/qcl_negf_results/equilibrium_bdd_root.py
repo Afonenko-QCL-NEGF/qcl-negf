@@ -8,6 +8,18 @@ from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_matsubara import _poisson
 
 
+def potential_factors(row, metrics=None):
+    """Доли полных поправок между решениями прямого уравнения по числу."""
+    if "potential_factors" not in row:
+        return None
+    a = row["potential_factors"]
+    n = (row if metrics is None else metrics)["roots"]
+    _require(type(n) is int and 3 <= n <= 20 and type(a) is list and len(a) == n-1
+             and identical(a[0], 1.) and all(type(x) is float and .05 <= x <= 1. for x in a)
+             and min(a) < 1., "BDD root potential factors")
+    return a
+
+
 def root_log(t, steps):
     p = t["preparation"]
     z = t["dimensions"]["cells"]
@@ -27,7 +39,8 @@ def root_log(t, steps):
     numbers = norms | {"I", "psd", "mu", "mu_in"}
     fields = numbers | {"roots", "j", "reset", "c", "direction", "halvings", "status", "U", "raw_U", "profile"}
     for j, row in enumerate(rows, 1):
-        _require(set(row) == fields and identical(row["j"], j)
+        factors = potential_factors(row)
+        _require(set(row) - {"potential_factors"} == fields and identical(row["j"], j)
                  and all(finite(row[k]) for k in numbers) and min(row[k] for k in norms) >= 0
                  and identical(previous, row["mu_in"]) and type(row["roots"]) is int and 1 <= row["roots"] <= 20
                  and max(row["kms"], row["jump"], abs(row["I"]-1)) <= 1e-10
@@ -48,7 +61,8 @@ def root_log(t, steps):
                  and row["status"] == status and (status != "continue") == (j == len(rows)),
                  "BDD root decision")
         if move == "stalled":
-            _require(all(identical(row[k], rows[j-2][k]) for k in fields - {
+            _require(identical(factors, rows[j-2].get("potential_factors"))
+                     and all(identical(row[k], rows[j-2][k]) for k in fields - {
                 "mu_in", "j", "reset", "c", "direction", "halvings", "status"}), "BDD restored root")
         u = np.asarray(row["U"])
         delta, gauss = _poisson(t["passport"], u, row["profile"])
@@ -56,7 +70,8 @@ def root_log(t, steps):
                  and abs(gauss["r_P"]-row["rP"]) <= 1e-10+gauss["r_P_roundoff_bound"],
                  "BDD root Poisson")
         previous, score = row["mu"], new
-    _require(identical(previous, t["used_mu"]) and all(identical(rows[-1][k], t["metrics"][k])
+    _require(identical(rows[-1].get("potential_factors"), potential_factors(t, t["metrics"]))
+             and identical(previous, t["used_mu"]) and all(identical(rows[-1][k], t["metrics"][k])
              for k in (norms-{"area"}) | {"roots", "psd", "I"}), "BDD root result")
 
 
