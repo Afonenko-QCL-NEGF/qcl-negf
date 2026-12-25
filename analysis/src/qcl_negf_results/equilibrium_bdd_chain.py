@@ -77,7 +77,44 @@ def _contact_injection(a, rate):
     return value
 
 
-def _contacts(z, h, q, sigma, ends, radius, shift, step, rates):
+def _shared_contacts(rows, ends, radius, shift, pad, rates, contact, feeds):
+    """На одном слое одновременно устраняем блоки разных классов в физических координатах."""
+    ne, width = len(contact), abs(shift)
+    _require(0 < width <= ne and len(rows) == ne+2*radius*width, "BDD shared contact grid")
+    extra = radius*width
+    for side in range(2):
+        other = 1-side
+        # Для обратного знака теперь к левому контакту подходим сверху.
+        ascending = (side == 0) == (shift > 0)
+        wall = np.full(width, ends[side+1], dtype=complex)
+        feed = np.zeros((len(rates), width))
+        for layer in range(-extra, ne, width):
+            distance = np.arange(layer, min(ne, layer+width))
+            indices = distance if ascending else ne-1-distance
+            if layer >= 0:
+                contact[indices, side] = wall[:len(indices)]
+                feeds[:, indices, side] = feed[:, :len(indices)]
+            # Нет следующего центра у последнего блока каждого класса.
+            count = min(width, ne-layer-width)
+            if count <= 0:
+                break
+            block = indices[:count]
+            y = rows[extra+block]
+            w = wall[:count]
+            link = y[:, other] + (y[:, other, side]*w/(1.-w*y[:, side, side]))[:, None]*y[:, side]
+            w[:] = ends[0]**2*link[:, other]
+            if rates:
+                value = feed[:, :count]
+                value *= abs(link[:, side])**2
+                inside = (block >= pad) & (block < ne-pad)
+                if np.any(inside):
+                    slot = block[inside]-pad
+                    for channel, rate in enumerate(rates):
+                        value[channel, inside] += _contact_injection(link[inside, 2:], rate[slot])
+                value *= ends[0]**2
+
+
+def _contacts(z, h, q, sigma, ends, radius, shift, step, rates, *, shared=False):
     """Две строки изолированного периода, затем исключение соседей от стен к центру."""
     ne, nz, r = len(z), *q.shape
     pad, extra = (ne-len(sigma))//2, radius*abs(shift)
@@ -94,6 +131,9 @@ def _contacts(z, h, q, sigma, ends, radius, shift, step, rates):
         rows[sl] = y.swapaxes(1, 2) @ np.column_stack((pick, q))
     contact = np.empty((ne, 2), complex)
     feeds = np.zeros((len(rates), ne, 2))
+    if shared and shift:
+        _shared_contacts(rows, ends, radius, shift, pad, rates, contact, feeds)
+        return contact, feeds, err
     for i, direction in enumerate((-1, 1)):
         j, wall = 1-i, ends[i+1]
         previous = feeds[:, :, i]
@@ -117,8 +157,8 @@ def _contacts(z, h, q, sigma, ends, radius, shift, step, rates):
     return contact, feeds, err
 
 
-def _central(z, h, q, sigma, ends, radius, shift, step, rates=()):
-    contact, feeds, err = _contacts(z, h, q, sigma, ends, radius, shift, step, rates)
+def _central(z, h, q, sigma, ends, radius, shift, step, rates=(), *, shared=False):
+    contact, feeds, err = _contacts(z, h, q, sigma, ends, radius, shift, step, rates, shared=shared)
     for sl, a in _blocks(z, h, q, sigma):
         a[:, 0, 0] -= contact[sl, 0]
         a[:, -1, -1] -= contact[sl, 1]
@@ -135,12 +175,12 @@ def _commutator(q, sigma, g, v):
     return sq, left-right
 
 
-def _project(z, h, q, sigma, ends, radius, shift, step, out, *, upper=False, source=None):
+def _project(z, h, q, sigma, ends, radius, shift, step, out, *, upper=False, source=None, shared=False):
     """Проекция и отдельно физические диагональ и кососимметричная часть."""
     pad = (len(z)-len(sigma))//2
     diag = np.empty((len(z), len(h)), complex) if upper else None
     anti = np.zeros((len(z), len(h)-1), complex) if upper else None
-    for sl, g, _, err in _central(z, h, q, sigma, ends, radius, shift, step):
+    for sl, g, _, err in _central(z, h, q, sigma, ends, radius, shift, step, shared=shared):
         v = g @ q
         out[sl] = q.T @ v
         if not upper:
@@ -162,7 +202,8 @@ def _occupied(v, surface, rate, feed):
     return .5*(result+_adj(result))
 
 
-def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=None, spectral=None, repeated=None):
+def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=None, spectral=None,
+              repeated=None, shared=False):
     """Повторяем обе кинетики с новой инжекцией при том же Gᴿ и том же U."""
     rates = tuple(x[name] for x in (used, fresh) for name in ("n", "p"))
     sigma = used["r"]-.5j*(rates[0]+rates[1])
@@ -171,7 +212,7 @@ def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=N
     flow = np.empty((2, len(z), len(h)-1))
     seam = np.empty((len(z), 2))
     residual = np.zeros((2, 2))
-    for sl, g, feeds, err in _central(z, h, q, sigma, ends, radius, shift, step, rates):
+    for sl, g, feeds, err in _central(z, h, q, sigma, ends, radius, shift, step, rates, shared=shared):
         if spectral is not None:
             spectral[sl] = -2*g.diagonal(axis1=1, axis2=2).imag
         v, surface = g @ q, g[:, :, [0, -1]]
@@ -209,6 +250,7 @@ def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=N
 def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None, spectral=None):
     """Решаем физическую цепь на каждом узле до сложения по площади."""
     causal = "causal" in t
+    shared = t.get("causal", {}).get("drive_boundary") in ("shared", "shared_paired")
     if causal:
         expected = t["causal"].get("drive_shift", 0) if t["causal"].get("mode") == "driven" else 0
         _require(shift == expected and spectral is not None, "BDD causal radial response")
@@ -217,9 +259,9 @@ def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None
         order = t["matsubara"]["continuation"].get("radial_order") if shift else None
     if order is None:
         upper, anti, high = _project(y, h, q, a["h"], ends, radius, shift, step, g["Y"],
-                                     upper=True, source=None if causal else source)
+                                     upper=True, source=None if causal else source, shared=shared)
         diag, flow, seam, diff, low = _kinetics(z, h, q, ends, radius, shift, step, a, c, g,
-                                               moments=source, spectral=spectral)
+                                               moments=source, spectral=spectral, shared=shared)
         return upper, anti, diag, flow, seam, diff, max(high, low)
     _require(type(order) is int and 1 <= order <= 128 and (causal or spectral is None), "BDD integrated field")
     radial = t["bdd_applied"]["radial"]
@@ -246,9 +288,9 @@ def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None
         t2 = (left+right+(right-left)*point)/2
         live = h+np.diag(slope*(t2-node**2))
         upper, anti, high = _project(y, live, q, a["h"], ends, radius, shift, step, tmp["Y"],
-                                     upper=True, source=None if causal else moments)
+                                     upper=True, source=None if causal else moments, shared=shared)
         diag, flow, seam, _, low = _kinetics(z, live, q, ends, radius, shift, step, a, c, tmp,
-                                            moments=moments, repeated=repeat, spectral=density)
+                                            moments=moments, repeated=repeat, spectral=density, shared=shared)
         err = max(err, high, low)
         for key in tmp:
             g[key] += weight*tmp[key]

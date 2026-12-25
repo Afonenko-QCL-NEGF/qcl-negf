@@ -56,9 +56,18 @@ def _radial_rule(t, cfg):
           atol=64*_EPS*np.diff(faces))
 
 
+def _boundary(op):
+    if "drive_boundary" not in op:
+        return "window"
+    _require(op["mode"] == "driven" and op["drive_boundary"] in ("window_paired", "shared", "shared_paired"),
+             "BDD invalid drive boundary")
+    return op["drive_boundary"]
+
+
 def _drive(t, src, nodes):
     """Смещение периода в узлах текущей меры. Знак определяет карточка."""
     op = t["causal"]
+    boundary = _boundary(op)
     if op["mode"] != "driven":
         _require(not {"drive_shift", "voltage", "prepare_charge"} & op.keys(), "BDD unexpected drive at zero")
         return set()
@@ -74,16 +83,20 @@ def _drive(t, src, nodes):
              and type(op.get("drive_shift")) is int and op["drive_shift"] == m*shift
              and type(op.get("voltage")) is float and op["voltage"] == m*shift*t["rule"]["step"]
              and op["voltage"] == seed["voltage"], "BDD driven field shift")
+    fields = {"drive_shift", "voltage"}
+    if boundary != "window":
+        fields.add("drive_boundary")
     if "prepare_charge" in op:
         _require(op["prepare_charge"] is True, "BDD invalid charge control")
-        return {"drive_shift", "voltage", "prepare_charge"}
-    return {"drive_shift", "voltage"}
+        fields.add("prepare_charge")
+    return fields
 
 
 def _drive_previous(old, new):
+    previous, current = _boundary(old), _boundary(new)
     if old["mode"] == "driven":
         _require(new["mode"] == "driven" and old["drive_shift"] == new["drive_shift"]
-                 and old["voltage"] == new["voltage"], "BDD changed drive on restart")
+                 and old["voltage"] == new["voltage"] and previous == current, "BDD changed drive on restart")
     if new["mode"] == "driven":
         _require(old.get("area_format") == "hermitian-v1" and
                  (old["mode"] in ("free", "driven") or

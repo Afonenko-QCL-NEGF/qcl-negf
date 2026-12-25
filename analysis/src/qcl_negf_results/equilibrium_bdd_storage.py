@@ -98,6 +98,12 @@ def _causal_storage(t, layout, m, threads):
     if t.get("causal", {}).get("mode") == "driven":
         reach = abs(t["causal"]["drive_shift"])*(t["configuration"]["bdd_periods"]//2)
         contacts += 64*reach*(r+2)*k
+        boundary = t["causal"].get("drive_boundary")
+        if boundary in ("shared", "shared_paired"):
+            channels = 4 if t["causal"].get("prepare_charge") else 2
+            contacts += (n+2*pad)*k*(32+16*channels)+threads*(16*r+8*channels)
+        if boundary in ("window_paired", "shared_paired"):
+            contacts += 32*(n+2*pad)*k*r*r
     q, extra = 1, 0
     if "area_order" in t.get("causal", {}):
         q = 2*t["causal"]["area_order"]

@@ -63,6 +63,29 @@ end
     @test_throws ArgumentError Runner._bdd_drive!(report,(;shift=6,rule=grid),2)
     before=Dict("mode"=>"free","area_format"=>"hermitian-v1")
     @test isnothing(Runner._bdd_drive_previous(before,op))
+    full=2*(grid.length+2grid.pad)
+    for boundary in (:shared,:shared_paired,:window_paired)
+        shared=merge(op,Dict("drive_boundary"=>String(boundary)))
+        @test isnothing(Runner._bdd_drive_previous(before,shared))
+        @test isnothing(Runner._bdd_drive_previous(shared,copy(shared)))
+        @test_throws ArgumentError Runner._bdd_drive_previous(op,shared)
+        @test_throws ArgumentError Runner._bdd_drive_previous(shared,op)
+        @test_throws ArgumentError Runner._bdd_drive_previous(merge(before,Dict("drive_boundary"=>String(boundary))),op)
+        for charge in (true,false)
+            need=Runner._bdd_causal_storage(args...,true,charge,boundary)
+            channels=charge ? 4 : 2
+            extra=boundary===:window_paired ? 0 : full*4*(32+16channels)+2*(16*7+8channels)
+            boundary===:shared || (extra+=32full*4*7^2)
+            baseline=charge ? prep : field
+            @test need.disk==baseline.disk
+            @test need.memory-baseline.memory==need.thread_contacts-baseline.thread_contacts==extra
+        end
+    end
+    @test_throws ArgumentError Runner._bdd_causal_storage(args...,false,false,:shared)
+    @test_throws ArgumentError Runner._bdd_causal_storage(args...,true,false,:wrong)
+    @test_throws ArgumentError Runner._bdd_drive_option(merge(op,Dict("drive_boundary"=>"window")))
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";drive_boundary=:shared)
+    @test_throws ArgumentError Runner._equilibrium_causal_cli(["a","b","c","--drive-boundary","window"])
     @test isnothing(Runner._bdd_drive_previous(op,copy(op)))
     @test_throws ArgumentError Runner._bdd_drive_previous(op,before)
     @test_throws ArgumentError Runner._bdd_drive_previous(op,merge(op,Dict("drive_shift"=>12)))

@@ -18,7 +18,8 @@ end
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
-        area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false,driven::Bool=false,prepare_charge::Bool=false)
+        area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false,driven::Bool=false,
+        prepare_charge::Bool=false,drive_boundary=:window)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule)
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
@@ -69,6 +70,7 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
     elseif thermal_scattering!==:direct
         throw(ArgumentError("unknown BDD thermal scattering"))
     end
+    _bdd_boundary_control(drive_boundary,driven)
     contacts = 16full*(r+2)^2*min(k,threads)+512z^2*threads
     if driven
         shift = abs(big(input.cfg["field_stride"]))*grid.stride*m
@@ -78,6 +80,16 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         # две строки контакта для каждого кольца и каждой энергии.
         reach = shift*(input.cfg["bdd_periods"]÷2)
         contacts += 32*(2reach)*(r+2)*k
+        if drive_boundary in (:shared,:shared_paired)
+            # Два комплексных хвоста и два набора инжекций для узла.
+            # На смене стороны передаётся только вектор и набор интенсивностей.
+            channels = prepare_charge ? 4 : 2
+            contacts += full*k*(32+16channels) + threads*(16r+8channels)
+        end
+        if drive_boundary in (:window_paired,:shared_paired)
+            # Рабочие копии L и P с нулевым краем до свёртки.
+            contacts += 32full*k*r^2
+        end
     end
     # Локальный источник на ячейку, кольцо и поток, интегралы
     # и буферы балансов для одной позиции энергетической меры.
@@ -203,6 +215,22 @@ function _bdd_transport_check(receipt,t,report)
     end
 end
 
+function _bdd_boundary_control(boundary,driven)
+    boundary isa Symbol && (boundary===:window ||
+        (driven && boundary in (:shared,:shared_paired,:window_paired))) ||
+        throw(ArgumentError("invalid causal BDD drive boundary"))
+    return nothing
+end
+
+function _bdd_drive_option(op)
+    haskey(op,"drive_boundary") || return :window
+    key=op["drive_boundary"]
+    op["mode"]=="driven" && key isa String &&
+        key in ("shared","shared_paired","window_paired") ||
+        throw(ArgumentError("invalid stored BDD drive boundary"))
+    return Symbol(key)
+end
+
 function _bdd_drive!(report,initial,m)
     cfg = report["configuration"]
     shift = Base.checked_mul(cfg["field_stride"],report["bdd_layout"]["axes"]["contour"]["stride"])
@@ -214,8 +242,10 @@ function _bdd_drive!(report,initial,m)
 end
 
 function _bdd_drive_previous(op,want)
+    previous=_bdd_drive_option(op)
+    boundary=_bdd_drive_option(want)
     if op["mode"]=="driven"
-        want["mode"]=="driven" && op["drive_shift"]===want["drive_shift"] &&
+        want["mode"]=="driven" && previous===boundary && op["drive_shift"]===want["drive_shift"] &&
             op["voltage"]===want["voltage"] && get(op,"verify_transfer",false)===true ||
             throw(ArgumentError("changed BDD drive on restart"))
     elseif haskey(op,"drive_shift") || haskey(op,"voltage")
@@ -321,7 +351,10 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
     if order>0
         readblock = _bdd_area_store(root,shape;previous=true,packed,mixed=haskey(report["causal"],"width_mix"))
         state = (;get=readblock,U,mu=t["fresh_mu"],order)
-        op["mode"]=="driven" && (state=(;state...,drive_shift=op["drive_shift"]))
+        if op["mode"]=="driven"
+            state=(;state...,drive_shift=op["drive_shift"])
+            haskey(op,"drive_boundary") && (state=(;state...,drive_boundary=_bdd_drive_option(op)))
+        end
         if radial
             a = t["radial"]
             state = (;state...,radial=(;order=a["order"],nodes=a["nodes"],weights=a["weights"],faces=a["faces"]))
@@ -357,6 +390,9 @@ function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothi
         files[name] = _equilibrium_binary(root,name,a)
     end
     op = report["causal"]
+    get(result,:drive_boundary,:window)===_bdd_drive_option(op)===
+        get(result.fresh,:drive_boundary,:window) ||
+        error("different applied BDD drive boundary")
     get(result,:drive_shift,nothing)===get(op,"drive_shift",nothing) &&
         get(result,:voltage,nothing)===get(op,"voltage",nothing) ||
         error("different applied BDD field shift")
@@ -383,7 +419,7 @@ end
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
         width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false, compare_refinement=false,
-        prepare_steps=0, prepare_history=0, prepare_metric=:width, prepare_charge=false, packed_area=area_order!=0, restart=nothing,
+        prepare_steps=0, prepare_history=0, prepare_metric=:width, prepare_charge=false, drive_boundary=:window, packed_area=area_order!=0, restart=nothing,
         transport_sha256=nothing, check=false)
 
 Выполнить один диагностический шаг в нуле или после включения поля. Нужен прежний вход
@@ -395,6 +431,10 @@ end
 шага энергии. По каждой позиции проверяется обычный полевой проход
 без подбора заряда. Из поля допустимо продолжение только в том же поле.
 Это диагностический режим, KMS в поле не накладывается.
+При `drive_boundary=:shared` связанные полем энергии получают общие границы
+вместо отдельных окон `:window`. Суффикс `_paired` в `:shared_paired` и
+`:window_paired` ограничивает свежие инжекции парными переходами.
+В нуле сохраняется обычный путь. После входа в поле вариант менять нельзя.
 В поле `prepare_charge=true` включает подготовку по суммарному прямому
 числу. Одно перераспределение между n и p сохраняет Γ. Отчёт содержит
 исходное отклонение, отклик на f(E)p, выбранное направление, долю переноса
@@ -449,16 +489,16 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
         limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width,
-        prepare_charge=false,packed_area::Bool=area_order!=0,
+        prepare_charge=false,drive_boundary=:window,packed_area::Bool=area_order!=0,
         restart=nothing,transport_sha256=nothing,check::Bool=false)
     return _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,area_rule,
         area_stencil,width_mix,thermal_scattering,limiter,area_refine,compare_refinement,prepare_steps,prepare_history,
-        prepare_metric,prepare_charge,packed_area,restart,transport_sha256,check)
+        prepare_metric,prepare_charge,drive_boundary,packed_area,restart,transport_sha256,check)
 end
 
 function _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,
         area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,compare_refinement=false,
-        prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
+        prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,drive_boundary=:window,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
     if !isnothing(transport_sha256)
         _bdd_transport_hash(transport_sha256) && restart isa AbstractString &&
             (mode===:free || (mode===:neutral && prepare_metric===:root)) &&
@@ -490,6 +530,11 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
             (:prepare_metric,)) || throw(ArgumentError("Solver lacks BDD preparation metric selection"))
     end
+    _bdd_boundary_control(drive_boundary,mode===:driven)
+    if drive_boundary!==:window
+        hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
+            (:drive_boundary,)) || throw(ArgumentError("Solver lacks BDD drive boundary selection"))
+    end
     prepare_charge isa Bool && (!prepare_charge || mode===:driven) ||
         throw(ArgumentError("charge preparation requires driven BDD transfer"))
     if prepare_charge
@@ -500,7 +545,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true,
         causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
-            prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge))
+            prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge,drive_boundary))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
@@ -509,6 +554,10 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     report["causal"] = _equilibrium_plain(options)
     packed_area && (report["causal"]["area_format"]="hermitian-v1")
     verify_transfer && (report["causal"]["verify_transfer"]=true)
+    if drive_boundary!==:window
+        report["causal"]["drive_boundary"]=String(drive_boundary)
+        options=(;options...,drive_boundary)
+    end
     if prepare_charge
         report["causal"]["prepare_charge"]=true
         options=(;options...,prepare_charge)
@@ -633,7 +682,9 @@ function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
         "--area-rule","--area-stencil","--area-refine","--compare-refinement","--width-mix","--thermal-scattering","--limiter",
-        "--prepare-steps","--prepare-history","--prepare-metric","--prepare-charge","--restart","--check"))
+        "--prepare-steps","--prepare-history","--prepare-metric","--prepare-charge","--drive-boundary","--restart","--check"))
+    haskey(opts,"--drive-boundary") && get(opts,"--mode","neutral")!="driven" &&
+        throw(ArgumentError("--drive-boundary requires --mode driven"))
     haskey(opts,"--prepare-charge") && opts["--prepare-charge"]!="true" &&
         throw(ArgumentError("--prepare-charge only accepts true"))
     haskey(opts,"--compare-refinement") && opts["--compare-refinement"]!="true" &&
@@ -651,6 +702,7 @@ function _equilibrium_causal_cli(args)
         prepare_steps=parse(Int,get(opts,"--prepare-steps","0")),
         prepare_history=parse(Int,get(opts,"--prepare-history","0")),
         prepare_metric=Symbol(get(opts,"--prepare-metric","width")),prepare_charge=haskey(opts,"--prepare-charge"),
+        drive_boundary=Symbol(get(opts,"--drive-boundary","window")),
         limiter=Symbol(get(opts,"--limiter","dyadic")),
         thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)

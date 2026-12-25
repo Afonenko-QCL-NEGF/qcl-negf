@@ -76,16 +76,20 @@ def _change(used, fresh, wk):
             for key, (d, x, y) in zip(("wn", "wp", "width"), norms, strict=True)}
 
 
-def _sources(src, measure, q, stride, pad, kt, green):
+def _paired(t):
+    return t["causal"].get("drive_boundary") in ("window_paired", "shared_paired")
+
+
+def _sources(src, measure, q, stride, pad, kt, green, *, paired=False):
     """Обе подстановки с исходными вершинами, включая обе внешние полосы."""
     vertices = _vertices(src["passport"], src["configuration"], measure, q, kt, stride, source=operator_source(src))
     inputs = {"n": (green["L"], None, 1), "p": (green["P"], None, -1)}
-    direct, _, _ = _scatter(q, vertices, pad, inputs, paired=False)
+    direct, _, _ = _scatter(q, vertices, pad, inputs, paired=paired)
     return direct
 
 
-def _injection(src, measure, q, stride, pad, kt, fresh, green):
-    direct = _sources(src, measure, q, stride, pad, kt, green)
+def _injection(src, measure, q, stride, pad, kt, fresh, green, *, paired=False):
+    direct = _sources(src, measure, q, stride, pad, kt, green, paired=paired)
     peak, tails = {}, {}
     for key in ("n", "p"):
         peak[key] = tails[key] = 0.
@@ -175,7 +179,7 @@ def _one(src, t, measure, files, earlier, used, fresh):
     metrics.update(_change(used, fresh, measure[3]))
     _, stride, _, kt = _grid(src, measure)
     inj = _injection(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
-                     t["rule"]["pad"], kt, fresh, green)
+                     t["rule"]["pad"], kt, fresh, green, paired=_paired(t))
     return terms, metrics, report, inj
 
 
@@ -203,7 +207,7 @@ def _charge_sample(src, t, measure, files, earlier, used, j):
     header = {k: v for k, v in t.items() if k != "currents"}
     terms, _, _, g = _inspect(header, src, files, measure, None, raw, raw)
     rates = _sources(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
-                     rule["pad"], kt, g)
+                     rule["pad"], kt, g, paired=_paired(t))
     norms = _change(raw, {k: v.transpose(2, 3, 1, 0) for k, v in rates.items()}, measure[3])
     del rates, g
     trial = dict(raw, n=fp, p=raw["n"]+(raw["p"]-fp))
