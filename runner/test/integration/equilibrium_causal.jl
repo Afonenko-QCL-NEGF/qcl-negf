@@ -52,13 +52,15 @@ end
         @test_throws ArgumentError Runner._bdd_width_control(steps,depth,2,:midpoint)
     end
     for options in ((;mode=:free),(;area_rule=:gauss),(;width_mix=.5),(;area_refine=true),
-            (;prepare_metric=:joint),(;prepare_metric=:other,prepare_history=1),
+            (;prepare_metric=:joint),(;prepare_metric=:guarded),(;prepare_metric=:other,prepare_history=1),
             (;prepare_metric="joint",prepare_history=1))
         base = (;area_order=4,area_rule=:midpoint,prepare_steps=1,interpolation=:hermite5,restart="prev")
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";base...,options...)
     end
     @test_throws ArgumentError Runner._equilibrium_causal_cli(["","","","--prepare-metric","joint"])
+    @test_throws ArgumentError Runner._equilibrium_causal_cli(["","","","--prepare-metric","guarded"])
     @test Runner._bdd_width_control(2,1,2,:midpoint;prepare_metric=:joint)
+    @test Runner._bdd_width_control(2,1,2,:midpoint;prepare_metric=:guarded)
     op = Dict{String,Any}("mode"=>"neutral","area_order"=>2,"area_rule"=>"midpoint",
         "area_stencil"=>7,"interpolation"=>"hermite5","prepare_steps"=>1,"prepare_history"=>0)
     prev = Dict("causal"=>Dict("mode"=>"neutral"))
@@ -128,6 +130,53 @@ end
             foreach(x->delete!(x,key),corrupted["preparation"]["log"])
             @test_throws ArgumentError Runner._bdd_width_report(corrupted)
         end
+        guarded=deepcopy(joint)
+        guarded["causal"]["prepare_metric"]="guarded"
+        @test_throws ArgumentError Runner._bdd_width_report(guarded)
+        firstrow,accepted,rejected=guarded["preparation"]["log"]
+        firstrow["guard_reference"]=Float64[]
+        firstrow["guard_proposal"]=Float64[]
+        accepted["guard_reference"]=ones(7)
+        accepted["guard_proposal"]=ones(7)
+        rejected["guard_reference"]=Float64[]
+        rejected["guard_proposal"]=Float64[]
+        @test Runner._bdd_width_report(guarded)
+        rejected["backtracks"]=2
+        @test_throws ArgumentError Runner._bdd_width_report(guarded)
+        rejected["guard_reference"]=ones(7)
+        for i in 1:7
+            trial=fill(.5,7)
+            trial[i]=nextfloat(1.)
+            rejected["guard_proposal"]=trial
+            @test Runner._bdd_width_report(guarded)
+            accepted["guard_proposal"]=trial
+            @test_throws ArgumentError Runner._bdd_width_report(guarded)
+            accepted["guard_proposal"]=ones(7)
+        end
+        observed=Runner._bdd_width_observer(initial)
+        observed.observe((;event...,row=(;row...,guard_reference=Float64[],guard_proposal=Float64[]),backtracks=0))
+        refused=(;second...,accepted=false,c=[0.,1.],guard_reference=ones(7),guard_proposal=fill(2.,7))
+        observed.observe((;event...,previous=state,row=refused,backtracks=2))
+        @test last(observed.rows)["backtracks"]==2
+        for n in 0:4
+            rejected["backtracks"]=n
+            @test Runner._bdd_width_report(TOML.parse(sprint(io->TOML.print(io,guarded))))
+        end
+        for (j,key,bad) in ((1,"guard_reference",ones(7)),(2,"guard_proposal",Float64[]),
+                (2,"guard_proposal",fill(-1.,7)),(2,"guard_reference",fill(Inf,7)),
+                (3,"guard_proposal",ones(7)),(3,"guard_reference",ones(6)),(3,"guard_proposal",ones(8)),
+                (3,"guard_reference",zeros(Int,7)),(3,"guard_proposal",fill(NaN,7)),(3,"c",[.25,.75]))
+            corrupted=deepcopy(guarded)
+            corrupted["preparation"]["log"][j][key]=bad
+            @test_throws ArgumentError Runner._bdd_width_report(corrupted)
+        end
+        for key in ("guard_reference","guard_proposal","backtracks")
+            corrupted=deepcopy(guarded)
+            delete!(first(corrupted["preparation"]["log"]),key)
+            @test_throws ArgumentError Runner._bdd_width_report(corrupted)
+        end
+        guarded["causal"]["prepare_metric"]="joint"
+        @test_throws ArgumentError Runner._bdd_width_report(guarded)
         delete!(joint["causal"],"prepare_metric")
         @test_throws ArgumentError Runner._bdd_width_report(joint)
         for (j,bad) in ((1,1),(2,true),(2,1.),(2,-1),(2,5),(2,4),(3,2))
@@ -402,6 +451,15 @@ end
             Runner._equilibrium_publish(root,bad)
             @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(custom))
         end
+        prepared["causal"]["prepare_metric"]="guarded"
+        step=only(prepared["preparation"]["log"])
+        step["guard_reference"]=Float64[]
+        step["guard_proposal"]=Float64[]
+        Runner._equilibrium_publish(root,prepared)
+        @test Runner._bdd_causal_restart(root,deepcopy(custom)).U==state.fresh.U
+        step["guard_proposal"]=ones(7)
+        Runner._equilibrium_publish(root,prepared)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(custom))
         Runner._bdd_causal_save!(custom,root,(;state...,nodes=midpoint),storage)
         Runner._equilibrium_publish(root,custom)
         @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)

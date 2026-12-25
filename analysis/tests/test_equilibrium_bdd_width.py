@@ -92,17 +92,7 @@ def test_preparation_backtracks():
             width_controls(changed, plan=False)
 
 
-def test_joint_preparation():
-    plan = _plan()
-    op = plan["causal"]
-    op["prepare_metric"] = "joint"
-    assert width_controls(plan, plan=True)
-    for metric, depth in (("width", 2), ("bad", 2), (True, 2), ("joint", 0)):
-        with pytest.raises(ValueError, match="preparation metric"):
-            width_controls(dict(plan, causal=dict(op, prepare_metric=metric, prepare_history=depth)), plan=True)
-    with pytest.raises(ValueError, match="preparation metric"):
-        width_controls(dict(causal={"prepare_metric": "joint"}), plan=True)
-
+def _joint_preparation():
     t = _preparation()
     t["causal"]["prepare_metric"] = "joint"
     u = np.zeros(2)
@@ -114,6 +104,21 @@ def test_joint_preparation():
         row.update(wn_thermal=.2, wp_thermal=.3, dU=float(max(abs(row["raw_U"]-u))), backtracks=n,
                    profile_L1=float(sum(abs(row["profile"]-predicted))))
         u = np.array(row["U"])
+    return t
+
+
+def test_joint_preparation():
+    plan = _plan()
+    op = plan["causal"]
+    op["prepare_metric"] = "joint"
+    assert width_controls(plan, plan=True)
+    for metric, depth in (("width", 2), ("bad", 2), (True, 2), ("joint", 0), ("guarded", 0)):
+        with pytest.raises(ValueError, match="preparation metric"):
+            width_controls(dict(plan, causal=dict(op, prepare_metric=metric, prepare_history=depth)), plan=True)
+    with pytest.raises(ValueError, match="preparation metric"):
+        width_controls(dict(causal={"prepare_metric": "joint"}), plan=True)
+
+    t = _joint_preparation()
     assert width_controls(t, plan=False)
     for k, v in (("wn_thermal", True), ("wp_thermal", 2.5), ("profile_L1", .01),
                  ("dU", .4), ("wn_thermal", float("nan")), ("wp_thermal", -.1)):
@@ -128,6 +133,57 @@ def test_joint_preparation():
         with pytest.raises(ValueError, match="preparation step"):
             width_controls(changed, plan=False)
     del t["causal"]["prepare_metric"]
+    with pytest.raises(ValueError, match="preparation step"):
+        width_controls(t, plan=False)
+
+
+def test_guarded_preparation():
+    plan = _plan()
+    plan["causal"]["prepare_metric"] = "guarded"
+    assert width_controls(plan, plan=True)
+    t = _joint_preparation()
+    t["causal"]["prepare_metric"] = "guarded"
+    first, rejected, accepted = t["preparation"]["log"]
+    first.update(guard_reference=[], guard_proposal=[])
+    rejected.update(guard_reference=[], guard_proposal=[])
+    accepted.update(guard_reference=[1.]*7, guard_proposal=[1.]*7)
+    assert width_controls(t, plan=False)
+    rejected["backtracks"] = 2
+    with pytest.raises(ValueError, match="preparation backtracks"):
+        width_controls(t, plan=False)
+    rejected["guard_reference"] = [1.]*7
+    worse = float(np.nextafter(1., 2.))
+    for i in range(7):
+        trial = [.5]*7
+        trial[i] = worse
+        rejected["guard_proposal"] = trial
+        assert width_controls(t, plan=False)
+        accepted["guard_proposal"] = trial
+        with pytest.raises(ValueError, match="preparation guard"):
+            width_controls(t, plan=False)
+        accepted["guard_proposal"] = [1.]*7
+    for n in range(5):
+        rejected["backtracks"] = n
+        assert width_controls(t, plan=False)
+    for j, changes in (
+        (0, dict(guard_reference=[1.]*7, guard_proposal=[2.]*7)),
+        (1, dict(guard_proposal=[1.]*7)), (1, dict(guard_reference=[])),
+        (1, dict(guard_reference=[1.]*6)), (1, dict(guard_proposal=[2.]*8)),
+        (1, dict(guard_reference=[-1.]*7)), (1, dict(guard_proposal=[float("nan")]*7)),
+        (1, dict(guard_proposal=[2]*7)), (1, dict(guard_proposal=[True]*7)),
+        (1, dict(c=[.25, .75])), (2, dict(guard_reference=[], guard_proposal=[])),
+        (2, dict(guard_proposal=[-1.]*7)), (2, dict(guard_reference=[float("inf")]*7)),
+    ):
+        changed = deepcopy(t)
+        changed["preparation"]["log"][j].update(changes)
+        with pytest.raises(ValueError, match="preparation"):
+            width_controls(changed, plan=False)
+    for key in ("guard_reference", "guard_proposal", "backtracks"):
+        changed = deepcopy(t)
+        del changed["preparation"]["log"][0][key]
+        with pytest.raises(ValueError, match="preparation step"):
+            width_controls(changed, plan=False)
+    t["causal"]["prepare_metric"] = "joint"
     with pytest.raises(ValueError, match="preparation step"):
         width_controls(t, plan=False)
 

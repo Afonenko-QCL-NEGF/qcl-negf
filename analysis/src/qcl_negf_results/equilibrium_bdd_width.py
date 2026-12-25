@@ -16,7 +16,7 @@ def width_controls(t, *, plan):
     _require(enabled == ("prepare_history" in op) and ("preparation" in t) == (enabled and not plan),
              "BDD width preparation presence")
     if "prepare_metric" in op:
-        _require(enabled and op["prepare_metric"] == "joint" and type(op["prepare_history"]) is int
+        _require(enabled and op["prepare_metric"] in ("joint", "guarded") and type(op["prepare_history"]) is int
                  and op["prepare_history"] > 0, "BDD preparation metric")
     if not enabled:
         return False
@@ -49,6 +49,9 @@ def _check_log(t, steps, depth):
     numbers = {"mu_in", "mu", "Iold", "I", "rP", "residual", "check", "psd"}
     fields = numbers | {"j", "extra", "accepted", "limited", "c", "profile", "raw_U", "U"}
     joint = "prepare_metric" in t["causal"]
+    guarded = t["causal"].get("prepare_metric") == "guarded"
+    if guarded:
+        fields.update(("guard_reference", "guard_proposal"))
     if joint:
         diagnostics = {"wn_thermal", "wp_thermal", "dU", "profile_L1"}
         fields.update(diagnostics)
@@ -69,9 +72,20 @@ def _check_log(t, steps, depth):
                  and vector(c, m) and abs(math.fsum(c)-1) <= 1e-10 and math.fsum(map(abs, c)) <= 16+1e-10
                  and (extra and any(c[:-1]) if accepted else c == [0.]*(m-1)+[1.]),
                  "BDD preparation Anderson decision")
+        compared = False
+        if guarded:
+            ref, trial = row["guard_reference"], row["guard_proposal"]
+            if ref == [] and trial == []:
+                _require(not accepted, "BDD preparation guard missing comparison")
+            else:
+                _require(extra and vector(ref, 7) and vector(trial, 7)
+                         and min(ref) >= 0 and min(trial) >= 0
+                         and accepted == all(x <= y for x, y in zip(trial, ref)),
+                         "BDD preparation guard comparison")
+                compared = True
         if "backtracks" in row:
             n = row["backtracks"]
-            _require(type(n) is int and 0 <= n <= 4 and (n == 0 or extra and (accepted or n == 4)),
+            _require(type(n) is int and 0 <= n <= 4 and (n == 0 or extra and (accepted or n == 4 or compared)),
                      "BDD preparation backtracks")
             if accepted and n:
                 # Восстанавливаем веса до делений по c' = (c + e_m)/2.

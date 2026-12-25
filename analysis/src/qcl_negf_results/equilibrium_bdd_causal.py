@@ -253,6 +253,8 @@ def _verify(card, source, step, restart, *, verified_source=None):
             out["result"]["unverified"].append("intermediate_width_updates")
             if "prepare_metric" in t["causal"]:
                 out["result"]["unverified"].append("intermediate_thermal_injection_norms")
+            if t["causal"].get("prepare_metric") == "guarded":
+                out["result"]["unverified"].append("intermediate_guard_thermal_evaluations")
     _require(_document(directory, name)[1] == signature and _document(source, "summary.toml")[1] == digest
              and (restart is None or _document(restart, "summary.toml")[1] == t["previous_sha256"]),
              "BDD causal source changed")

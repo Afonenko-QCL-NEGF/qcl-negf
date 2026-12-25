@@ -334,6 +334,8 @@ end
 с проверкой положительности. История начинается заново при каждом вызове.
 При ненулевой истории `prepare_metric=:joint` включает в метрику Андерсона
 обе тепловые инжекции, потенциал, число и профиль наряду с Γ.
+`prepare_metric=:guarded` строит экстраполяцию по Γ и сравнивает пробную
+и прямую подстановки по семи невязкам на следующем тепловом шаге.
 По умолчанию `prepare_metric=:width` использует только Γ.
 Уточнение, смешивание и свободный шаг требуют отключённой подготовки.
 На квадратуре по умолчанию пять эрмитовых полей записываются без потерь,
@@ -379,9 +381,9 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule,mode,width_mix,area_refine;prepare_metric)
-    if prepare_metric===:joint
+    if prepare_metric!==:width
         hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
-            (:prepare_metric,)) || throw(ArgumentError("Solver lacks joint BDD preparation"))
+            (:prepare_metric,)) || throw(ArgumentError("Solver lacks BDD preparation metric selection"))
     end
     verify_transfer = area_order!=0 && mode===:free
     root = abspath(directory)
@@ -399,8 +401,8 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     if prepare_steps>0
         report["causal"]["prepare_steps"] = prepare_steps
         report["causal"]["prepare_history"] = prepare_history
-        if prepare_metric===:joint
-            report["causal"]["prepare_metric"]="joint"
+        if prepare_metric!==:width
+            report["causal"]["prepare_metric"]=String(prepare_metric)
             options=(;options...,prepare_metric)
         end
     end

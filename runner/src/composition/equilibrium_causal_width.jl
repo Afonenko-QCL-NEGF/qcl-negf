@@ -2,7 +2,7 @@
 # новую историю с обеих fresh-инжекций предыдущего полного шага.
 function _bdd_width_control(steps,depth,order,rule,mode=:neutral,mix=1.,refine=false;prepare_metric=:width)
     steps isa Int && depth isa Int && 0<=depth<=steps &&
-        (prepare_metric===:width || (prepare_metric===:joint && depth>0)) &&
+        (prepare_metric===:width || ((prepare_metric===:joint || prepare_metric===:guarded) && depth>0)) &&
         (steps==0 || (order>0 && rule===:midpoint && mode===:neutral && mix==1. && !refine)) ||
         throw(ArgumentError("invalid BDD width preparation"))
 end
@@ -10,10 +10,10 @@ end
 # Только новая метрика добавляет ключ. Старый формат соответствует :width.
 function _bdd_width_metric(op)
     haskey(op,"prepare_metric") || return :width
-    op["prepare_metric"]=="joint" && get(op,"prepare_history",nothing) isa Int &&
+    op["prepare_metric"] in ("joint","guarded") && get(op,"prepare_history",nothing) isa Int &&
         op["prepare_history"]>0 && haskey(op,"prepare_steps") ||
         throw(ArgumentError("invalid BDD preparation metric"))
-    return :joint
+    return Symbol(op["prepare_metric"])
 end
 
 function _bdd_width_storage(n,q,r,k,z,threads,steps,history)
@@ -32,13 +32,29 @@ end
 
 # При каждом делении c заменяется на (c+e_m)/2. Проверяем предел нормы
 # до первого деления. При отказе сохраняются только веса прямого шага.
-function _bdd_width_backtracks(n,c,extra,accepted)
+function _bdd_width_backtracks(n,c,extra,accepted,compared=false)
     n isa Int && 0<=n<=4 || return false
     n==0 && return true
     extra || return false
-    accepted || return n==4
+    accepted || return compared || n==4
     scale=2^n
     return scale*sum(abs,c[1:end-1])+abs(1+scale*(last(c)-1))<=16+1e-10
+end
+
+# Возвращает true только при фактической проверке двух тепловых подстановок.
+function _bdd_width_guard(row,guarded=haskey(row,"guard_reference"))
+    fields=("guard_reference","guard_proposal")
+    all(k->haskey(row,k)==guarded,fields) &&
+        all(k->!startswith(k,"guard_") || k in fields,keys(row)) ||
+        throw(ArgumentError("unexpected BDD preparation guard fields"))
+    guarded || return false
+    ref,trial=row["guard_reference"],row["guard_proposal"]
+    valid(v)=v isa AbstractVector && all(x->x isa Float64 && isfinite(x) && x>=0,v)
+    valid(ref) && valid(trial) && length(ref)==length(trial) &&
+        (isempty(ref) ? row["accepted"]===false :
+            length(ref)==7 && row["extra"]===true && row["accepted"]===all(trial .<= ref)) ||
+        throw(ArgumentError("invalid BDD preparation guard comparison"))
+    return !isempty(ref)
 end
 
 function _bdd_width_observer(initial)
@@ -54,7 +70,7 @@ function _bdd_width_observer(initial)
         entry=_equilibrium_plain((;row...,profile=copy(out.profile),raw_U=copy(out.U),U=copy(state.U)))
         # У старого Solver нет счётчика. Отсутствие наблюдения отличается от нуля.
         if hasproperty(event,:backtracks)
-            _bdd_width_backtracks(event.backtracks,row.c,row.extra,row.accepted) ||
+            _bdd_width_backtracks(event.backtracks,row.c,row.extra,row.accepted,_bdd_width_guard(entry)) ||
                 throw(ArgumentError("invalid BDD preparation backtracks"))
             entry["backtracks"]=event.backtracks
         end
@@ -67,7 +83,8 @@ end
 
 function _bdd_width_report(t)
     op=t["causal"]
-    joint=_bdd_width_metric(op)===:joint
+    metric=_bdd_width_metric(op)
+    joint=metric!==:width
     enabled=haskey(op,"prepare_steps")
     enabled==haskey(op,"prepare_history")==haskey(t,"preparation") ||
         throw(ArgumentError("missing or unexpected BDD preparation"))
@@ -91,6 +108,7 @@ function _bdd_width_report(t)
         c=row["c"]
         m=max(1,min(j,depth))
         accepted=row["accepted"]
+        compared=_bdd_width_guard(row,metric===:guarded)
         row["j"]===j && row["mu_in"]===mu &&
             all(k->finite(row[k]),("mu","Iold","I","rP","residual","psd","check")) &&
             abs(row["I"]-1)<=1e-10 && row["psd"]>=-1e-10 && 0<=row["check"]<=1e-10 &&
@@ -101,7 +119,7 @@ function _bdd_width_report(t)
             values_ok(c,m) && abs(sum(c)-1)<=1e-10 && sum(abs,c)<=16+1e-10 &&
             all(k->haskey(row,k)==joint,diagnostics) &&
             haskey(row,"backtracks")==counted &&
-            (!counted || _bdd_width_backtracks(row["backtracks"],c,row["extra"],accepted)) &&
+            (!counted || _bdd_width_backtracks(row["backtracks"],c,row["extra"],accepted,compared)) &&
             (accepted ? row["extra"] && any(!iszero,c[1:end-1]) :
                 all(iszero,c[1:end-1]) && last(c)==1.) ||
             throw(ArgumentError("invalid BDD preparation step $j"))
