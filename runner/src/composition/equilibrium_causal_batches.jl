@@ -108,10 +108,10 @@ end
 """
     replay_causal_batches(card, zero, directory; batch=1, workers=Threads.nthreads(:default), block=2, strip=0, cache=:memory, fresh=:reference, observe_strip=identity)
 
-Диагностический повтор двух последних подстановок завершённого нуля
+Диагностический повтор сгущения и первого прямого шага завершённого нуля
 при сохранённых U, μ. Сверяет все шесть полей с исходными хешами без
 их повторной записи. Сохраняет Γ24 по кольцам. Для свободного входа
-перечитывает обе проверенные инжекции из `fine`. Не запускает новое
+перечитывает обе проверенные инжекции из `fine` либо `reclosed`. Не запускает новое
 самосогласование, физический статус остаётся `pending`.
 
 При `0 < strip < n` размер полосы указан в энергетических ячейках.
@@ -142,6 +142,21 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
         plan["versions"]==_bdd_versions() && plan["versions"]["tree_verified"] ||
         throw(ArgumentError("incomplete or incompatible causal zero"))
     prepared,fine,free = map(k->_bdd_batch_row(root,index,plan,k),("prepared","fine","free"))
+    origin = haskey(plan["zero"],"reclose_steps") ? "reclosed" : "fine"
+    source = origin=="fine" ? fine : _bdd_batch_row(root,index,plan,origin)
+    if origin=="reclosed"
+        source["previous_sha256"]==index["summaries"]["fine"] &&
+            source["causal"]["prepare_metric"]=="root" &&
+            source["causal"]["prepare_steps"]==plan["zero"]["reclose_steps"] &&
+            source["nodes"]==fine["nodes"] && source["rule"]==fine["rule"] &&
+            get(source,"radial",nothing)==get(fine,"radial",nothing) &&
+            _bdd_width_report(source) || throw(ArgumentError("changed BDD batch reclosure"))
+    end
+    plan["zero"]["stages"]["free"]["previous"]==origin &&
+        free["previous_sha256"]==index["summaries"][origin] &&
+        free["used_mu"]==free["fresh_mu"]==source["fresh_mu"] &&
+        all(k->free["mode_files"]["bdd_used_"*k]==source["mode_files"]["bdd_fresh_"*k],
+            ("n","p","U")) || throw(ArgumentError("changed BDD batch free source"))
     axes = _bdd_batch_plan(plan,free,batch,workers,block;cache)
     strip isa Int && 0<=strip<axes.n || throw(ArgumentError("invalid BDD strip width"))
     fresh in (:reference,:position) && (fresh===:reference || strip>0) ||
@@ -175,7 +190,7 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
         anchors = String[]
         strips = Dict{String,Any}("tile"=>strip)
         rows = Dict{String,Any}()
-        for (src,dst,row) in (("prepared","fine",fine),("fine","free",free))
+        for (src,dst,row) in (("prepared","fine",fine),(origin,"free",free))
             _bdd_match_plan(report,row)
             prior = _bdd_causal_restart(joinpath(root,src),deepcopy(row))
             row["previous_sha256"]==index["summaries"][src] || error("changed batch predecessor")
@@ -218,7 +233,7 @@ function replay_causal_batches(card,zero,directory;batch=1,workers=Threads.nthre
             rows[dst] = Dict("sha256"=>digests,"seconds"=>timed.time,
                 "previous_sha256"=>row["previous_sha256"],"summary_sha256"=>index["summaries"][dst])
             for name in ("bdd_fresh_n","bdd_fresh_p")
-                t = refine ? prepared : fine
+                t = refine ? prepared : source
                 _linked_file_digest(joinpath(root,src,name*".bin"))==t["mode_files"][name]["sha256"] ||
                     error("changed batch source")
             end

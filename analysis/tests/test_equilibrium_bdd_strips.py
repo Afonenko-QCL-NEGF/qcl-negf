@@ -40,6 +40,8 @@ def test_strip_receipt(tmp_path, monkeypatch, endian, dtype):
     docs = {(dest, "summary.toml"): (record, "c"*64), (zero, "summary.toml"): ({"summaries": {"prepared": ""}}, "a"*64),
             (zero, "check.toml"): ({"versions": record["versions"]}, "b"*64)}
     monkeypatch.setattr(batches, "_document", lambda *key: docs[key])
+    monkeypatch.setattr(batches, "_batch_route", lambda *_: ())
+    monkeypatch.setattr(batches, "_sources", lambda *_: None)
     monkeypatch.setattr(batches, "_index", lambda *args, **kw: True)
     monkeypatch.setattr(batches, "_resources", lambda *_: None)
     monkeypatch.setattr(batches, "_generation", lambda root, stage, *args: direct[stage])

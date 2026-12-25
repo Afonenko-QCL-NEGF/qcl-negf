@@ -13,14 +13,16 @@ from .equilibrium_bdd_blocks import HermitianBlocks, verify_transfer
 from .equilibrium_bdd_causal_direct import causal_direct
 from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import _digest, identical
+from .equilibrium_bdd_frozen import verify_frozen
 from .equilibrium_bdd_measurement import _array
+from .equilibrium_bdd_root import root_arrays
 from .equilibrium_bdd_storage import verify_plan_storage
 from .equilibrium_bdd_width import width_controls
 
 _SCHEMA = "qcl-bdd-causal/v1"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
          "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "radial",
-         "currents", "preparation", "transfer")
+         "currents", "preparation", "transfer", "frozen")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -73,6 +75,20 @@ def _header(t, src, digest, *, plan):
              "BDD causal versions")
     op = t["causal"]
     fields = {"subdivisions", "mode", "interpolation"}
+    compare = "compare_refinement" in op
+    _require(("frozen" in t) == (compare and not plan), "BDD frozen refinement presence")
+    if compare:
+        fields.add("compare_refinement")
+        _require(op["compare_refinement"] is True and op.get("area_refine") is True,
+                 "BDD frozen refinement controls")
+        if not plan:
+            f = t["frozen"]
+            shape = (t["dimensions"]["cells"],)
+            delta = _values(f["fine"], shape)-_values(f["coarse"], shape)
+            _require(set(f) == {"mu", "U", "fine", "coarse", "L1"} and type(f["mu"]) is float
+                     and math.isfinite(f["mu"]) and type(f["L1"]) is float and f["L1"] >= 0
+                     and abs(math.fsum(map(abs, delta))-f["L1"]) <= 1e-12, "BDD frozen refinement")
+            _values(f["U"], shape)
     if width_controls(t, plan=plan):
         fields.update(("prepare_steps", "prepare_history"))
         if "prepare_metric" in op:
@@ -159,6 +175,8 @@ def _arrays(root, t):
     data = {key: load(key, (z, k), "Float64") for key in ("T", "D", "I", "FA")}
     if prepared:
         data["width"] = load("width", (n*q, r*(r+1)//2, k), "Float64")
+    if t["causal"].get("prepare_metric") == "root":
+        root_arrays(t, used, fresh, data)
     return used, fresh, data
 
 
@@ -191,6 +209,10 @@ def _previous(root, t, src, digest):
                  and earlier["causal"].get("area_stencil") == t["causal"].get("area_stencil"),
                  "BDD causal changed quadrature options")
     inputs, state, _ = _arrays(root, earlier)
+    if "frozen" in t:
+        f = t["frozen"]
+        _require(identical(f["mu"], earlier["fresh_mu"]) and np.array_equal(f["U"], state["U"]),
+                 "BDD frozen refinement state")
     if "preparation" in t:
         p = t["preparation"]
         _require(identical(p["initial_mu"], earlier["fresh_mu"]) and np.array_equal(p["initial_U"], state["U"]),
@@ -224,6 +246,8 @@ def _verify(card, source, step, restart, *, verified_source=None):
         out["radial"] = t["radial"]
     if not planned:
         used, fresh, data = _arrays(step, t)
+        if "frozen" in t:
+            out["frozen"] = t["frozen"]
         if "transfer" in t:
             out["transfer"] = t["transfer"]
         if "preparation" in t:
@@ -249,9 +273,13 @@ def _verify(card, source, step, restart, *, verified_source=None):
         measure = _measure(src["configuration"], src["passport"])
         out.update(checked_arrays=len(t["mode_files"]), used_mu_E0=t["used_mu"],
                    result=causal_direct(src, t, measure, files, state, used, fresh, data))
+        if "frozen" in t:
+            out["result"]["frozen"] = verify_frozen(src, t, measure, files, state)
         if "preparation" in t:
             out["result"]["unverified"].append("intermediate_width_updates")
-            if "prepare_metric" in t["causal"]:
+            if t["causal"].get("prepare_metric") == "root":
+                out["result"]["unverified"].append("intermediate_root_sources_and_rejected_trials")
+            elif "prepare_metric" in t["causal"]:
                 out["result"]["unverified"].append("intermediate_thermal_injection_norms")
             if t["causal"].get("prepare_metric") == "guarded":
                 out["result"]["unverified"].append("intermediate_guard_thermal_evaluations")

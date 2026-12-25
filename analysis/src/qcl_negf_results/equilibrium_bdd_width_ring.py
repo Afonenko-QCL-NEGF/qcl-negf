@@ -15,7 +15,14 @@ from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_measurement import _array
 
-_GENERATIONS = {"prepared": (24, "base"), "fine": (48, "prepared")}
+_GENERATIONS = {"prepared": (24, "base"), "fine": (48, "prepared"), "reclosed": (48, "fine")}
+
+
+def _seal(root, t):
+    seal, sha = _document(root, "causal.toml")
+    _require(t["causal_sha256"] == sha and identical(seal, {k: t[k] for k in _SEAL if k in t}),
+             "BDD width seal")
+    return sha
 
 
 def _lineage(zero, stage, index, source):
@@ -27,11 +34,28 @@ def _lineage(zero, stage, index, source):
     _match_seed(plan, seed)
     _header(source, seed, seed_sha, plan=False)
     q, previous = _GENERATIONS[stage]
+    steps = plan["zero"].get("reclose_steps", 0)
+    _require(stage != "reclosed" or (type(steps) is int and steps >= 3 and
+             identical(plan["zero"]["prepare_history"], 3)), "BDD width reclosure")
     expected = plan["zero"]["stages"][stage]
     _require(expected["previous"] == previous
-             and identical(expected["options"], _options(stage, q, plan["zero"]["prepare_history"])),
+             and identical(expected["options"], _options(stage, q, plan["zero"]["prepare_history"], steps)),
              "BDD width plan")
     _stage(plan, stage, source, expected, index["summaries"][previous])
+    if stage == "reclosed":
+        prior = safe_path(zero, previous)
+        fine, digest = _document(prior, "summary.toml")
+        _require(digest == source["previous_sha256"], "BDD width reclosure origin")
+        _seal(prior, fine)
+        _require(_lineage(zero, "fine", index, fine) == plan_sha, "BDD width reclosure plan")
+        for key in ("rule", "nodes", "radial", "mode_endian"):
+            _require(identical(fine.get(key), source.get(key)), "BDD width reclosure "+key)
+        initial = source["preparation"]
+        entry = fine["mode_files"]["bdd_fresh_U"]
+        _require(identical(initial["initial_mu"], fine["fresh_mu"]) and entry["element"] == "Float64"
+                 and identical(entry["shape"], [len(initial["initial_U"])]), "BDD width reclosure state")
+        u = _array(prior, "bdd_fresh_U", entry, fine["mode_endian"])
+        _require(np.array_equal(u, initial["initial_U"]), "BDD width reclosure U")
     return plan_sha
 
 
@@ -82,18 +106,17 @@ def verify_width_ring(zero, binary, *, stage, ring, sha256, source_sha256):
     _require(zero.is_dir() and not zero.is_symlink() and path.is_file(), "BDD width paths")
     index, index_sha = _document(zero, "summary.toml")
     root = safe_path(zero, stage)
+    _require(root.is_dir() and index["summaries"].get(stage) == source_sha256, "BDD width generation")
     t, source_sha = _document(root, "summary.toml")
     _require(index["process"] == "completed" and index["stage"] == "replay" and index["replayed"] is True
              and index["seed_status"] == "causal_seed" and index["physical_validation"] == "pending"
-             and index["summaries"][stage] == source_sha256 == source_sha
+             and source_sha256 == source_sha
              and t["previous_sha256"] == index["summaries"][previous], "BDD width generation")
-    seal, seal_sha = _document(root, "causal.toml")
-    _require(t["causal_sha256"] == seal_sha and identical(seal, {k: t[k] for k in _SEAL if k in t}),
-             "BDD width seal")
+    seal_sha = _seal(root, t)
     plan_sha = _lineage(zero, stage, index, t)
     op, dim = t["causal"], t["dimensions"]
     _require(op["area_format"] == "hermitian-v1" and op["mode"] == "neutral" and op["area_rule"] == "midpoint"
-             and len(t["nodes"]) == q and ("prepare_steps" in op) == (stage == "prepared")
+             and len(t["nodes"]) == q and ("prepare_steps" in op) == (stage in ("prepared", "reclosed"))
              and op.get("area_refine", False) is (stage == "fine"), "BDD width measure")
     r, n, rings = dim["rank"], t["rule"]["length"], dim["rings"]
     _require(ring <= rings and t["mode_endian"] in ("little", "big"), "BDD width axes")

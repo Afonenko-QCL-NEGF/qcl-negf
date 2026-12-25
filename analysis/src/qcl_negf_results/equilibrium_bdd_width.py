@@ -7,6 +7,7 @@ import numpy as np
 
 from .equilibrium import _E, _require
 from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_root import root_log
 from .equilibrium_matsubara import _poisson
 
 
@@ -16,7 +17,7 @@ def width_controls(t, *, plan):
     _require(enabled == ("prepare_history" in op) and ("preparation" in t) == (enabled and not plan),
              "BDD width preparation presence")
     if "prepare_metric" in op:
-        _require(enabled and op["prepare_metric"] in ("joint", "guarded") and type(op["prepare_history"]) is int
+        _require(enabled and op["prepare_metric"] in ("joint", "guarded", "root") and type(op["prepare_history"]) is int
                  and op["prepare_history"] > 0, "BDD preparation metric")
     if not enabled:
         return False
@@ -25,7 +26,11 @@ def width_controls(t, *, plan):
              and op.get("mode") == "neutral" and op.get("area_rule") == "midpoint"
              and "area_order" in op and "width_mix" not in op and "area_refine" not in op
              and "previous_sha256" in t, "BDD width preparation controls")
-    if not plan:
+    if op.get("prepare_metric") == "root":
+        _require(depth == 3 and "thermal_scattering" not in op, "BDD root preparation controls")
+        if not plan:
+            root_log(t, steps)
+    elif not plan:
         _check_log(t, steps, depth)
     return True
 

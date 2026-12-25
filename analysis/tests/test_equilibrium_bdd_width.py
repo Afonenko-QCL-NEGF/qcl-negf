@@ -203,3 +203,29 @@ def test_unpack_and_rebuild_lines():
     packed[12, 0, 0] += .001
     with pytest.raises(ValueError, match="Cauchy"):
         area_lines(t, earlier, used)
+
+
+def test_neutral_root_log():
+    t = _preparation()
+    t["causal"]["prepare_metric"] = "root"
+    p = t["preparation"]
+    t["used_mu"] = p["initial_mu"]
+    metrics = dict(wn=1e-4, wp=1e-3, width=1e-4, rP=0., psd=.1, I=1., L1=0., kms=0., jump=0., roots=1)
+    t["metrics"] = metrics
+    row = dict(metrics, mu_in=t["used_mu"], mu=t["used_mu"], direction="initial", j=1, c=[1.], status="continue",
+               profile=[2/3, 1/3], U=[0., 0.], raw_U=[0., 0.], reset=False, halvings=0, area=0.)
+    p["log"] = [dict(row, wp=.01), dict(row, j=2, direction="direct"),
+                dict(row, j=3, status="stalled", direction="stalled", reset=True, halvings=4)]
+    assert width_controls(t, plan=False)
+    for k, v in (("wn", .1), ("wp", .01), ("profile", [.5, .5]), ("raw_U", [0., 1.]), ("U", [.1, -.1]),
+                 ("mu_in", .5), ("roots", 0), ("status", "limit"), ("kms", 1e-6), ("halvings", 5),
+                 ("reset", True), ("direction", "anderson"), ("rP", 1e-6)):
+        bad = deepcopy(t)
+        bad["preparation"]["log"][1][k] = v
+        with pytest.raises(ValueError, match="BDD root"):
+            width_controls(bad, plan=False)
+    for k, v in (("prepare_history", 2), ("thermal_scattering", "real")):
+        bad = deepcopy(t)
+        bad["causal"][k] = v
+        with pytest.raises(ValueError, match="BDD root"):
+            width_controls(bad, plan=False)

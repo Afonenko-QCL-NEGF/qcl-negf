@@ -7,11 +7,12 @@ from pathlib import Path
 
 from .commits import safe_path
 from .equilibrium import _require
-from .equilibrium_bdd_causal_zero import _index, _stage
+from .equilibrium_bdd_causal import _header
+from .equilibrium_bdd_causal_zero import _index, _options, _route, _stage
 from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_measurement import _array
-from .equilibrium_bdd_width_ring import verify_width_ring
+from .equilibrium_bdd_width_ring import _lineage, _seal, verify_width_ring
 
 
 def _resources(plan, axes, env):
@@ -48,9 +49,24 @@ def _resources(plan, axes, env):
              and disk <= env["available_disk_bytes"], "BDD batch budget")
 
 
+def _batch_route(plan):
+    zero = plan["zero"]
+    steps, depth, count = zero.get("reclose_steps", 0), zero["prepare_history"], zero.get("zero_steps", 1)
+    _require(type(depth) is int and depth in (0, 3) and (count != 5 or "mass_storage" in zero)
+             and ("reclose_steps" not in zero or type(steps) is int and steps >= 3 and depth == 3),
+             "BDD batch preparation")
+    route = _route(steps, count)
+    _require(zero["stages"].keys() == {name for name, _, _ in route}, "BDD batch route")
+    for name, prior, positions in route:
+        stage = zero["stages"][name]
+        _require(stage["previous"] == prior and identical(stage["options"], _options(name, positions, depth, steps)),
+                 "BDD batch plan "+name)
+    return route
+
+
 def _generation(root, stage, plan, index, info):
     direct, digest = _document(safe_path(root, stage), "summary.toml")
-    previous = index["summaries"]["prepared" if stage == "fine" else "fine"]
+    previous = index["summaries"][plan["zero"]["stages"][stage]["previous"]]
     _stage(plan, stage, direct, plan["zero"]["stages"][stage], previous)
     _require(info.keys() == {"seconds", "previous_sha256", "summary_sha256", "sha256"}
              and info["summary_sha256"] == digest == index["summaries"][stage]
@@ -59,6 +75,38 @@ def _generation(root, stage, plan, index, info):
     expected = {key: data["sha256"] for key, data in direct["mode_files"].items()}
     _require(len(expected) == 12 and identical(info["sha256"], expected), "BDD batch fields")
     return direct
+
+
+def _free_source(source, free):
+    for key in ("rule", "nodes", "radial", "mode_endian"):
+        _require(identical(source.get(key), free.get(key)), "BDD batch source "+key)
+    _require(type(source["fresh_mu"]) is float and identical(source["fresh_mu"], free["used_mu"])
+             and identical(free["used_mu"], free["fresh_mu"]),
+             "BDD batch source mu")
+    for name in ("n", "p", "U"):
+        old = source["mode_files"]["bdd_fresh_"+name]
+        new = free["mode_files"]["bdd_used_"+name]
+        _digest(old["sha256"])
+        _require(identical(old, new), "BDD batch source "+name)
+
+
+def _sources(root, plan, plan_sha, index, rows):
+    """Γ24 берётся из prepared. У прямого шага обе инжекции из одного последнего поколения."""
+    for stage, row in rows.items():
+        _seal(safe_path(root, stage), row)
+    prior = plan["zero"]["stages"]["free"]["previous"]
+    if prior == "reclosed":
+        folder = safe_path(root, prior)
+        source, digest = _document(folder, "summary.toml")
+        _require(digest == index["summaries"][prior], "BDD batch reclosed summary")
+        _seal(folder, source)
+    else:
+        source = rows["fine"]
+    _require(_lineage(root, prior, index, source) == plan_sha, "BDD batch source plan")
+    seed, seed_sha = _document(safe_path(root, "seed"), "summary.toml")
+    _require(seed_sha == index["summaries"]["seed"], "BDD batch seed")
+    _header(rows["free"], seed, seed_sha, plan=False)
+    _free_source(source, rows["free"])
 
 
 def _strip_stage(root, direct, axes, tile, info):
@@ -100,7 +148,7 @@ def verify_causal_batches(zero, directory):
         record, digest = _document(directory, "summary.toml")
         index, index_sha = _document(zero, "summary.toml")
         plan, plan_sha = _document(zero, "check.toml")
-        _require(_index(zero, index, mass=True), "BDD batch reference")
+        _require(_index(zero, index, mass=True, route=_batch_route(plan)), "BDD batch reference")
         required = {"axes", "environment", "process", "physical_validation", "index_sha256",
                     "plan_sha256", "versions", "gamma24", "stages", "maxrss_bytes"}
         _require(record.keys() - {"strips"} == required
@@ -115,10 +163,11 @@ def verify_causal_batches(zero, directory):
         if "strips" in record:
             strips = record["strips"]
             _require(strips.keys() == {"tile", "fine", "free"}, "BDD strip stages")
-        for stage, info in stages.items():
-            direct = _generation(zero, stage, plan, index, info)
-            if "strips" in record:
-                _strip_stage(safe_path(zero, stage), direct, record["axes"], strips["tile"], strips[stage])
+        rows = {name: _generation(zero, name, plan, index, info) for name, info in stages.items()}
+        _sources(zero, plan, plan_sha, index, rows)
+        if "strips" in record:
+            for name, direct in rows.items():
+                _strip_stage(safe_path(zero, name), direct, record["axes"], strips["tile"], strips[name])
         rings = record["gamma24"]
         _require(isinstance(rings, list) and len(rings) == record["axes"]["nk"], "BDD batch rings")
         for k, expected in enumerate(rings, 1):

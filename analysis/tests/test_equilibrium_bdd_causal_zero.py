@@ -89,7 +89,7 @@ def _publish(root, value, name="summary.toml"):
     return sample._sha(raw)
 
 
-def _plan(single, depth=0):
+def _plan(single, depth=0, *, reclose=False):
     p = deepcopy(single)
     p["versions"] = dict(core_revision="1"*40, core_git_tree_sha1="2"*40, tree_verified=True,
                          julia="1.13.4", runner=p["source_identity"]["runner"])
@@ -99,20 +99,28 @@ def _plan(single, depth=0):
                safety_margin_bytes=2**33//20, additional_safe_bytes=2**33-2**33//20)
     ram, disk = env["required_memory_bytes"], env["required_disk_bytes"]
     stages = {}
-    for name, old, order in (("centre", "", 0), ("base", "centre", 12), ("prepared", "base", 12),
-                             ("fine", "prepared", 24), ("free", "fine", 24), ("replay", "fine", 24)):
+    route = [("centre", "", 0), ("base", "centre", 12), ("prepared", "base", 12), ("fine", "prepared", 24)]
+    if reclose:
+        route.append(("reclosed", "fine", 24))
+    origin = route[-1][0]
+    for name, old, order in (*route, ("free", origin, 24), ("replay", origin, 24)):
+        prepare = name in ("prepared", "reclosed")
         options = dict(subdivisions=2, interpolation="hermite5", limiter="continuous", area_order=order,
                        area_rule="midpoint" if order else "gauss", area_stencil=7 if order else 5,
                        area_refine=name == "fine", packed_area=order > 0, thermal_scattering="direct",
-                       mode="free" if old == "fine" else "neutral", prepare_steps=6 if name == "prepared" else 0,
-                       prepare_history=depth if name == "prepared" else 0)
+                       mode="free" if old == origin else "neutral", prepare_steps=6 if prepare else 0,
+                       prepare_history=depth if prepare else 0)
+        if reclose and prepare:
+            options.update(prepare_metric="root")
+        if reclose and name == "fine":
+            options.update(compare_refinement=True)
         layout = dict(dimensions=p["dimensions"], working_nodes=882, pad=6)
         op = dict(interpolation="hermite5")
         if order:
             op.update(area_format="hermitian-v1", area_order=order)
-        if name == "prepared":
+        if prepare:
             op.update(prepare_steps=6, prepare_history=depth)
-        if old == "fine":
+        if old == origin:
             op.update(verify_transfer=True)
         spec = dict(p, causal=op, environment=dict(field_storage=dict(flow_buffers=0)))
         storage = _causal_storage(spec, layout, 2, 1)
@@ -124,6 +132,8 @@ def _plan(single, depth=0):
         disk += stage["disk_bytes"]
     p["zero"] = dict(prepare_history=depth, required_memory_bytes=ram, required_disk_bytes=disk,
                      stages=stages, physical_validation="pending")
+    if reclose:
+        p["zero"]["reclose_steps"] = 6
     return p
 
 
@@ -139,18 +149,20 @@ def _with_mass(plan):
     return p
 
 
-def _mass(path):
+def _mass(path, causal="a"*64, mismatch=0.):
     matrices = {}
     values = dict(node=.6, inner=.6, left=.15, right=.25, coarse_inner=.6, coarse_left=.15, coarse_right=.25)
     for key, value in values.items():
         raw = np.repeat((value*np.eye(3))[:, :, None], 2, axis=2).astype("<c16").tobytes(order="F")
         (path/(key+".bin")).write_bytes(raw)
         matrices[key] = dict(element="ComplexF64", shape=[3, 3, 2], sha256=sample._sha(raw))
-    rows = [dict(k=k, limited=0, radius=2., mismatch=0., window=.4, spectral=0., closure=0.,
-                 quadrature=0., uncertainty=0., minimum_psd=.15, reason="ok") for k in (1, 2)]
+    reason = "operator" if mismatch else "ok"
+    rows = [dict(k=k, limited=0, radius=2., mismatch=mismatch, window=.4, spectral=0., closure=0.,
+                 quadrature=0., uncertainty=0., minimum_psd=.15, reason=reason) for k in (1, 2)]
     report = dict(kind="causal-midpoint-mass-v1", source_positions=48, positions=48,
-                  origin=-1., step=.125/48, bound=4., reason="ok", status="conditional", rows=rows)
-    return _publish(path, dict(causal_sha256="a"*64, mode_endian="little", physical_validation="pending",
+                  origin=-1., step=.125/48, bound=4., reason=reason,
+                  status="unresolved" if mismatch else "conditional", rows=rows)
+    return _publish(path, dict(causal_sha256=causal, mode_endian="little", physical_validation="pending",
                                matrices=matrices, report=report))
 
 
@@ -248,6 +260,9 @@ def test_zero_budget_cli(exported, plans, tmp_path, monkeypatch, capsys):
     report = _cli(monkeypatch, capsys, "verify-bdd-causal-zero", card, tmp_path)
     assert report["process"] == "stopped" and report["seed_status"] == "zero_budget"
     assert not report["stages"] and not report["replayed"] and report["free_steps"] == 0
+    _publish(tmp_path, _five_plan(plan), "check.toml")
+    stopped = zero.verify_causal_zero(card, tmp_path)
+    assert stopped["zero_steps"] == 5 and stopped["free_steps"] == 0 and stopped["stages"] == {}
     for bad in (dict(index, replayed=False), dict(index, stage="centre"), dict(index, process="started"),
                 dict(index, mass_sha256="b"*64), dict(index, seed_status="blocked_zero"),
                 dict(index, seed_status="causal_seed"), dict(index, summaries=dict(seed="a"*64))):
@@ -331,4 +346,149 @@ def test_zero_route_and_replay(exported, plans, tmp_path, monkeypatch):
     del index["mass_sha256"]
     _publish(tmp_path, index)
     with pytest.raises(ValueError, match="unexpected mass"):
+        zero.verify_causal_zero(card, tmp_path)
+
+
+def _five_plan(plan):
+    p = _with_mass(plan)
+    z = p["zero"]
+    z["zero_steps"] = 5
+    free = z["stages"]["free"]
+    previous = "free"
+    for name in ("free2", "free3", "free4", "free5"):
+        z["stages"][name] = dict(deepcopy(free), previous=previous)
+        z["required_disk_bytes"] += free["disk_bytes"]+z["mass_storage"]["disk_bytes"]
+        previous = name
+    return p
+
+
+@pytest.mark.parametrize("reclose", [False, True])
+def test_five_step_plan(plans, tmp_path, reclose):
+    card, _, p = plans
+    plan = _five_plan(_plan(p, 3, reclose=reclose))
+
+    def read(data):
+        _publish(tmp_path, data, "check.toml")
+        return verify_bdd_plan(card, tmp_path/"check.toml")["storage"]["zero"]
+
+    assert read(plan) == plan["zero"]
+    assert zero._route(6, 5)[4:] == (("reclosed", "fine", 48), ("free", "reclosed", 48),
+                                     ("free2", "free", 48), ("free3", "free2", 48),
+                                     ("free4", "free3", 48), ("free5", "free4", 48),
+                                     ("replay", "reclosed", 48))
+    for n in (False, True, 0, 1, 2, 4, 5., 6):
+        with pytest.raises(ValueError, match="BDD zero"):
+            read(dict(plan, zero=dict(plan["zero"], zero_steps=n)))
+    for field in ("mass_storage", "zero_steps"):
+        bad = deepcopy(plan)
+        del bad["zero"][field]
+        with pytest.raises(ValueError, match="BDD zero"):
+            read(bad)
+    bad = deepcopy(plan)
+    bad["zero"]["required_disk_bytes"] -= 4*bad["zero"]["mass_storage"]["disk_bytes"]
+    with pytest.raises(ValueError, match="BDD zero stages or resources"):
+        read(bad)
+    for name, previous in (("free4", "free"), ("replay", "free5")):
+        bad = deepcopy(plan)
+        bad["zero"]["stages"][name]["previous"] = previous
+        with pytest.raises(ValueError, match="BDD zero stages or resources"):
+            read(bad)
+
+
+def test_five_step_drift(exported, plans, tmp_path, monkeypatch):
+    card, _, index = _seed(exported, plans, tmp_path, stopped=False)
+    plan = _five_plan(_plan(plans[-1], 3, reclose=True))
+    _publish(tmp_path, plan, "check.toml")
+    index.update(process="completed", stage="replay", replayed=True, first_failure="pending",
+                 extra_failures={}, extra_mass_sha256={})
+    rows = {}
+    for j, (name, prior, _) in enumerate(zero._route(6, 5)):
+        stage = plan["zero"]["stages"][name]
+        folder = tmp_path/name
+        folder.mkdir()
+        row = dict(causal=zero._controls(stage["options"]), versions=plan["versions"], toolchain=plan["toolchain"],
+                   environment=dict(field_storage=stage["storage"], required_memory_bytes=stage["memory_bytes"],
+                                    required_disk_bytes=stage["disk_bytes"]), fresh_mu=.125)
+        if prior:
+            row["previous_sha256"] = index["summaries"][prior]
+        files = row["mode_files"] = {}
+        for key in ("U", "n", "p"):
+            files["bdd_fresh_"+key] = dict(sha256=sample._sha((key+str(j)).encode()))
+        if row["causal"]["mode"] == "free":
+            for key in ("U", "n", "p"):
+                files["bdd_used_"+key] = rows[prior]["mode_files"]["bdd_fresh_"+key]
+            row.update(metrics=dict(I=1.+(1e-8 if name == "free3" else 0.), L1=0., kms=0., psd=0., rP=0., roots=0),
+                       transfer=dict(passed=name != "free5"), used_mu=.125, discrete_stationary=False,
+                       causal_sha256=sample._sha(name.encode()), currents={}, mode_endian="little",
+                       rule=dict(step=.125, first=-8, length=1764))
+            if name == "replay":
+                row = deepcopy(rows["free"])
+            (folder/"mass").mkdir()
+            mass_sha = _mass(folder/"mass", row["causal_sha256"], mismatch=1e-8 if name == "free4" else 0.)
+            if name in ("free", "replay"):
+                index["mass_sha256"] = mass_sha
+            else:
+                index["extra_mass_sha256"][name] = mass_sha
+                index["extra_failures"][name] = {"free3": "direct_number", "free5": "transfer"}.get(name, "pending")
+        rows[name] = row
+        index["summaries"][name] = _publish(folder, row)
+    _publish(tmp_path, index)
+    calls = []
+
+    # Подменяем только тяжёлую проверку уравнений. Индекс, файлы
+    # спектральной массы и контроль предшественника читаются с диска.
+    def step(card, source, directory, restart, *, verified_source):
+        calls.append((directory.name, restart.name if restart else ""))
+        row, digest = zero._document(directory, "summary.toml")
+        metrics = row.get("metrics", {})
+        metrics.pop("roots", None)
+        return dict(summary_sha256=digest, result=dict(metrics=metrics), transfer=row.get("transfer"))
+
+    monkeypatch.setattr(zero, "_verify", step)
+    result = zero.verify_causal_zero(card, tmp_path)
+    assert calls == [(name, prior) for name, prior, _ in zero._route(6, 5)]
+    assert result["diagnostic_only"] and result["free_steps"] == 5 and result["replayed"]
+    assert result["first_failure"] == "pending" and result["chain_first_failure"] == "direct_number"
+    assert result["chain_first_failure_step"] == 3 and result["chain_failure_agrees"]
+    assert result["chain_first_mass_failure_step"] == 4 and result["chain_first_mass_failure"] == "operator"
+    assert result["steps"][-1]["independent_failure"] == "transfer"
+    assert all(s["mass"]["matrices_per_run"] == 7 for s in result["steps"])
+    cached = dict(continuation=result["seed"], summary_sha256=index["summaries"]["seed"])
+    monkeypatch.setattr(zero, "verify_equilibrium", lambda *_: cached)
+    for key in ("extra_failures", "extra_mass_sha256"):
+        bad = deepcopy(index)
+        del bad[key]
+        _publish(tmp_path, bad)
+        with pytest.raises(ValueError, match=key):
+            zero.verify_causal_zero(card, tmp_path)
+        for name in ("free", "free2"):
+            bad = deepcopy(index)
+            bad[key][name] = bad[key].pop("free4")
+            _publish(tmp_path, bad)
+            with pytest.raises(ValueError, match="extra steps"):
+                zero.verify_causal_zero(card, tmp_path)
+    for key, value, reason in (("extra_mass_sha256", index["mass_sha256"], "mass free3"),
+                               ("extra_failures", "pending", "failure free3")):
+        bad = deepcopy(index)
+        bad[key]["free3"] = value
+        _publish(tmp_path, bad)
+        with pytest.raises(ValueError, match=reason):
+            zero.verify_causal_zero(card, tmp_path)
+    for key in ("roots", "fresh_mu", "used_mu", "U", "n", "p", "previous_sha256"):
+        bad = deepcopy(rows["free5"])
+        if key == "roots":
+            bad["metrics"][key] = 1
+        elif key in ("U", "n", "p"):
+            bad["mode_files"]["bdd_used_"+key]["sha256"] = "0"*64
+        else:
+            bad[key] = "0"*64 if key == "previous_sha256" else .25
+        changed = deepcopy(index)
+        changed["summaries"]["free5"] = _publish(tmp_path/"free5", bad)
+        _publish(tmp_path, changed)
+        with pytest.raises(ValueError, match="generation|chemical potential|free input"):
+            zero.verify_causal_zero(card, tmp_path)
+    _publish(tmp_path/"free5", rows["free5"])
+    _publish(tmp_path, index)
+    (tmp_path/"free4"/"mass"/"left.bin").write_bytes(bytes(16*9*2))
+    with pytest.raises(ValueError, match="SHA-256 left"):
         zero.verify_causal_zero(card, tmp_path)

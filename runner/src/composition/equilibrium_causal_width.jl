@@ -1,8 +1,10 @@
+include("equilibrium_causal_root.jl")
+
 # Подготовка принадлежит одной подстановке. Следующий вызов начинает
 # новую историю с обеих fresh-инжекций предыдущего полного шага.
 function _bdd_width_control(steps,depth,order,rule,mode=:neutral,mix=1.,refine=false;prepare_metric=:width)
     steps isa Int && depth isa Int && 0<=depth<=steps &&
-        (prepare_metric===:width || ((prepare_metric===:joint || prepare_metric===:guarded) && depth>0)) &&
+        (prepare_metric===:width || (prepare_metric===:root && depth==3) || ((prepare_metric===:joint || prepare_metric===:guarded) && depth>0)) &&
         (steps==0 || (order>0 && rule===:midpoint && mode===:neutral && mix==1. && !refine)) ||
         throw(ArgumentError("invalid BDD width preparation"))
 end
@@ -10,7 +12,7 @@ end
 # Только новая метрика добавляет ключ. Старый формат соответствует :width.
 function _bdd_width_metric(op)
     haskey(op,"prepare_metric") || return :width
-    op["prepare_metric"] in ("joint","guarded") && get(op,"prepare_history",nothing) isa Int &&
+    op["prepare_metric"] in ("joint","guarded","root") && get(op,"prepare_history",nothing) isa Int &&
         op["prepare_history"]>0 && haskey(op,"prepare_steps") ||
         throw(ArgumentError("invalid BDD preparation metric"))
     return Symbol(op["prepare_metric"])
@@ -93,6 +95,7 @@ function _bdd_width_report(t)
     p=t["preparation"]
     cfg=t["configuration"]
     z=sum(cfg["cells"])
+    metric===:root && return _bdd_root_report(t,steps,depth,z)
     points=t["rule"]["length"]*length(t["nodes"])*cfg["rings"]
     finite(x)=x isa Float64 && isfinite(x)
     values_ok(a,n)=a isa AbstractVector && length(a)==n && all(finite,a)

@@ -35,7 +35,9 @@ def test_lineage(exported, plans, tmp_path):
         width._lineage(tmp_path, "fine", index, t)
 
 
-@pytest.mark.parametrize(("stage", "q", "endian"), [("prepared", 24, "little"), ("fine", 48, "big")])
+@pytest.mark.parametrize(("stage", "q", "endian"), [
+    ("prepared", 24, "little"), ("fine", 48, "big"), ("reclosed", 48, "little"),
+])
 def test_width(tmp_path, stage, q, endian, monkeypatch):
     # Проверка большого плана и геометрии вынесена в test_lineage.
     monkeypatch.setattr(width, "_lineage", lambda *_: "d"*64)
@@ -52,7 +54,7 @@ def test_width(tmp_path, stage, q, endian, monkeypatch):
         (root/(name+".bin")).write_bytes(raw)
         files[name] = {"element": "Float64", "shape": list(shape), "sha256": sample._sha(raw)}
     op = {"area_format": "hermitian-v1", "mode": "neutral", "area_rule": "midpoint"}
-    op.update({"prepare_steps": 6} if stage == "prepared" else {"area_refine": True})
+    op.update({"area_refine": True} if stage == "fine" else {"prepare_steps": 6})
     seal = {"mode_files": files, "causal": op, "rule": {"length": 3}, "mode_endian": endian,
             "nodes": list(range(q)), "previous_sha256": "a"*64, "identities": {}}
     passport = {"device_sha256": "f"*64, "study_sha256": "2"*64,
@@ -60,7 +62,7 @@ def test_width(tmp_path, stage, q, endian, monkeypatch):
     t = dict(seal, input_sha256="e"*64, dimensions={"rank": 2, "rings": 2}, passport=passport,
              causal_sha256=_publish(root, seal, "causal.toml"))
     source = _publish(root, t)
-    summaries = {"base": "a"*64, "prepared": "a"*64, stage: source}
+    summaries = {"base": "a"*64, "prepared": "a"*64, "fine": "a"*64, stage: source}
     index = {"process": "completed", "stage": "replay", "replayed": True, "seed_status": "causal_seed",
              "physical_validation": "pending", "summaries": summaries}
     _publish(tmp_path, index)

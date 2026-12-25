@@ -581,4 +581,26 @@ end
         @test_throws ArgumentError storage.records()
     end
 end
+
+@testset "Повторный корень после удвоения меры" begin
+    route=Runner._zero_route(3,5)
+    @test length(route)==7 && route[3].options.prepare_metric===:root
+    @test route[4].options.area_refine && !route[5].options.area_refine
+    @test route[5].options.prepare_metric===:root && route[5].options.prepare_steps==5
+    @test route[5].prior=="fine" && route[6].prior==route[7].prior=="reclosed"
+    @test route[6].options==route[7].options && route[6].options.mode===:free
+    @test length(Runner._zero_route(3))==6
+    for (depth,steps,source) in ((0,0,"fine"),(3,6,"reclosed"))
+        chain=Runner._zero_route(depth,steps,5)
+        tail=chain[end-5:end]
+        @test map(s->s.name,tail)==("free","free2","free3","free4","free5","replay")
+        @test map(s->s.prior,tail)==(source,"free","free2","free3","free4",source)
+        @test all(s->s.options==route[end].options,tail)
+    end
+    @test_throws ArgumentError Runner._zero_route(3,6,true)
+    @test_throws ArgumentError Runner._zero_route(3,6,4)
+    @test_throws ArgumentError Runner._zero_route(0,5)
+    @test_throws ArgumentError Runner._zero_route(3,2)
+    @test_throws ArgumentError Runner._bdd_width_control(3,2,2,:midpoint;prepare_metric=:root)
+end
 end
