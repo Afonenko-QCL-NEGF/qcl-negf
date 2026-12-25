@@ -2,7 +2,7 @@ module EquilibriumCausalTransportTests
 using Test, TOML
 import QCLNEGFRunner as R
 
-@testset "Компактный вход GL2 только для прямого рестарта" begin
+@testset "Компактный вход GL2 для прямого шага и повторного корня" begin
     mktempdir() do directory
         root, parent = mkdir(joinpath(directory,"compact")),mkdir(joinpath(directory,"full"))
         t = Dict{String,Any}(k=>Dict() for k in ("identities","source_identity","versions",
@@ -15,8 +15,8 @@ import QCLNEGFRunner as R
         n = 65
         t["rule"] = Dict("length"=>n)
         t["causal"] = Dict{String,Any}("mode"=>"neutral","subdivisions"=>2,"interpolation"=>"hermite5",
-            "area_order"=>2,"area_format"=>"hermitian-v1")
-        nodes = R.LinkedCore.linked_bdd_causal_nodes(2)
+            "area_order"=>2,"area_format"=>"hermitian-v1","area_rule"=>"midpoint","area_stencil"=>7)
+        nodes = R.LinkedCore.linked_bdd_causal_nodes(2;area_rule=:midpoint)
         radial = (;order=2,nodes=[[.1,.4],[.2,.9]],weights=[.5,.5],faces=[0.,.5,1.])
         t["nodes"],t["radial"] = R._equilibrium_plain(nodes),R._equilibrium_plain(radial)
         expected = deepcopy(t)
@@ -52,6 +52,25 @@ import QCLNEGFRunner as R
             @test compact.get(name,j,k)==full.get(name,j,k)
         end
         @test_throws ArgumentError compact.get(:n,1,1)
+        repeat_root=deepcopy(expected)
+        delete!(repeat_root["causal"],"verify_transfer")
+        merge!(repeat_root["causal"],Dict("mode"=>"neutral","prepare_metric"=>"root",
+            "prepare_history"=>3,"prepare_steps"=>6))
+        cold=readback(sha,repeat_root)
+        @test cold.mu==full.mu && cold.U==full.U && cold.radial==full.radial
+        @test cold.order==full.order && cold.area_rule===:midpoint && cold.area_stencil==7
+        for key in (:fresh_n,:fresh_p), j in 1:4, k in (0,1,2)
+            @test cold.get(key,j,k)==full.get(key,j,k)
+        end
+        @test_throws ArgumentError cold.get(:p,1,1)
+        for (key,value) in (("prepare_metric","width"),("prepare_metric","guarded"),("prepare_history",2),
+                ("prepare_steps",2),("prepare_steps",6.),("area_rule","gauss"),("width_mix",.5),
+                ("area_refine",true),("compare_refinement",true),("thermal_scattering","real"),
+                ("verify_transfer",true),("mode","free"),("area_order",4))
+            changed=deepcopy(repeat_root)
+            changed["causal"][key]=value
+            @test_throws ArgumentError readback(sha,changed)
+        end
         @test_throws ArgumentError R._bdd_causal_restart(root,expected)
         @test_throws ArgumentError R._bdd_causal_restart(nothing,expected;transport_sha256=sha)
         for bad in (repeat("0",64),uppercase(sha),sha*"\n",sha[2:end],true)

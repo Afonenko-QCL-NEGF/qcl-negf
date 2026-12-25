@@ -157,9 +157,17 @@ function _bdd_transport_check(receipt,t,report)
         receipt["verified_arrays"]==length(t["mode_files"]) ||
         throw(ArgumentError("different BDD transport origin"))
     want = report["causal"]
-    get(want,"mode",nothing)=="free" && !haskey(want,"area_refine") &&
-        !haskey(want,"prepare_steps") && !haskey(want,"prepare_history") && !haskey(want,"prepare_metric") ||
-        throw(ArgumentError("BDD transport requires a direct free step"))
+    # Обе ветви читают только свежие n,p,U и μ. Корень строит Γ заново
+    # с пустой историей. Ни одна разность со старым входом не переносится.
+    free = get(want,"mode",nothing)=="free" && !haskey(want,"prepare_steps") &&
+        !haskey(want,"prepare_history") && !haskey(want,"prepare_metric")
+    root = get(want,"mode",nothing)=="neutral" && get(want,"prepare_metric",nothing)=="root" &&
+        get(want,"prepare_history",nothing)===3 && get(want,"prepare_steps",nothing) isa Int &&
+        want["prepare_steps"]>=3 && get(want,"area_rule",nothing)=="midpoint" &&
+        !haskey(want,"verify_transfer")
+    (free || root) && !haskey(want,"area_refine") && !haskey(want,"compare_refinement") &&
+        !haskey(want,"thermal_scattering") ||
+        throw(ArgumentError("BDD transport requires a direct free step or a fresh root solve"))
     for row in (t,report)
         op = row["causal"]
         get(op,"area_format",nothing)=="hermitian-v1" && !haskey(op,"width_mix") &&
@@ -359,8 +367,9 @@ end
 На свободной квадратуре сверяется вход полевого Дайсона при V=0.
 Для компактного рестарта укажите в `transport_sha256` внешний SHA-256
 квитанции `transport.toml` от проверенного полного предшественника.
-Допускается только `mode=:free` на той же упакованной мере GL2 без
-смешивания. По умолчанию требуются все массивы предшественника.
+На той же упакованной мере GL2 без смешивания допускаются `mode=:free`
+и повторный корень `mode=:neutral, prepare_metric=:root` с новой историей.
+По умолчанию требуются все массивы предшественника.
 При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
 """
@@ -380,7 +389,8 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         prepare_steps,prepare_history,prepare_metric=:width,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
     if !isnothing(transport_sha256)
         _bdd_transport_hash(transport_sha256) && restart isa AbstractString &&
-            mode===:free && packed_area===true && area_order isa Int && area_order>0 && width_mix===1. ||
+            (mode===:free || (mode===:neutral && prepare_metric===:root)) &&
+            packed_area===true && area_order isa Int && area_order>0 && width_mix===1. ||
             throw(ArgumentError("invalid BDD transport controls"))
     end
     mass && !(mode===:free && area_order===24 && area_rule===:midpoint && area_stencil===7) &&
