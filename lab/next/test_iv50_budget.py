@@ -21,6 +21,38 @@ RETURNS = os.environ.get("QCL_IV50_RETURNS")
 
 
 class StageBudget(unittest.TestCase):
+    def test_fresh_gl2_packet_with_root_and_free(self):
+        def step(prev, mode, **kwargs):
+            options = dict(mode=mode, packed_area=True, area_order=4, area_rule="midpoint",
+                           area_stencil=7, thermal_scattering="direct", **kwargs)
+            return dict(previous=prev, options=options, memory_bytes=5, disk_bytes=3000,
+                        storage=dict(single_matrix=64, area_positions=8))
+
+        stages = dict(
+            fine=step("", "neutral", area_refine=True, compare_refinement=True),
+            reclosed=step("fine", "neutral", prepare_steps=6, prepare_history=3, prepare_metric="root"),
+            free=step("reclosed", "free"),
+        )
+        plan = dict(configuration=dict(cells=[2, 1], bdd_radial_order=2),
+                    environment=dict(required_memory_bytes=6, required_disk_bytes=2),
+                    zero=dict(stages=stages, mass_storage=dict(memory_bytes=4, disk_bytes=3),
+                              required_memory_bytes=9, required_disk_bytes=9005))
+        sizes = ib.stage_budget(plan)
+        payload = 8 * 64 + 8 * 3
+        self.assertEqual(sizes["transport_arrays"], dict(reclosed=payload, free=payload))
+        self.assertEqual(sizes["peak_workspace"], 6005)
+        self.assertEqual(sizes["peak_without_receipts"], 3005 + payload)
+        self.assertEqual(sizes["disk"], 9005)
+        for key, change in (("prepare_metric", "guarded"), ("area_refine", True),
+                            ("width_mix", .5), ("prepare_steps", 2), ("packed_area", False),
+                            ("area_stencil", 5), ("thermal_scattering", "real")):
+            with self.subTest(key=key):
+                dst = dict(stages["reclosed"])
+                dst["options"] = {**dst["options"], key: change}
+                self.assertIsNone(ib._fresh_transport(plan, stages["fine"], dst))
+        plan["configuration"]["bdd_radial_order"] = 4
+        self.assertNotIn("transport_arrays", ib.stage_budget(plan))
+
     def test_free_mass_and_restart_parent(self):
         def step(previous, disk, free=True):
             return dict(
@@ -154,18 +186,26 @@ class ReturnedPlans(unittest.TestCase):
         cls.plans = [ib.checked_plan(path)[0] for path in cls.files]
 
     def test_runner_and_packed_arrays(self):
+        # У возвратов qc5 и qc11/qc31 разные размеры буферов по потокам.
+        # Оси и поля на диске от числа потоков не зависят.
+        threads = {p["environment"]["julia_threads"] for p in self.plans}
+        self.assertIn(threads, ({2}, {8}), "ожидались четыре плана одной серии на 2 или 8 потоков")
+        ram = {
+            2: (331437669120, 359409535776, 364328722464, 42738695760),
+            8: (340006306176, 368024244768, 383686964064, 45566802832),
+        }[next(iter(threads))]
         expected = (
-            (340006306176, 2634445560568, 175814737920, 22282076160),
-            (368024244768, 2978053968184, 198747095040, 25188433920),
-            (383686964064, 2634445562872, 175814737920, 22282076160),
-            (45566802832, 269051871560, 17940971520, 2340126720),
+            (2634445560568, 175814737920, 22282076160),
+            (2978053968184, 198747095040, 25188433920),
+            (2634445562872, 175814737920, 22282076160),
+            (269051871560, 17940971520, 2340126720),
         )
-        for p, (ram, disk, required_pair, width) in zip(
-            self.plans, expected, strict=True
+        for p, memory, (disk, required_pair, width) in zip(
+            self.plans, ram, expected, strict=True
         ):
             result = ib.budget(p)
             a, d = result["runner"], result["disk_bytes"]
-            self.assertEqual((a["memory"], a["disk"]), (ram, disk))
+            self.assertEqual((a["memory"], a["disk"]), (memory, disk))
             self.assertEqual(d["free_input"], required_pair)
             self.assertEqual(d["free_output"], required_pair)
             self.assertEqual(

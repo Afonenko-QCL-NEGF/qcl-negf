@@ -197,6 +197,34 @@ def replay_data(matrix, q0, q, batch, width):
     }
 
 
+def _fresh_transport(plan, parent, target):
+    """Два упакованных массива и U. Размеры трёх TOML берутся на передаче."""
+    cfg = plan.get("configuration", {})
+    if cfg.get("bdd_radial_order") != 2:
+        return None
+    src, dst = parent["options"], target["options"]
+    same = ("subdivisions", "interpolation", "limiter", "area_order", "area_rule", "area_stencil")
+    if (not src.get("packed_area") or not dst.get("packed_area")
+            or any(src.get(k) != dst.get(k) for k in same)
+            or any(v.get("width_mix", 1) != 1 for v in (src, dst))
+            or dst.get("area_refine") or dst.get("compare_refinement")
+            or dst.get("thermal_scattering") != "direct"):
+        return None
+    root = (dst["mode"] == "neutral" and dst.get("prepare_metric") == "root"
+            and dst.get("prepare_history") == 3 and dst.get("prepare_steps", 0) >= 3
+            and dst.get("area_rule") == "midpoint")
+    free = dst["mode"] == "free" and not dst.get("prepare_steps")
+    if not (root or free):
+        return None
+    s = parent["storage"]
+    positions = s["area_positions"]
+    require(positions == 2 * src["area_order"] > 0, "позиции входа")
+    require(s["single_matrix"] == target["storage"]["single_matrix"], "размер входа")
+    # single_matrix — одна комплексная матрица. Каждая из двух
+    # эрмитовых инжекций хранится в половинном числе байтов.
+    return positions * s["single_matrix"] + 8 * sum(cfg["cells"])
+
+
 def stage_budget(plan):
     """Файлы Runner и рабочий диск для шага из сохранённого предшественника.
 
@@ -237,6 +265,19 @@ def stage_budget(plan):
             workspace[key] += sizes[parent]["disk"]
     runner["workspace_by_stage"] = workspace
     runner["peak_workspace"] = max(workspace.values())
+    compact = workspace.copy()
+    payloads = {}
+    for key, stage in stages.items():
+        parent = stage["previous"]
+        if parent:
+            data = _fresh_transport(plan, stages[parent], stage)
+            if data is not None:
+                payloads[key] = data
+                compact[key] += data - sizes[parent]["disk"]
+    if payloads:
+        runner["transport_arrays"] = payloads
+        runner["workspace_without_receipts"] = compact
+        runner["peak_without_receipts"] = max(compact.values())
     return runner
 
 
