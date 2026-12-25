@@ -171,6 +171,7 @@ def recommend(hosts, rows, samples, reserve, stale):
         observed_ram = max((v[3] for v in observed), default=0)
         observed_disk = max((v[4] for v in observed), default=0)
         usage = [v[2] for v in observed if v[2] is not None]
+        memory = allocation.memory_budget(host, node, reserve)
         over_budget = any(
             observed_ram > r["memory_mib"] or observed_disk > r["disk_mib"] * 1024
             for r in pending
@@ -179,14 +180,12 @@ def recommend(hosts, rows, samples, reserve, stale):
             not stale
             and not node.get("flags")
             and not over_budget
-            and reserve is not None
+            and memory is not None
             and all(
                 node.get(k) is not None
                 for k in (
                     "free_slot_cpus",
-                    "free_slot_mib",
                     "free_slot_disk_kib",
-                    "vm_available_mib",
                     "disk_available_kib",
                 )
             )
@@ -194,8 +193,7 @@ def recommend(hosts, rows, samples, reserve, stale):
             bound = min(
                 len(pending),
                 node["free_slot_cpus"] // cpus,
-                min(node["free_slot_mib"], max(0, node["vm_available_mib"] - reserve))
-                // ram,
+                memory // ram,
                 min(node["disk_available_kib"], node["free_slot_disk_kib"])
                 // (1024 * disk),
             )
@@ -359,7 +357,13 @@ def report(
             alerts.append("stale_probe")
         if node.get("mapping_ok") is False or node.get("storage_ok") is False:
             alerts.append("storage_error")
-        if node.get("vm_total_mib", float("inf")) < node.get("advertised_mib", 0):
+        if allocation.uses_slot_memory(host):
+            # Guest memory may differ from the scheduler's budget. Retain the
+            # diagnostic in the report without blocking placement on the pool.
+            guest, total = node.get("vm_total_mib"), node.get("advertised_mib")
+            if type(guest) is int and type(total) is int:
+                node["memory_overadvertised"] = guest < total
+        elif node.get("vm_total_mib", float("inf")) < node.get("advertised_mib", 0):
             alerts.append("memory_overadvertised")
         if node.get("free_slot_disk_kib") == 0 or node.get("disk_available_kib") == 0:
             alerts.append("disk_full")
@@ -431,10 +435,15 @@ def compact(result):
             f"{j['job_id']} {j.get('stage', '?')}/{j.get('step', '?')}"
             for j in node["jobs"]
         )
+        memory = (
+            f"RAM слота свободно/всего {number('free_slot_mib')}/{number('advertised_mib')}"
+            if allocation.uses_slot_memory(host)
+            else f"RAM доступно/слот {number('vm_available_mib')}/{number('free_slot_mib')}"
+        )
         lines.append(
             f"{host} CPU {number('reserved_cpus')}/{number('advertised_cpus')} · "
             f"Julia {number('julia_cpu')} · все {number('vm_cpu')} · "
-            f"RAM доступно/слот {number('vm_available_mib')}/{number('free_slot_mib')} МиБ · "
+            f"{memory} МиБ · "
             f"диск доступно/слот {number('disk_available_kib')}/{number('free_slot_disk_kib')} КиБ · {jobs}"
         )
     for f in result["forecast"]:

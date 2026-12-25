@@ -55,24 +55,46 @@ def candidate(row, ad, forecast, samples):
     }
 
 
-def _capacity(node, reserve, disk_reserve, now, max_age, age):
+def uses_slot_memory(host):
+    return host == "qcl-condor"
+
+
+def memory_budget(host, node, reserve):
+    """Return free MiB for both the shared plan and single-cohort estimates."""
+    free = node.get("free_slot_mib")
+    if reserve is None or free is None:
+        return None
+    if uses_slot_memory(host):
+        # Memory already excludes the requests assigned to dynamic slots.
+        total = node.get("advertised_mib")
+        if type(free) is int and type(total) is int and 0 <= free <= total:
+            return free
+        return None
+    available = node.get("vm_available_mib")
+    if available is None:
+        return None
+    return min(free, max(0, available - reserve))
+
+
+def _capacity(host, node, reserve, disk_reserve, now, max_age, age):
     fields = (
         "advertised_cpus",
         "reserved_cpus",
         "free_slot_cpus",
         "advertised_mib",
         "free_slot_mib",
-        "vm_available_mib",
-        "vm_total_mib",
         "disk_available_kib",
         "free_slot_disk_kib",
     )
+    if not uses_slot_memory(host):
+        fields += ("vm_available_mib", "vm_total_mib")
     if any(type(node.get(k)) is not int or node[k] < 0 for k in fields):
+        return None
+    if not uses_slot_memory(host) and node["vm_available_mib"] > node["vm_total_mib"]:
         return None
     if (
         node["advertised_cpus"] != node["reserved_cpus"] + node["free_slot_cpus"]
         or node["free_slot_mib"] > node["advertised_mib"]
-        or node["vm_available_mib"] > node["vm_total_mib"]
         or node.get("vm_cpus", node["advertised_cpus"]) < node["advertised_cpus"]
         or not -5 <= now - node.get("measured_at", 0) <= max_age
         or not -5 <= age + node.get("slot_age_s", max_age + 1) <= max_age
@@ -82,9 +104,7 @@ def _capacity(node, reserve, disk_reserve, now, max_age, age):
         return None
     return {
         "cpus": node["free_slot_cpus"],
-        "memory_mib": max(
-            0, min(node["free_slot_mib"], node["vm_available_mib"] - reserve)
-        ),
+        "memory_mib": memory_budget(host, node, reserve),
         "disk_kib": max(
             0,
             min(
@@ -141,7 +161,7 @@ def plan(
     selected, deferred, remaining = [], [], {}
     if not blocked:
         for host, node in hosts.items():
-            capacity = _capacity(node, reserve, disk_reserve, now, max_age, age)
+            capacity = _capacity(host, node, reserve, disk_reserve, now, max_age, age)
             if capacity is None:
                 blocked.append("unsafe_capacity:" + host)
             else:

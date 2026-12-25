@@ -93,6 +93,67 @@ class Placement(unittest.TestCase):
             self.snapshot, now=self.stamp + age, reserve_mib=500, reserve_disk_mib=2
         )["plan"]
 
+    def field_pair(self, host):
+        self.snapshot["hosts"] = {host: self.node}
+        self.node.update(
+            advertised_cpus=30,
+            free_slot_cpus=30,
+            advertised_mib=55296,
+            free_slot_mib=55296,
+            vm_total_mib=38804,
+            vm_available_mib=33711,
+        )
+        self.snapshot["history"] = []
+        del self.snapshot["ads"][2:]
+        del self.snapshot["design"][2:]
+        for row, ad in zip(self.snapshot["design"], self.snapshot["ads"]):
+            row.update(worker=host, cpus=15, memory_mib=18432, group="pair")
+            ad.update(RequestCpus=15, RequestMemory=18432)
+
+    def test_qcl_condor_uses_parent_slot_memory(self):
+        host = "qcl-condor"
+        self.field_pair(host)
+        result = monitor.report(
+            self.snapshot, now=self.stamp, reserve_mib=500, reserve_disk_mib=2
+        )
+        self.assertTrue(result["hosts"][host]["memory_overadvertised"])
+        self.assertIn("RAM слота свободно/всего 55296/55296", monitor.compact(result))
+        self.assertFalse(result["flags"])
+        self.assertEqual(result["recommendations"][0]["additional_upper_bound"], 2)
+        self.assertEqual(len(result["plan"]["selected"]), 2)
+        self.assertEqual(result["plan"]["remaining"][host]["memory_mib"], 18432)
+
+        # A running request is already deducted from the parent slot.
+        self.snapshot["ads"][0].update(
+            JobStatus=2, NumJobStarts=1, RemoteHost="slot1_1@qcl-condor", step=0
+        )
+        self.node.update(
+            reserved_cpus=15, free_slot_cpus=15, free_slot_mib=36864, vm_available_mib=1
+        )
+        self.assertEqual(self.plan()["remaining"][host]["memory_mib"], 18432)
+        with patch.dict(self.snapshot["ads"][0], MemoryUsage=18433):
+            self.assertIn("running_over_budget:1.0", self.plan()["blocked"])
+        self.node["free_slot_mib"] = 18431
+        self.assertEqual(self.plan()["deferred"][0]["reason"], "memory_mib")
+
+    def test_qcl_condor_requires_fresh_slot_and_disk(self):
+        self.field_pair("qcl-condor")
+        del self.node["vm_available_mib"], self.node["vm_total_mib"]
+        self.assertEqual(len(self.plan()["selected"]), 2)
+        self.assertTrue(self.plan(age=590)["blocked"])
+        with patch.dict(self.node, free_slot_mib=55297):
+            self.assertTrue(self.plan()["blocked"])
+        self.node["disk_available_kib"] = 2048
+        self.assertEqual(self.plan()["deferred"][0]["reason"], "disk_kib")
+
+    def test_qc_retains_guest_memory_limit_and_reserve(self):
+        self.field_pair("QC")
+        self.assertIn("memory_overadvertised:QC", self.plan()["blocked"])
+        self.node.update(vm_total_mib=65536, vm_available_mib=36864)
+        self.assertEqual(len(self.plan()["selected"]), 1)
+        self.assertEqual(self.plan()["remaining"]["QC"]["memory_mib"], 17932)
+        self.assertEqual(self.plan()["deferred"][0]["reason"], "memory_mib")
+
     def test_rss_expression_in_history_and_running_job(self):
         expression = "/Expr(((ResidentSetSize + 1023) / 1024))/"
         past = self.snapshot["history"][1]
