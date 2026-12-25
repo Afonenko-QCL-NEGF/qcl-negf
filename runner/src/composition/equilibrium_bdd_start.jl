@@ -97,6 +97,38 @@ function _bdd_start!(directory,report,q)
     return nothing
 end
 
+function _bdd_check_transfer_row(row)
+    if haskey(row,"occupied_transfer")
+        q = row["occupied_transfer"]
+        row["mode"]=="prepare" && q isa AbstractDict &&
+            Set(keys(q))==Set(["response","thermal_response"]) &&
+            all(a->a isa Float64 && isfinite(a),values(q)) &&
+            row["before"]>1e-14 && -1<=row["amount"]<0 &&
+            q["thermal_response"]>=-1e-10 &&
+            (q["thermal_response"]<=1e-12 || q["thermal_response"]<row["before"]) &&
+            q["response"]>1e-12 && q["response"]>=row["before"] &&
+            abs(row["before"]+row["amount"]*q["response"])<=1e-11 ||
+            throw(ArgumentError("invalid BDD occupied transfer"))
+    end
+    if haskey(row,"halving")
+        h = row["halving"]
+        row["mode"]=="prepare" && row["step"]>1 && h isa AbstractDict &&
+            Set(keys(h))==Set(["fraction","rejected"]) && h["rejected"] isa AbstractVector &&
+            1<=length(h["rejected"])<=8 && h["fraction"]===ldexp(1.,-length(h["rejected"])) ||
+            throw(ArgumentError("invalid BDD trial halving"))
+        for item in h["rejected"]
+            item isa AbstractDict && Set(keys(item))==Set(["before","thermal_response","occupied"]) &&
+                all(a->a isa Float64 && isfinite(a),values(item)) ||
+                throw(ArgumentError("invalid BDD trial record"))
+            err,a,n = item["before"],item["thermal_response"],item["occupied"]
+            abs(err)>1e-14 && min(a,n)>=-1e-10 && (a<=1e-12 || abs(err)>a) &&
+                (err<0 || n<=1e-12 || err>n) ||
+                throw(ArgumentError("rejected feasible BDD trial"))
+        end
+    end
+    return nothing
+end
+
 function _bdd_verify_start(root,t)
     b = t["matsubara"]["continuation"]
     index = joinpath(root,"bdd_start.toml")
@@ -131,6 +163,15 @@ function _bdd_verify_start(root,t)
     end
     if !isempty(get(b,"history",[]))
         row = first(b["history"])
+        foreach(_bdd_check_transfer_row,b["history"])
+        transfer = d["transfer"]
+        haskey(row,"occupied_transfer")==haskey(transfer,"thermal_response") ||
+            throw(ArgumentError("changed BDD initial transfer direction"))
+        if haskey(row,"occupied_transfer")
+            !b["resume"] && transfer["response"]==d["direct_number"] &&
+                all(transfer[k]==v for (k,v) in row["occupied_transfer"]) ||
+                throw(ArgumentError("changed BDD initial occupied response"))
+        end
         row["step"]==1 && row["mode"]==d["mode"] &&
             all(row[k]==v for (k,v) in d["errors"]) &&
             all(row[k]==d["transfer"][k] for k in ("before","amount")) ||

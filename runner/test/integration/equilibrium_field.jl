@@ -521,6 +521,31 @@ end
 end
 
 
+@testset "Допустимость полного переноса и деления шага" begin
+    occ = Dict("thermal_response"=>.3,"response"=>2.)
+    row = Dict{String,Any}("step"=>1,"mode"=>"prepare","before"=>1.,"amount"=>-.5,
+        "occupied_transfer"=>occ)
+    test = Runner._bdd_check_transfer_row
+    @test isnothing(test(row))
+    for (key,value) in (("mode","free"),("mode","replay"),("before",-1.),("amount",.5))
+        @test_throws ArgumentError test(merge(row,Dict(key=>value)))
+    end
+    occ["thermal_response"]=1.
+    @test_throws ArgumentError test(row)
+    occ["thermal_response"]=.3
+    bad = Dict("before"=>2.,"thermal_response"=>.2,"occupied"=>1.5)
+    cuts = row["halving"] = Dict{String,Any}("fraction"=>.25,"rejected"=>[bad,copy(bad)])
+    @test_throws ArgumentError test(row)
+    row["step"]=2
+    @test isnothing(test(row))
+    bad["occupied"]=2.
+    @test_throws ArgumentError test(row)
+    bad["before"]=-1.
+    @test isnothing(test(row))
+    cuts["fraction"]=.5
+    @test_throws ArgumentError test(row)
+end
+
 @testset "Переданное состояние нуля и первое измерение поля" begin
     function example(source)
         resume = source===:prepared

@@ -6,7 +6,24 @@ from test_equilibrium_bdd_decision import _batch, _report
 
 from qcl_negf_results.equilibrium_bdd_decision import decide_field
 from qcl_negf_results.equilibrium_bdd_record import _hash
-from qcl_negf_results.equilibrium_bdd_start import start_keys
+from qcl_negf_results.equilibrium_bdd_start import _ERRORS, _first_row, start_keys
+
+
+def test_first_occupied_transfer():
+    errs = dict.fromkeys(_ERRORS, .02)
+    occ = dict(response=2., thermal_response=.5)
+    transfer = dict(occ, before=1., amount=-.5)
+    row = dict(errs, step=1, mode="prepare", occupied_transfer=occ, before=1., amount=-.5)
+    f = dict(resume=False, history=[row])
+    d = dict(step=1, mode="prepare", transfer=transfer, direct_number=2., errors=errs)
+    _first_row(f, d)
+    for bad in (dict(d, direct_number=2.01), dict(d, transfer=dict(transfer, thermal_response=.51)),
+                dict(d, transfer=dict(transfer, thermal_response=1.))):
+        with pytest.raises(ValueError):
+            _first_row(f, bad)
+    row["halving"] = {}
+    with pytest.raises(ValueError):
+        _first_row(f, d)
 
 
 def _seal(t):

@@ -75,10 +75,21 @@ def _header(t):
 
 def _first_row(f, d):
     e, transfer = d["errors"], d["transfer"]
-    _require(isinstance(e, dict) and e.keys() == _ERRORS
-             and isinstance(transfer, dict) and transfer.keys() == {"amount", "response", "before"},
-             "BDD first map details")
     row = f["history"][0]
+    required = {"amount", "response", "before"}
+    if "occupied_transfer" in row:
+        required.add("thermal_response")
+    _require(isinstance(e, dict) and e.keys() == _ERRORS
+             and isinstance(transfer, dict) and transfer.keys() == required and "halving" not in row,
+             "BDD first map details")
+    if "occupied_transfer" in row:
+        thermal, response = transfer["thermal_response"], transfer["response"]
+        _require(type(thermal) is float and np.isfinite(thermal) and thermal >= -_LIMIT
+                 and not f["resume"] and transfer["before"] > 1e-14
+                 and (thermal <= 1e-12 or thermal < transfer["before"])
+                 and identical(response, d["direct_number"])
+                 and identical(row["occupied_transfer"], dict(thermal_response=thermal, response=response)),
+                 "BDD initial occupied response")
     for key in ("step", "mode"):
         _require(identical(row[key], d[key]), "BDD first map "+key)
     for group, names in ((e, _ERRORS), (transfer, ("before", "amount"))):

@@ -276,6 +276,7 @@ function _bdd_continue!(report,point,chain,thermal,out,directory,observe,t,initi
     get(z,:radial_order,nothing)===get(b,"radial_order",nothing) || error("changed BDD field measure")
     b["lower"] = _bdd_lower!(files,directory,z.lower)
     merge!(b,_equilibrium_plain((;z.rule,z.shift,z.voltage,z.status,z.history,z.free_count)))
+    foreach(_bdd_check_transfer_row,b["history"])
     b["voltage_mV"] = z.voltage*1e3*thermal.energy_eV
     if z.status===:causal_seed
         lower_only && isnothing(initial) && !b["checkpoint"] && z.lower.passed && isempty(z.history) ||

@@ -58,6 +58,39 @@ def test_predictor_reset_and_stall():
     assert field_history(*args)["steps"] == 50
 
 
+def test_occupied_transfer_and_shorter_trial():
+    rows = [_predict(1, 1, False, False), _predict(2, 1, False, False),
+            _predict(3, 2, False, False), _row(4)]
+    rows[0].update(occupied_transfer=dict(response=2., thermal_response=.4), before=1.,
+                   amount=-.5, direct_number=1.)
+    bad = dict(before=1.5, thermal_response=.75, occupied=1.)
+    rows[1].update(halving=dict(fraction=.25, rejected=[bad, dict(bad, before=-1.)]))
+    args = _field(rows)
+    assert field_history(*args)["steps"] == 4
+    for i, key, value in ((0, "halving", rows[1]["halving"]), (0, "amount", -.4),
+                          (0, "direct_number", .997), (0, "occupied_transfer", dict(response=2., thermal_response=1.)),
+                          (1, "halving", dict(fraction=.5, rejected=[])),
+                          (1, "halving", dict(fraction=.25, rejected=[bad])),
+                          (1, "halving", dict(fraction=.5, rejected=[dict(bad, occupied=2.)])),
+                          (1, "halving", dict(fraction=2.**-9, rejected=[bad]*9)),
+                          (2, "prediction", _predict(3, 3, False, False)["prediction"])):
+        broken = copy.deepcopy(args)
+        broken[0]["history"][i][key] = value
+        with pytest.raises(ValueError):
+            field_history(*broken)
+
+
+def test_shorter_trial_does_not_postpone_refresh():
+    args = _flat()
+    rows = args[0]["history"]
+    rows[29]["halving"] = dict(fraction=.5, rejected=[dict(before=-1., thermal_response=.2, occupied=2.)])
+    rows[29]["prediction"]["coeff"] = [1.]
+    assert field_history(*args)["steps"] == 50
+    rows[30]["prediction"]["refresh"] = False
+    with pytest.raises(ValueError):
+        field_history(*args)
+
+
 @pytest.mark.parametrize(("i", "bad"), [
     (1, dict(coeff=[.5])), (2, dict(joint=True)), (3, dict(clipped=0, amount=1e-5)),
     (8, dict(spectral=.01)), (11, dict(refresh=False)), (12, dict(coeff=[1.])),

@@ -137,7 +137,7 @@ def _joint(defects):
     return earlier > 2e-10 and min(defects[-11:]) >= .9*earlier
 
 
-def _prediction(row, n, nk, defects, joint, refreshed):
+def _prediction(row, n, nk, defects, joint, refreshed, divided=0):
     """Смена производной сбрасывает историю. Проверяем причину раннего перехода."""
     p, step = row["prediction"], row["step"]
     keys = {"refresh", "joint", "spectral", "peak", "coeff", "clipped", "amount"}
@@ -162,7 +162,7 @@ def _prediction(row, n, nk, defects, joint, refreshed):
     _require(set(p) == keys and p["refresh"] is refresh, "BDD prediction or refresh")
     if refresh:
         refreshed = step
-    depth = min(10, step-refreshed+1 if refreshed else step)
+    depth = min(10, step-max(1, refreshed, divided)+1)
     _vector(p["coeff"], depth, "prediction depth")
     _numbers(p, ("spectral", "peak", "amount"))
     _counts(p, "clipped")
@@ -244,13 +244,46 @@ def _values(row, mode, volts, *, initial_step=1):
           "BDD seam power", atol=1e-11)
 
 
+def _capacity(before, thermal):
+    return thermal > 1e-12 and abs(before) <= thermal
+
+
+def _preparation(row, mode):
+    """Границы линейного переноса и журнал деления пробного шага."""
+    if "occupied_transfer" in row:
+        q = row["occupied_transfer"]
+        _require(mode == "prepare" and isinstance(q, dict)
+                 and set(q) == {"response", "thermal_response"}, "BDD occupied transfer")
+        _numbers(q, q)
+        err, change, response = row["before"], row["amount"], q["response"]
+        _require(err > 1e-14 and -1 <= change < 0 and q["thermal_response"] >= -1e-10
+                 and not _capacity(err, q["thermal_response"]) and _capacity(err, response)
+                 and abs(err+change*response) <= 1e-11, "BDD occupied response")
+        _same(row["direct_number"], (1+change)*response, "BDD remaining occupation",
+              atol=1e-10, rtol=1e-10)
+    if "halving" in row:
+        h = row["halving"]
+        _require(mode == "prepare" and row["step"] > 1 and isinstance(h, dict)
+                 and set(h) == {"fraction", "rejected"} and isinstance(h["rejected"], list)
+                 and 1 <= len(h["rejected"]) <= 8 and type(h["fraction"]) is float
+                 and h["fraction"] == 2.**-len(h["rejected"]), "BDD trial halving")
+        for item in h["rejected"]:
+            _require(isinstance(item, dict) and set(item) == {"before", "thermal_response", "occupied"},
+                     "BDD rejected trial")
+            _numbers(item, item)
+            err = item["before"]
+            _require(abs(err) > 1e-14 and min(item["thermal_response"], item["occupied"]) >= -1e-10
+                     and not _capacity(err, item["thermal_response"])
+                     and (err < 0 or not _capacity(err, item["occupied"])), "BDD feasible trial rejected")
+
+
 def field_history(field, cfg, energy_eV):
     """Восстанавливаем оба счётчика с нуля, включая новый отсчёт после рестарта."""
     rows, resume = field["history"], field["resume"]
     n, nk, target = field["rule"]["length"], cfg["rings"], cfg["free_steps"]
     _require(isinstance(rows, list) and 1 <= len(rows) <= cfg["field_steps"], "BDD history")
     free, joint = resume, False
-    count = numerical = refreshed = 0
+    count = numerical = refreshed = divided = 0
     defects = []
     first_imbalance = None
     for step, row in enumerate(rows, 1):
@@ -263,6 +296,12 @@ def field_history(field, cfg, energy_eV):
             _require("flux" in row, "BDD window missing flux")
             _numbers(row, ("flux",))
         _values(row, mode, field["voltage"]*energy_eV)
+        _preparation(row, mode)
+        if "occupied_transfer" in row:
+            keys.add("occupied_transfer")
+        if "halving" in row:
+            keys.add("halving")
+            divided = step
         score = _score(row)
         defects.append(max(row[k] for k in _DEFECTS))
         if mode == "free":
@@ -286,7 +325,7 @@ def field_history(field, cfg, energy_eV):
                 free = True
             else:
                 keys.add("prediction")
-                joint, refreshed = _prediction(row, n, nk, defects, joint, refreshed)
+                joint, refreshed = _prediction(row, n, nk, defects, joint, refreshed, divided)
         _require(set(row) == keys, "BDD row keys")
     status = ("stationary" if count >= target else "drift" if drift else
               "unbalanced" if numerical >= target else "budget")
