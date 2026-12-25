@@ -452,12 +452,23 @@ end
             @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(custom))
         end
         prepared["causal"]["prepare_metric"]="guarded"
+        # Подмена метрики в сводке при старой подписи недопустима.
         step=only(prepared["preparation"]["log"])
         step["guard_reference"]=Float64[]
         step["guard_proposal"]=Float64[]
+        @test Runner._bdd_width_report(prepared)
+        Runner._equilibrium_publish(root,prepared)
+        @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(custom))
+        checked=(;row...,guard_reference=Float64[],guard_proposal=Float64[])
+        observed=Runner._bdd_width_observer(state2)
+        observed.observe((;previous=state2,row=checked,state=warm,backtracks=0,
+            out=(;U=zeros(3),profile=[.4,.4,.2])))
+        current=(;value...,preparation=(;state=warm,log=[checked]))
+        Runner._bdd_causal_save!(prepared,root,current,storage;observations=observed)
         Runner._equilibrium_publish(root,prepared)
         @test Runner._bdd_causal_restart(root,deepcopy(custom)).U==state.fresh.U
-        step["guard_proposal"]=ones(7)
+        only(prepared["preparation"]["log"])["guard_proposal"]=ones(7)
+        @test_throws ArgumentError Runner._bdd_width_report(prepared)
         Runner._equilibrium_publish(root,prepared)
         @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(custom))
         Runner._bdd_causal_save!(custom,root,(;state...,nodes=midpoint),storage)
