@@ -508,6 +508,32 @@ end
     end
 end
 
+@testset "Постепенное заполнение полей и контроль границ файла" begin
+    for packed in (false,true)
+        mktempdir() do root
+            shape=(2,2,3,2,4)
+            storage=Runner._bdd_area_store(root,shape;packed)
+            @test length(readdir(root))==6 && all(iszero∘filesize,readdir(root;join=true))
+            block=fill(ComplexF64(2),shape[1:4])
+            file=joinpath(root,"bdd_fresh_n.bin")
+            size1=length(block)*(packed ? 8 : 16)
+            storage.put(:fresh_n,1,0,block)
+            @test filesize(file)==size1 && storage.get(:fresh_n,1,0)==block
+            previous=Runner._bdd_area_store(root,shape;previous=true,packed)
+            @test_throws ArgumentError previous(:fresh_n,1,0)
+            storage.put(:fresh_n,4,0,block)
+            @test filesize(file)==4size1
+            @test_throws ArgumentError storage.get(:fresh_n,2,1)
+            storage.put(:fresh_n,2,0,block)
+            @test filesize(file)==4size1 && storage.get(:fresh_n,4,0)==block
+            @test_throws ArgumentError storage.records()
+            open(io->write(io,UInt8(0)),file,"a")
+            @test_throws ArgumentError storage.get(:fresh_n,1,0)
+            @test_throws ArgumentError storage.put(:fresh_n,3,0,block)
+        end
+    end
+end
+
 @testset "Все кольца в одной упакованной позиции короче 64 энергий" begin
     mktempdir() do root
         storage = Runner._bdd_area_store(root,(2,2,3,2,4);packed=true)

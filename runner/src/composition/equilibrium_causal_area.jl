@@ -34,19 +34,23 @@ function _bdd_area_store(root,shape;previous=false,mixed=false,packed::Bool=fals
     readable = mixed ? (:n,:p,:fresh_n,:fresh_p) : (:fresh_n,:fresh_p)
     names = previous ? readable : _BDD_AREA_NAMES
     written = Dict(name=>fill(previous,nk,q) for name in names)
+    # На QC расширение сразу до полной длины может приводить к записи
+    # нулей по всему файлу до первой позиции. Отслеживаем конец записи
+    # отдельно от карты покрытия, так как кольца приходят и не по порядку.
+    extent = Dict(name=>(previous ? bytes(name) : 0) for name in names)
     path(name) = joinpath(root,_bdd_area_file(name)*".bin")
     if !previous
         for name in names
             file = path(name)
             (ispath(file) || islink(file)) && throw(ArgumentError("existing BDD area file"))
-            open(io->truncate(io,bytes(name)),file,"w")
+            touch(file)
         end
     end
     function locate(name,j,k)
         name in names && j isa Int && 1<=j<=q && k isa Int && 0<=k<=nk ||
             throw(ArgumentError("invalid BDD area block"))
         file = path(name)
-        isfile(file) && !islink(file) && filesize(file)==bytes(name) ||
+        isfile(file) && !islink(file) && filesize(file)==extent[name] ||
             throw(ArgumentError("malformed BDD area file $name"))
         span = iszero(k) ? (1:nk) : (k:k)
         dims = iszero(k) ? (r,c,n,nk) : (r,c,n)
@@ -78,6 +82,9 @@ function _bdd_area_store(root,shape;previous=false,mixed=false,packed::Bool=fals
                 write(io,a)==16prod(dims) || error("incomplete BDD area write")
             end
         end
+        lastbyte = max(extent[name],offset+sizeof(element(name))*length(a))
+        filesize(file)==lastbyte || error("incomplete BDD area block on disk")
+        extent[name]=lastbyte
         fill!(seen,true)
         return nothing
     end
@@ -85,7 +92,8 @@ function _bdd_area_store(root,shape;previous=false,mixed=false,packed::Bool=fals
         files = Dict{String,Any}()
         for name in names
             file,_,_,_ = locate(name,1,0)
-            all(written[name]) || throw(ArgumentError("missing BDD area block $name"))
+            extent[name]==bytes(name) && all(written[name]) ||
+                throw(ArgumentError("missing BDD area block $name"))
             files[_bdd_area_file(name)] = Dict("sha256"=>_linked_file_digest(file),
                 "shape"=>collect(shape),"element"=>string(element(name)))
         end
