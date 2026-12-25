@@ -36,8 +36,30 @@ class HermitianBlocks:
         return out
 
 
+def _charge(q):
+    fields = {"before", "thermal", "response", "amount", "raw_n", "raw_p", "delta_n", "delta_p"}
+    _require(isinstance(q, dict) and set(q) == fields | {"channel"}
+             and all(type(q[k]) is float and math.isfinite(q[k]) for k in fields)
+             and min(q[k] for k in ("raw_n", "raw_p", "delta_n", "delta_p")) >= 0
+             and q["thermal"] >= -1e-10 and q["before"] >= -1.-1e-10 and abs(q["amount"]) <= 1.,
+             "BDD charge preparation")
+    before = q["before"]
+    if abs(before) <= 1e-14:
+        _require(q["channel"] == "none" and q["response"] == q["amount"] == q["delta_n"] == q["delta_p"] == 0.,
+                 "BDD zero charge correction")
+    else:
+        response = 1.+before if before > 0 else q["thermal"]
+        _require(q["channel"] == ("occupied" if before > 0 else "thermal") and response > 1e-12
+                 and q["response"] == response and q["amount"] == -before/response,
+                 "BDD charge response")
+
+
 def verify_transfer(t, nodes, *, plan):
     requested = "verify_transfer" in t["causal"]
+    charge = "prepare_charge" in t["causal"]
+    if charge:
+        _require(requested and t["causal"]["prepare_charge"] is True and t["causal"]["mode"] == "driven",
+                 "BDD charge preparation mode")
     _require(("transfer" in t) == (requested and not plan), "BDD transfer presence")
     if not requested:
         return
@@ -46,9 +68,13 @@ def verify_transfer(t, nodes, *, plan):
     if plan:
         return
     report = t["transfer"]
-    _require(set(report) == {"stride", "correction", "rows", "passed"}
+    fields = {"stride", "correction", "rows", "passed"}
+    if charge:
+        fields.add("charge")
+        _charge(report.get("charge"))
+    _require(set(report) == fields
              and type(report["stride"]) is int and report["stride"] == t["causal"].get("drive_shift", 0)
-             and report["correction"] is False
+             and report["correction"] is charge
              and isinstance(report["rows"], list) and len(report["rows"]) == len(nodes),
              "BDD transfer axes")
     rule = t["rule"]

@@ -84,6 +84,12 @@ def test_field_flow_and_contacts(sign):
     a = _causal_storage(t, layout, 2, 8)
     d = _causal_storage(dict(t, causal=dict(mode="driven", drive_shift=54*sign)), layout, 2, 8)
     assert d["disk"] == a["disk"]
+    field = dict(mode="driven", drive_shift=54*sign, area_order=4, interpolation="hermite5",
+                 area_format="hermitian-v1", verify_transfer=True)
+    base = dict(t, configuration=dict(t["configuration"], bdd_radial_order=2))
+    raw = _causal_storage(dict(base, causal=field), layout, 2, 8)
+    prep = _causal_storage(dict(base, causal=dict(field, prepare_charge=True)), layout, 2, 8)
+    assert prep["memory"]-raw["memory"] == prep["charge"] > 0 and prep["disk"] == raw["disk"]
     assert d["memory"]-a["memory"] == d["thread_contacts"]-a["thread_contacts"] == 64*540*25*11
 
 
@@ -97,6 +103,13 @@ def test_field_shift_controls_and_restart():
               area_format="hermitian-v1", area_rule="midpoint", limiter="continuous", verify_transfer=True)
     t = dict(causal=op, rule=dict(step=.0625))
     assert _drive(t, src, (1,)) == {"drive_shift", "voltage"}
+    control = dict(op, prepare_charge=True)
+    assert _drive(dict(t, causal=control), src, (1,)) == {"drive_shift", "voltage", "prepare_charge"}
+    _drive_previous(control, op)
+    _drive_previous(op, control)
+    for bad in (False, 1, None):
+        with pytest.raises(ValueError):
+            _drive(dict(t, causal=dict(op, prepare_charge=bad)), src, (1,))
     for key, value in (("drive_shift", 12), ("drive_shift", -6), ("voltage", .75), ("mode", "free"),
                        ("subdivisions", 4), ("area_refine", True), ("verify_transfer", False),
                        ("thermal_scattering", "real"), ("area_rule", "gauss"), ("width_mix", .5)):

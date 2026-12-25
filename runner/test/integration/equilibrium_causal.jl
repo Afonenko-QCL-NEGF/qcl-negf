@@ -21,6 +21,12 @@ end
     zero = Runner._bdd_causal_storage(args...)
     field = Runner._bdd_causal_storage(args...,true)
     @test field.disk==zero.disk
+    prep = Runner._bdd_causal_storage(args...,true,true)
+    @test prep.disk==field.disk && prep.memory-field.memory==prep.charge>0
+    @test_throws ArgumentError Runner._bdd_causal_storage(args...,false,true)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";prepare_charge=true)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";prepare_charge=1)
+    @test_throws ArgumentError Runner._equilibrium_causal_cli(["a","b","c","--prepare-charge","false"])
     @test field.memory-zero.memory==field.thread_contacts-zero.thread_contacts==64*12*4*9*4
     op = Dict{String,Any}("mode"=>"driven","area_format"=>"hermitian-v1","verify_transfer"=>true)
     report = Dict{String,Any}("causal"=>op,"configuration"=>input.cfg,
@@ -29,6 +35,31 @@ end
     initial=(;shift=-6,rule=grid)
     Runner._bdd_drive!(report,initial,2)
     @test op["drive_shift"]===-12 && op["voltage"]===-.75
+    charge=Dict{String,Any}("before"=>.25,"thermal"=>.4,"channel"=>"occupied",
+        "response"=>1.25,"amount"=>-.2,"raw_n"=>.3,"raw_p"=>.6,"delta_n"=>.2,"delta_p"=>.01)
+    tr=Dict{String,Any}("stride"=>-12,"correction"=>true,"charge"=>charge)
+    ready=merge(report,Dict("causal"=>merge(op,Dict("prepare_charge"=>true)),
+        "transfer"=>tr,"metrics"=>Dict("I"=>1.)))
+    @test Runner._bdd_charge_report(ready)
+    @test isnothing(Runner._bdd_drive_previous(ready["causal"],op))
+    @test isnothing(Runner._bdd_drive_previous(op,ready["causal"]))
+    @test_throws ArgumentError Runner._bdd_charge_report(merge(ready,Dict("causal"=>op)))
+    for (field,val) in (("amount"=>-.25),("raw_n"=>NaN),("channel"=>"thermal"),
+            ("extra"=>.1),("thermal"=>-.5),("response"=>1.),("delta_p"=>false))
+        wrong=deepcopy(ready)
+        wrong["transfer"]["charge"][field]=val
+        @test_throws ArgumentError Runner._bdd_charge_report(wrong)
+    end
+    for (before,response,amount,channel) in ((-.2,.4,.5,"thermal"),(0.,0.,0.,"none"))
+        other=deepcopy(ready)
+        merge!(other["transfer"]["charge"],Dict("before"=>before,"response"=>response,
+            "amount"=>amount,"channel"=>channel))
+        if channel=="none"
+            @test_throws ArgumentError Runner._bdd_charge_report(other)
+            merge!(other["transfer"]["charge"],Dict("delta_n"=>0.,"delta_p"=>0.))
+        end
+        @test Runner._bdd_charge_report(other)
+    end
     @test_throws ArgumentError Runner._bdd_drive!(report,(;shift=6,rule=grid),2)
     before=Dict("mode"=>"free","area_format"=>"hermitian-v1")
     @test isnothing(Runner._bdd_drive_previous(before,op))

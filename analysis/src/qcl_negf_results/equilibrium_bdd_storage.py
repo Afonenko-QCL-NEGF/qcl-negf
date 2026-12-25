@@ -132,6 +132,10 @@ def _causal_storage(t, layout, m, threads):
         smooth["transfer"] = 4*matrix+4096*q
         extra += smooth["transfer"]
         disk += 4096*q
+    if t.get("causal", {}).get("prepare_charge"):
+        copies = 1+int(t["configuration"].get("bdd_radial_order", 0) > 1)
+        smooth["charge"] = 2*copies*(n+2*pad)*k*(16*r*r+8*(2*z+1))+2*matrix
+        extra += smooth["charge"]
     if "prepare_steps" in t.get("causal", {}):
         depth, steps = t["causal"]["prepare_history"], t["causal"]["prepare_steps"]
         b = r*(r+1)//2

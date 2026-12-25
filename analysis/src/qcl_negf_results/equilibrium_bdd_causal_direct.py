@@ -1,4 +1,4 @@
-"""Прямое обращение на обеих линиях причинного нуля, без полевой коррекции числа."""
+"""Прямое обращение на обеих линиях, в том числе при полевой подготовке числа."""
 from __future__ import annotations
 
 import math
@@ -76,11 +76,16 @@ def _change(used, fresh, wk):
             for key, (d, x, y) in zip(("wn", "wp", "width"), norms, strict=True)}
 
 
-def _injection(src, measure, q, stride, pad, kt, fresh, green):
+def _sources(src, measure, q, stride, pad, kt, green):
     """Обе подстановки с исходными вершинами, включая обе внешние полосы."""
     vertices = _vertices(src["passport"], src["configuration"], measure, q, kt, stride, source=operator_source(src))
     inputs = {"n": (green["L"], None, 1), "p": (green["P"], None, -1)}
     direct, _, _ = _scatter(q, vertices, pad, inputs, paired=False)
+    return direct
+
+
+def _injection(src, measure, q, stride, pad, kt, fresh, green):
+    direct = _sources(src, measure, q, stride, pad, kt, green)
     peak, tails = {}, {}
     for key in ("n", "p"):
         peak[key] = tails[key] = 0.
@@ -174,17 +179,71 @@ def _one(src, t, measure, files, earlier, used, fresh):
     return terms, metrics, report, inj
 
 
+def _prepared_pair(raw, actual, f, q, wk):
+    """Воспроизвести оба обновления от предыдущего фактического выхода."""
+    fp = f[None, None, :, None]*raw["p"]
+    direction = raw["n"] if q["channel"] == "occupied" else fp
+    step = q["amount"]*direction
+    for name, value in (("n", raw["n"]+step), ("p", raw["p"]-step)):
+        error = _relative(actual[name], value)
+        _require(float(error.max()) <= 1e-13, "BDD charge corrected "+name)
+    return fp, _change(raw, actual, wk)
+
+
+def _charge_sample(src, t, measure, files, earlier, used, j):
+    """Два полных обращения. В пробе fp сохраняем прежнюю Γ в сумме двух источников."""
+    rule, q = t["rule"], t["transfer"]["charge"]
+    _, stride, _, kt = _grid(src, measure)
+    energy = (np.arange(rule["length"])+rule["first"]+rule["phase"])*rule["step"]
+    f = _fermi((energy-t["used_mu"])/kt)
+    raw = dict(used, n=earlier["n"][..., j], p=earlier["p"][..., j])
+    fp, delta = _prepared_pair(raw, used, f, q, measure[3])
+    # Здесь нужны плотность и прямые источники. Итоговые потоки считаются
+    # в основном проходе на фактических исправленных инжекциях.
+    header = {k: v for k, v in t.items() if k != "currents"}
+    terms, _, _, g = _inspect(header, src, files, measure, None, raw, raw)
+    rates = _sources(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
+                     rule["pad"], kt, g)
+    norms = _change(raw, {k: v.transpose(2, 3, 1, 0) for k, v in rates.items()}, measure[3])
+    del rates, g
+    trial = dict(raw, n=fp, p=raw["n"]+(raw["p"]-fp))
+    response = _inspect(header, src, files, measure, None, trial, trial)[0]
+    return dict(direct=float(terms[2].sum()), thermal=float(response[2].sum()),
+                raw_n=norms["wn"], raw_p=norms["wp"], delta_n=delta["wn"], delta_p=delta["wp"])
+
+
+def _charge_check(q, samples, number):
+    def integral(key):
+        return math.fsum(w*row[key] for w, row in samples)
+
+    direct, thermal = integral("direct"), integral("thermal")
+    changes = {key: max(row[key] for w, row in samples)
+               for key in ("raw_n", "raw_p", "delta_n", "delta_p")}
+    for key, value in changes.items():
+        _gap(q[key], value, "charge "+key, _MATRIX)
+    _gap(1.+q["before"], direct, "charge input", _NUMBER)
+    _gap(q["thermal"], thermal, "charge thermal", _NUMBER)
+    response = {"none": 0., "occupied": direct, "thermal": thermal}[q["channel"]]
+    _gap(q["response"], response, "charge response", _NUMBER)
+    _require(abs(number-1.) <= _NUMBER and abs(direct+q["amount"]*response-1.) <= _NUMBER,
+             "BDD prepared direct number")
+    return dict(direct=direct, thermal=thermal, response=response, amount=q["amount"], **changes)
+
+
 def _quadrature(src, t, measure, files, earlier, used, fresh):
     report = area_lines(t, earlier, used)
     report["inverse"] = 0.
     total, limits, injection = None, {}, {}
+    samples = []
     for j, u in enumerate(area_nodes(t)):
         def part(state):
             return {k: a if k == "U" else a[..., j] for k, a in state.items()}
 
         rule = dict(t["rule"], phase=t["rule"]["phase"]+u["phase"])
-        terms, metrics, current, inj = _one(src, dict(t, rule=rule), measure, files, None,
-                                            part(used), part(fresh))
+        row, state = dict(t, rule=rule), part(used)
+        if t["causal"].get("prepare_charge"):
+            samples.append((u["weight"], _charge_sample(src, row, measure, files, earlier, state, j)))
+        terms, metrics, current, inj = _one(src, row, measure, files, None, state, part(fresh))
         if total is None:
             total = np.zeros_like(terms)
         total += u["weight"]*terms
@@ -198,6 +257,8 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
             row = injection.setdefault(group, {})
             for key, value in values.items():
                 row[key] = max(row.get(key, 0.), value)
+    if samples:
+        report["charge"] = _charge_check(t["transfer"]["charge"], samples, float(total[2].sum()))
     return total, limits, report, injection
 
 

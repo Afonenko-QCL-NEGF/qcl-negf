@@ -60,7 +60,7 @@ def _drive(t, src, nodes):
     """Смещение периода в узлах текущей меры. Знак определяет карточка."""
     op = t["causal"]
     if op["mode"] != "driven":
-        _require("drive_shift" not in op and "voltage" not in op, "BDD unexpected drive at zero")
+        _require(not {"drive_shift", "voltage", "prepare_charge"} & op.keys(), "BDD unexpected drive at zero")
         return set()
     cfg, seed = src["configuration"], src["matsubara"]["continuation"]
     shift = cfg["field_stride"]*src["bdd_layout"]["axes"]["contour"]["stride"]
@@ -74,6 +74,9 @@ def _drive(t, src, nodes):
              and type(op.get("drive_shift")) is int and op["drive_shift"] == m*shift
              and type(op.get("voltage")) is float and op["voltage"] == m*shift*t["rule"]["step"]
              and op["voltage"] == seed["voltage"], "BDD driven field shift")
+    if "prepare_charge" in op:
+        _require(op["prepare_charge"] is True, "BDD invalid charge control")
+        return {"drive_shift", "voltage", "prepare_charge"}
     return {"drive_shift", "voltage"}
 
 
@@ -292,7 +295,10 @@ def _verify(card, source, step, restart, *, verified_source=None):
             out["preparation"] = t["preparation"]
         if state is not None and t["causal"]["mode"] in ("free", "driven"):
             _require(identical(state["mu"], t["used_mu"]), "BDD causal free mu")
-            for key in ("U", "n", "p"):
+            # Полевой перенос разрешает только проверяемое перераспределение
+            # обеих инжекций. Входной потенциал остаётся прежним.
+            keys = ("U",) if t["causal"].get("prepare_charge") else ("U", "n", "p")
+            for key in keys:
                 x, y = used[key], state[key]
                 _require(x.shape == y.shape, "BDD causal free axes")
                 if x.ndim == 5:
