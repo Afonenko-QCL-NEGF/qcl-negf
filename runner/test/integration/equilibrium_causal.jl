@@ -51,10 +51,14 @@ end
     for (steps,depth) in ((0,1),(1,2),(-1,0),(1,-1),(true,0),(1,false),(1.,0),(1,1.))
         @test_throws ArgumentError Runner._bdd_width_control(steps,depth,2,:midpoint)
     end
-    for options in ((;mode=:free),(;area_rule=:gauss),(;width_mix=.5),(;area_refine=true))
+    for options in ((;mode=:free),(;area_rule=:gauss),(;width_mix=.5),(;area_refine=true),
+            (;prepare_metric=:joint),(;prepare_metric=:other,prepare_history=1),
+            (;prepare_metric="joint",prepare_history=1))
         base = (;area_order=4,area_rule=:midpoint,prepare_steps=1,interpolation=:hermite5,restart="prev")
         @test_throws ArgumentError Runner.causal_equilibrium_step("","","";base...,options...)
     end
+    @test_throws ArgumentError Runner._equilibrium_causal_cli(["","","","--prepare-metric","joint"])
+    @test Runner._bdd_width_control(2,1,2,:midpoint;prepare_metric=:joint)
     op = Dict{String,Any}("mode"=>"neutral","area_order"=>2,"area_rule"=>"midpoint",
         "area_stencil"=>7,"interpolation"=>"hermite5","prepare_steps"=>1,"prepare_history"=>0)
     prev = Dict("causal"=>Dict("mode"=>"neutral"))
@@ -99,6 +103,33 @@ end
         saved = TOML.parse(sprint(io->TOML.print(io,t)))
         @test [x["backtracks"] for x in saved["preparation"]["log"]]==[0,2,4]
         @test Runner._bdd_width_report(saved)
+        joint=deepcopy(saved)
+        joint["causal"]["prepare_metric"]="joint"
+        @test_throws ArgumentError Runner._bdd_width_report(joint)
+        # При c=(-.5,1.5) получаем u₂=-.5*.5+1.5*.75=.875.
+        for (x,du,v) in zip(joint["preparation"]["log"],(1.,.5,.125),(.5,.875,.9375))
+            merge!(x,Dict("wn_thermal"=>.2,"wp_thermal"=>.1,"dU"=>du,"profile_L1"=>.3))
+            x["U"]=[v,-v]
+        end
+        @test Runner._bdd_width_report(joint)
+        for (key,bad) in (("wn_thermal",NaN),("wp_thermal",-.5),("dU",.25),("profile_L1",-1.),
+                ("U",[.5,-.5]),("raw_U",[1.5,-1.5]))
+            corrupted=deepcopy(joint)
+            corrupted["preparation"]["log"][2][key]=bad
+            @test_throws ArgumentError Runner._bdd_width_report(corrupted)
+        end
+        for key in ("prepare_metric","prepare_history")
+            corrupted=deepcopy(joint)
+            corrupted["causal"][key]=key=="prepare_metric" ? "width" : 0
+            @test_throws ArgumentError Runner._bdd_width_report(corrupted)
+        end
+        for key in ("backtracks","wn_thermal","wp_thermal","dU","profile_L1")
+            corrupted=deepcopy(joint)
+            foreach(x->delete!(x,key),corrupted["preparation"]["log"])
+            @test_throws ArgumentError Runner._bdd_width_report(corrupted)
+        end
+        delete!(joint["causal"],"prepare_metric")
+        @test_throws ArgumentError Runner._bdd_width_report(joint)
         for (j,bad) in ((1,1),(2,true),(2,1.),(2,-1),(2,5),(2,4),(3,2))
             corrupted = deepcopy(saved)
             corrupted["preparation"]["log"][j]["backtracks"]=bad
@@ -348,6 +379,31 @@ end
         state2 = Runner._bdd_causal_restart(root,deepcopy(custom))
         @test state2.area_rule===:midpoint && state2.area_stencil===7
         @test state2.get(:fresh_p,3,2)==fill(ComplexF64(3),2,2,3)
+        prepared=deepcopy(custom)
+        merge!(prepared["causal"],Dict("mode"=>"neutral","prepare_steps"=>1,"prepare_history"=>1,
+            "prepare_metric"=>"joint"))
+        @test Runner._bdd_area_previous(custom,prepared)==2
+        watch=Runner._bdd_width_observer(state2)
+        warm=(;width=ones(12,3,2),mu=-.2,U=state2.U/2)
+        row=(;j=1,mu_in=state2.mu,mu=warm.mu,Iold=.98,I=1.,rP=.2,residual=.03,check=0.,psd=.01,
+            limited=2,c=[1.],extra=false,accepted=false,wn_thermal=.2,wp_thermal=.1,dU=1.,profile_L1=.3)
+        watch.observe((;previous=state2,row,state=warm,backtracks=0,out=(;U=zeros(3),profile=[.4,.4,.2])))
+        value=(;state...,nodes=midpoint,preparation=(;state=warm,log=[row]))
+        Runner._bdd_causal_save!(prepared,root,value,storage;observations=watch)
+        Runner._equilibrium_publish(root,prepared)
+        returned=Runner._bdd_causal_restart(root,deepcopy(custom))
+        @test returned.U==state.fresh.U && returned.mu==state.fresh.mu
+        @test !hasproperty(returned,:preparation)
+        @test returned.get(:fresh_n,2,2)==fill(ComplexF64(2),2,2,3)
+        @test returned.get(:fresh_p,3,2)==fill(ComplexF64(3),2,2,3)
+        for key in ("prepare_metric","prepare_history")
+            bad=deepcopy(prepared)
+            delete!(bad["causal"],key)
+            Runner._equilibrium_publish(root,bad)
+            @test_throws ArgumentError Runner._bdd_causal_restart(root,deepcopy(custom))
+        end
+        Runner._bdd_causal_save!(custom,root,(;state...,nodes=midpoint),storage)
+        Runner._equilibrium_publish(root,custom)
         @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
         marked = deepcopy(custom)
         marked["causal"]["limiter"]="continuous"

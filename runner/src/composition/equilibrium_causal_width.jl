@@ -1,9 +1,19 @@
 # Подготовка принадлежит одной подстановке. Следующий вызов начинает
 # новую историю с обеих fresh-инжекций предыдущего полного шага.
-function _bdd_width_control(steps,depth,order,rule,mode=:neutral,mix=1.,refine=false)
+function _bdd_width_control(steps,depth,order,rule,mode=:neutral,mix=1.,refine=false;prepare_metric=:width)
     steps isa Int && depth isa Int && 0<=depth<=steps &&
+        (prepare_metric===:width || (prepare_metric===:joint && depth>0)) &&
         (steps==0 || (order>0 && rule===:midpoint && mode===:neutral && mix==1. && !refine)) ||
         throw(ArgumentError("invalid BDD width preparation"))
+end
+
+# Только новая метрика добавляет ключ. Старый формат соответствует :width.
+function _bdd_width_metric(op)
+    haskey(op,"prepare_metric") || return :width
+    op["prepare_metric"]=="joint" && get(op,"prepare_history",nothing) isa Int &&
+        op["prepare_history"]>0 && haskey(op,"prepare_steps") ||
+        throw(ArgumentError("invalid BDD preparation metric"))
+    return :joint
 end
 
 function _bdd_width_storage(n,q,r,k,z,threads,steps,history)
@@ -57,6 +67,7 @@ end
 
 function _bdd_width_report(t)
     op=t["causal"]
+    joint=_bdd_width_metric(op)===:joint
     enabled=haskey(op,"prepare_steps")
     enabled==haskey(op,"prepare_history")==haskey(t,"preparation") ||
         throw(ArgumentError("missing or unexpected BDD preparation"))
@@ -73,6 +84,9 @@ function _bdd_width_report(t)
         length(p["log"])==steps && finite(mu) && values_ok(p["initial_U"],z) ||
         throw(ArgumentError("invalid BDD preparation log"))
     counted=haskey(first(p["log"]),"backtracks")
+    diagnostics=("wn_thermal","wp_thermal","dU","profile_L1")
+    u=p["initial_U"]
+    mixed=Vector{Float64}[]
     for (j,row) in enumerate(p["log"])
         c=row["c"]
         m=max(1,min(j,depth))
@@ -85,11 +99,23 @@ function _bdd_width_report(t)
             abs(sum(row["profile"])-row["I"])<=1e-10 && values_ok(row["raw_U"],z) && values_ok(row["U"],z) &&
             accepted isa Bool && row["extra"] isa Bool && (!row["extra"] || m>1) &&
             values_ok(c,m) && abs(sum(c)-1)<=1e-10 && sum(abs,c)<=16+1e-10 &&
+            all(k->haskey(row,k)==joint,diagnostics) &&
             haskey(row,"backtracks")==counted &&
             (!counted || _bdd_width_backtracks(row["backtracks"],c,row["extra"],accepted)) &&
             (accepted ? row["extra"] && any(!iszero,c[1:end-1]) :
                 all(iszero,c[1:end-1]) && last(c)==1.) ||
             throw(ArgumentError("invalid BDD preparation step $j"))
+        if joint
+            counted && all(k->finite(row[k]) && row[k]>=0,diagnostics) &&
+                max(row["wn_thermal"],row["wp_thermal"])<=2+1e-10 &&
+                row["dU"]==maximum(abs,row["raw_U"]-u) ||
+                throw(ArgumentError("invalid joint BDD preparation diagnostics at step $j"))
+            length(mixed)==depth && popfirst!(mixed)
+            push!(mixed,u+.5*(row["raw_U"]-u))
+            u=row["U"]
+            maximum(abs,u-sum(c[i]*mixed[i] for i in 1:m))<=1e-10 ||
+                throw(ArgumentError("changed joint BDD preparation potential at step $j"))
+        end
         mu=row["mu"]
     end
     return true

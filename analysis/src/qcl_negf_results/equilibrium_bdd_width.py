@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .equilibrium import _require
+from .equilibrium import _E, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_matsubara import _poisson
 
@@ -15,6 +15,9 @@ def width_controls(t, *, plan):
     enabled = "prepare_steps" in op
     _require(enabled == ("prepare_history" in op) and ("preparation" in t) == (enabled and not plan),
              "BDD width preparation presence")
+    if "prepare_metric" in op:
+        _require(enabled and op["prepare_metric"] == "joint" and type(op["prepare_history"]) is int
+                 and op["prepare_history"] > 0, "BDD preparation metric")
     if not enabled:
         return False
     steps, depth = op["prepare_steps"], op["prepare_history"]
@@ -45,7 +48,12 @@ def _check_log(t, steps, depth):
     mixed = []
     numbers = {"mu_in", "mu", "Iold", "I", "rP", "residual", "check", "psd"}
     fields = numbers | {"j", "extra", "accepted", "limited", "c", "profile", "raw_U", "U"}
-    if "backtracks" in p["log"][0]:
+    joint = "prepare_metric" in t["causal"]
+    if joint:
+        diagnostics = {"wn_thermal", "wp_thermal", "dU", "profile_L1"}
+        fields.update(diagnostics)
+        numbers.update(diagnostics)
+    if joint or "backtracks" in p["log"][0]:
         fields.add("backtracks")
     for j, row in enumerate(p["log"], 1):
         m = max(1, min(j, depth))
@@ -73,6 +81,15 @@ def _check_log(t, steps, depth):
         _require(np.max(abs(u+delta-row["raw_U"])) <= 1e-10
                  and abs(gauss["r_P"]-row["rP"]) <= 1e-10+gauss["r_P_roundoff_bound"],
                  "BDD preparation Poisson")
+        if joint:
+            # Скачки смещения на физических гранях дают ошибку листа в Кл/м².
+            dose = _E*t["passport"]["sheet_cm2"]*1e4
+            defect = math.fsum(map(abs, gauss["cell_imbalance_C_m2"]))/dose
+            _require(0 <= row["wn_thermal"] <= 2+1e-10 and 0 <= row["wp_thermal"] <= 2+1e-10
+                     and row["dU"] == np.max(abs(row["raw_U"]-u))
+                     and abs(row["dU"]-gauss["delta_U"]) <= 1e-10
+                     and row["profile_L1"] >= 0 and abs(row["profile_L1"]-defect) <= 1e-10,
+                     "BDD joint preparation diagnostics")
         mixed.append(.5*(u+row["raw_U"]))
         expected = np.asarray(c) @ np.asarray(mixed[-m:])
         mu, u = row["mu"], np.array(row["U"])

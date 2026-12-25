@@ -92,6 +92,46 @@ def test_preparation_backtracks():
             width_controls(changed, plan=False)
 
 
+def test_joint_preparation():
+    plan = _plan()
+    op = plan["causal"]
+    op["prepare_metric"] = "joint"
+    assert width_controls(plan, plan=True)
+    for metric, depth in (("width", 2), ("bad", 2), (True, 2), ("joint", 0)):
+        with pytest.raises(ValueError, match="preparation metric"):
+            width_controls(dict(plan, causal=dict(op, prepare_metric=metric, prepare_history=depth)), plan=True)
+    with pytest.raises(ValueError, match="preparation metric"):
+        width_controls(dict(causal={"prepare_metric": "joint"}), plan=True)
+
+    t = _preparation()
+    t["causal"]["prepare_metric"] = "joint"
+    u = np.zeros(2)
+    # Для двух равных ячеек оба стыка дают одинаковую проводимость.
+    # Восстанавливаем лист из входного U явно, без функции чтения журнала.
+    factor = 2*12.*8.8541878128e-12*.2/(1e-9*1.602176634e-19*3e14)
+    for row, n in zip(t["preparation"]["log"], (0, 4, 2)):
+        predicted = [2/3, 1/3]+factor*(u-u[::-1])
+        row.update(wn_thermal=.2, wp_thermal=.3, dU=float(max(abs(row["raw_U"]-u))), backtracks=n,
+                   profile_L1=float(sum(abs(row["profile"]-predicted))))
+        u = np.array(row["U"])
+    assert width_controls(t, plan=False)
+    for k, v in (("wn_thermal", True), ("wp_thermal", 2.5), ("profile_L1", .01),
+                 ("dU", .4), ("wn_thermal", float("nan")), ("wp_thermal", -.1)):
+        changed = deepcopy(t)
+        changed["preparation"]["log"][1][k] = v
+        with pytest.raises(ValueError, match="preparation"):
+            width_controls(changed, plan=False)
+    for key in ("wn_thermal", "wp_thermal", "profile_L1", "dU", "backtracks"):
+        changed = deepcopy(t)
+        for row in changed["preparation"]["log"]:
+            del row[key]
+        with pytest.raises(ValueError, match="preparation step"):
+            width_controls(changed, plan=False)
+    del t["causal"]["prepare_metric"]
+    with pytest.raises(ValueError, match="preparation step"):
+        width_controls(t, plan=False)
+
+
 def test_unpack_and_rebuild_lines():
     packed = np.arange(2*6*3).reshape(2, 6, 3)
     unpacked = unpack_width(packed, 1, 2, 3, 0)

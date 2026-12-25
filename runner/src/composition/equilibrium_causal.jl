@@ -151,7 +151,7 @@ function _bdd_transport_check(receipt,t,report)
         throw(ArgumentError("different BDD transport origin"))
     want = report["causal"]
     get(want,"mode",nothing)=="free" && !haskey(want,"area_refine") &&
-        !haskey(want,"prepare_steps") && !haskey(want,"prepare_history") ||
+        !haskey(want,"prepare_steps") && !haskey(want,"prepare_history") && !haskey(want,"prepare_metric") ||
         throw(ArgumentError("BDD transport requires a direct free step"))
     for row in (t,report)
         op = row["causal"]
@@ -303,7 +303,7 @@ end
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
         width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false,
-        prepare_steps=0, prepare_history=0, packed_area=area_order!=0, restart=nothing,
+        prepare_steps=0, prepare_history=0, prepare_metric=:width, packed_area=area_order!=0, restart=nothing,
         transport_sha256=nothing, check=false)
 
 Выполнить один диагностический шаг при нулевом поле. Нужен прежний вход
@@ -332,6 +332,9 @@ end
 тепловых обновлений Γ и U перед полным шагом. При `prepare_history=0`
 используется среднее с долей 1/2, при положительной глубине — Андерсон
 с проверкой положительности. История начинается заново при каждом вызове.
+При ненулевой истории `prepare_metric=:joint` включает в метрику Андерсона
+обе тепловые инжекции, потенциал, число и профиль наряду с Γ.
+По умолчанию `prepare_metric=:width` использует только Γ.
 Уточнение, смешивание и свободный шаг требуют отключённой подготовки.
 На квадратуре по умолчанию пять эрмитовых полей записываются без потерь,
 `h` остаётся комплексной. Для контроля задайте `packed_area=false`.
@@ -346,16 +349,17 @@ end
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
-        limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0,packed_area::Bool=area_order!=0,
+        limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0,prepare_metric=:width,
+        packed_area::Bool=area_order!=0,
         restart=nothing,transport_sha256=nothing,check::Bool=false)
     return _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,area_rule,
         area_stencil,width_mix,thermal_scattering,limiter,area_refine,prepare_steps,prepare_history,
-        packed_area,restart,transport_sha256,check)
+        prepare_metric,packed_area,restart,transport_sha256,check)
 end
 
 function _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,
         area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,
-        prepare_steps,prepare_history,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
+        prepare_steps,prepare_history,prepare_metric=:width,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
     if !isnothing(transport_sha256)
         _bdd_transport_hash(transport_sha256) && restart isa AbstractString &&
             mode===:free && packed_area===true && area_order isa Int && area_order>0 && width_mix===1. ||
@@ -374,7 +378,11 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         (isnothing(restart) || restart isa AbstractString) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) ||
         throw(ArgumentError("invalid causal BDD controls"))
-    _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule,mode,width_mix,area_refine)
+    _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule,mode,width_mix,area_refine;prepare_metric)
+    if prepare_metric===:joint
+        hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
+            (:prepare_metric,)) || throw(ArgumentError("Solver lacks joint BDD preparation"))
+    end
     verify_transfer = area_order!=0 && mode===:free
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true,
@@ -391,6 +399,10 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     if prepare_steps>0
         report["causal"]["prepare_steps"] = prepare_steps
         report["causal"]["prepare_history"] = prepare_history
+        if prepare_metric===:joint
+            report["causal"]["prepare_metric"]="joint"
+            options=(;options...,prepare_metric)
+        end
     end
     limiter===:continuous && (report["causal"]["limiter"]="continuous")
     thermal_scattering===:real && (report["causal"]["thermal_scattering"]="real")
@@ -448,7 +460,8 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
                 thermal.thermal_energy,thermal.phonon_energy,stride=cfg["field_stride"],
                 electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
                 grid=Symbol(cfg["matsubara_grid"]),restart=state,area_order,area_rule,area_stencil,storage,
-                width_mix,thermal_scattering,limiter,area_refine,prepare_steps,prepare_history,verify_transfer,radial...,options...)
+                width_mix,thermal_scattering,limiter,area_refine,prepare_steps,prepare_history,
+                verify_transfer,radial...,options...)
             get(timed.value,:limiter,:dyadic)===limiter &&
                 get(timed.value.fresh,:limiter,:dyadic)===limiter || error("changed BDD limiter")
             get(timed.value,:thermal_scattering,:direct)===thermal_scattering ||
@@ -494,7 +507,7 @@ function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
         "--area-rule","--area-stencil","--area-refine","--width-mix","--thermal-scattering","--limiter",
-        "--prepare-steps","--prepare-history","--restart","--check"))
+        "--prepare-steps","--prepare-history","--prepare-metric","--restart","--check"))
     haskey(opts,"--area-refine") && opts["--area-refine"]!="true" &&
         throw(ArgumentError("--area-refine only accepts true"))
     check = haskey(opts,"--check")
@@ -507,6 +520,7 @@ function _equilibrium_causal_cli(args)
         width_mix=parse(Float64,get(opts,"--width-mix","1")),
         prepare_steps=parse(Int,get(opts,"--prepare-steps","0")),
         prepare_history=parse(Int,get(opts,"--prepare-history","0")),
+        prepare_metric=Symbol(get(opts,"--prepare-metric","width")),
         limiter=Symbol(get(opts,"--limiter","dyadic")),
         thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)

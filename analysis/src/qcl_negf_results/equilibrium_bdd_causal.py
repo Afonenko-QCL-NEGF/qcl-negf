@@ -75,6 +75,8 @@ def _header(t, src, digest, *, plan):
     fields = {"subdivisions", "mode", "interpolation"}
     if width_controls(t, plan=plan):
         fields.update(("prepare_steps", "prepare_history"))
+        if "prepare_metric" in op:
+            fields.add("prepare_metric")
     if "limiter" in op:
         fields.add("limiter")
     if "thermal_scattering" in op:
@@ -249,6 +251,8 @@ def _verify(card, source, step, restart, *, verified_source=None):
                    result=causal_direct(src, t, measure, files, state, used, fresh, data))
         if "preparation" in t:
             out["result"]["unverified"].append("intermediate_width_updates")
+            if "prepare_metric" in t["causal"]:
+                out["result"]["unverified"].append("intermediate_thermal_injection_norms")
     _require(_document(directory, name)[1] == signature and _document(source, "summary.toml")[1] == digest
              and (restart is None or _document(restart, "summary.toml")[1] == t["previous_sha256"]),
              "BDD causal source changed")

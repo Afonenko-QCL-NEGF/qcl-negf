@@ -98,12 +98,13 @@ function _bdd_area_previous(t,report)
     op,want = t["causal"],report["causal"]
     order,target = get(op,"area_order",0),get(want,"area_order",0)
     for item in (op,want)
+        prepare_metric=_bdd_width_metric(item)
         if haskey(item,"prepare_steps") || haskey(item,"prepare_history")
             get(item,"area_rule","")=="midpoint" && item["mode"]=="neutral" &&
                 order>0 && !haskey(item,"width_mix") && !haskey(item,"area_refine") ||
                 throw(ArgumentError("preparation requires repeated neutral BDD midpoint quadrature"))
             _bdd_width_control(get(item,"prepare_steps",nothing),get(item,"prepare_history",nothing),
-                get(item,"area_order",0),:midpoint)
+                get(item,"area_order",0),:midpoint;prepare_metric)
             item["prepare_steps"]>0 || throw(ArgumentError("unexpected disabled BDD preparation"))
         end
         if haskey(item,"area_refine")
