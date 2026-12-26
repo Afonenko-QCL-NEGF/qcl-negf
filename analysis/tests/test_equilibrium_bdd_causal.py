@@ -3,8 +3,31 @@ import numpy as np
 import pytest
 
 from qcl_negf_results.equilibrium_bdd_causal import _rule
-from qcl_negf_results.equilibrium_bdd_causal_direct import _change, _hat, _line_errors
+from qcl_negf_results.equilibrium_bdd_causal_direct import _change, _hat, _line_errors, _root_search
 from qcl_negf_results.equilibrium_bdd_storage import _causal_storage
+
+
+@pytest.mark.parametrize("mode", ["free", "driven"])
+def test_fixed_mu_search(mode):
+    t = dict(causal=dict(mode=mode), used_mu=0., fresh_mu=0., metrics=dict(roots=0))
+    parent = dict(mu=0.)
+    assert _root_search(t, parent) == dict(status="fixed_mu", iterations=0)
+    for previous in (None, dict(mu=-0.), dict(mu=1.)):
+        with pytest.raises(ValueError, match="free mu"):
+            _root_search(t, previous)
+    with pytest.raises(ValueError, match="free mu"):
+        _root_search(dict(t, fresh_mu=1.), parent)
+    for count in (False, 0., 1):
+        with pytest.raises(ValueError, match="root count"):
+            _root_search(dict(t, metrics=dict(roots=count)), parent)
+
+
+def test_neutral_search_is_only_reported():
+    t = dict(causal=dict(mode="neutral"), metrics=dict(roots=3))
+    assert _root_search(t, None) == dict(status="reported", iterations=3)
+    for count in (True, 0, 21):
+        with pytest.raises(ValueError, match="root count"):
+            _root_search(dict(t, metrics=dict(roots=count)), None)
 
 
 def test_causal_rule_and_storage():

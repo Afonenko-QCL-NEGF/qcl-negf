@@ -9,6 +9,7 @@ from .equilibrium import _require
 from .equilibrium_bdd_area import area_lines, area_nodes
 from .equilibrium_bdd_causal_flow import add_ring, finish_flow, fold_flow, verify_flow, zero_flow
 from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _live_pair, _minimum, _ring
+from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_constrained import constraint_check, constraint_pair, constraint_trace
 from .equilibrium_bdd_direct import _scatter, _split
 from .equilibrium_bdd_kinetic import kinetic_check, kinetic_pair, kinetic_trace
@@ -327,8 +328,28 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
     return total, limits, report, injection
 
 
+def root_iterations(t):
+    """Счётчик итогового шага. Пробы при подготовке источников считаются отдельно."""
+    mode, count = t["causal"]["mode"], t["metrics"]["roots"]
+    _require(type(count) is int and (1 <= count <= 20 if mode == "neutral"
+                                     else mode in ("free", "driven") and count == 0),
+             "BDD causal root count")
+    return count
+
+
+def _root_search(t, earlier):
+    count = root_iterations(t)
+    if count:
+        return dict(status="reported", iterations=count)
+    mu = t["used_mu"]
+    _require(earlier is not None and type(mu) is float
+             and identical(earlier["mu"], mu) and identical(t["fresh_mu"], mu), "BDD causal free mu")
+    return dict(status="fixed_mu", iterations=0)
+
+
 def causal_direct(src, t, measure, files, earlier, used, fresh, data):
     """Из обеих резольвент и двух кинетик заново получить число и подстановку."""
+    search = _root_search(t, earlier)
     evaluate = _quadrature if area_nodes(t) else _one
     terms, metrics, report, inj = evaluate(src, t, measure, files, earlier, used, fresh)
     if "currents" in t:
@@ -345,11 +366,13 @@ def causal_direct(src, t, measure, files, earlier, used, fresh, data):
     for key, value in metrics.items():
         margin = gauss["r_P_roundoff_bound"] if key == "rP" else 0.
         _gap(t["metrics"][key], value, "causal "+key, _MATRIX+margin)
-    if t["causal"]["mode"] == "neutral":
+    unverified = ["external_spectral_mass"]
+    if search["status"] == "reported":
+        unverified.insert(0, "root_iteration_count")
         _require(abs(metrics["I"]-1.) <= _NUMBER and abs(metrics["mean"]) <= _MATRIX
                  and metrics["rP"] <= _MATRIX+gauss["r_P_roundoff_bound"] and metrics["dU"] <= _MATRIX,
                  "BDD causal neutral root")
     return dict(report, metrics=metrics, direct_profile=profile.tolist(), potential_error_E0=potential,
                 measure_errors=errors, T_minus_FA=float((th-fa).sum()), T_minus_FA_L1=float(abs(th-fa).sum()),
                 D_plus_FA_minus_I_L1=float(abs(corr+fa-direct).sum()), injection=inj,
-                unverified=["root_iteration_count", "external_spectral_mass"])
+                root_search=search, unverified=unverified)

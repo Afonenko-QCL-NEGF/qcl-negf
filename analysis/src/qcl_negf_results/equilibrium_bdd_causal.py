@@ -10,7 +10,7 @@ import numpy as np
 from .equilibrium import _EPS, _measure, _require, _same, _values, verify_equilibrium
 from .equilibrium_bdd_area import area_nodes
 from .equilibrium_bdd_blocks import HermitianBlocks, verify_transfer
-from .equilibrium_bdd_causal_direct import causal_direct
+from .equilibrium_bdd_causal_direct import causal_direct, root_iterations
 from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_frozen import verify_frozen
@@ -205,10 +205,10 @@ def _arrays(root, t):
     if potential_factors(t, metrics) is not None:
         _require(t["causal"]["mode"] == "neutral" and "nodes" in t,
                  "BDD potential factors outside neutral quadrature")
-    _require(set(metrics) == _METRICS and type(metrics["roots"]) is int
-             and (1 <= metrics["roots"] <= 20 if t["causal"]["mode"] == "neutral" else metrics["roots"] == 0)
+    _require(set(metrics) == _METRICS
              and all(type(v) is float and math.isfinite(v) for k, v in metrics.items() if k != "roots"),
              "BDD causal metrics")
+    root_iterations(t)
     d = t["dimensions"]
     z, r, k, n = d["cells"], d["rank"], d["rings"], t["rule"]["length"]
     files = t["mode_files"]
@@ -330,7 +330,6 @@ def _verify(card, source, step, restart, *, verified_source=None):
             state = source_input(t, state, used, data.pop("candidate"))
             out["source_preparation"] = t["source_preparation"]
         if state is not None and t["causal"]["mode"] in ("free", "driven"):
-            _require(identical(state["mu"], t["used_mu"]), "BDD causal free mu")
             # Полевой перенос разрешает только проверяемое перераспределение
             # обеих инжекций. Входной потенциал остаётся прежним.
             corrected = any(t["causal"].get(k) for k in ("prepare_charge", "prepare_kinetic", "prepare_constrained"))
