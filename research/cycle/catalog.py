@@ -6,6 +6,7 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 from . import memory, registry
 
@@ -94,15 +95,58 @@ def _import(db, path):
     return count
 
 
+def _superseded_copy(db, item, seen):
+    """Приём заменяет опись той же копии, включая запоздалый локальный обход."""
+    if not item["key"].startswith(("local:", "receipt:")):
+        return False
+    sha = item["metadata"].get("receipt_sha256")
+    if not sha:
+        return False
+    root = Path(item["root"])
+    if item["key"].startswith("local:"):
+        # Обход может начаться как с каталога задания, так и с самого result.
+        sources = [
+            f"receipt:{sha}:{memory.fingerprint(str(folder))}"
+            for folder in (root, root / "result")
+        ]
+        accepted = db.execute(
+            """SELECT 1 FROM catalog_runs WHERE current=1 AND source IN (?,?)
+               AND (seen>=? OR state<>'missing') LIMIT 1""",
+            (*sources, seen),
+        ).fetchone()
+        return accepted is not None
+    parent = root.parent if root.name == "result" else root
+    sources = ["local:" + memory.fingerprint(str(p)) for p in (root, parent)]
+    matches = db.execute(
+        """SELECT id,seen FROM catalog_runs WHERE current=1 AND source IN (?,?)
+           AND json_extract(metadata,'$.receipt_sha256')=?""",
+        (*sources, sha),
+    ).fetchall()
+    if any(stamp > seen for _, stamp in matches):
+        return True
+    db.executemany(
+        "UPDATE catalog_runs SET current=0 WHERE id=?", ((i,) for i, _ in matches)
+    )
+    return False
+
+
 def _register(db, item, seen):
     source = item["key"]
-    sig = memory.fingerprint(item)
     prior = db.execute(
         "SELECT id,signature,seen FROM catalog_runs WHERE source=? AND current=1",
         (source,),
     ).fetchone()
+    if prior and prior[2] > seen:
+        return None
+    if _superseded_copy(db, item, seen):
+        if prior and source.startswith("local:"):
+            # Обход подтвердил замену по старому пути уже принятой копией.
+            db.execute("UPDATE catalog_runs SET current=0 WHERE id=?", (prior[0],))
+        return None
+    sig = memory.fingerprint(item)
     if prior:
-        if prior[1] == sig or prior[2] > seen:
+        if prior[1] == sig:
+            db.execute("UPDATE catalog_runs SET seen=? WHERE id=?", (seen, prior[0]))
             return None
         db.execute("UPDATE catalog_runs SET current=0 WHERE id=?", (prior[0],))
     row = db.execute(
@@ -164,10 +208,20 @@ def sync(db, batch):
             info["as_of"] = datetime.fromtimestamp(stamp, UTC).isoformat()
         else:
             info["pool"] = "superseded"
+    # При попадании в кеш обновляем время только у той же версии описи.
+    seen = batch["seen"]
+    db.executemany(
+        """UPDATE catalog_runs SET seen=? WHERE current=1 AND source=? AND seen<?
+           AND json_extract(metadata,'$.stamp')=?""",
+        (
+            (seen, "local:" + memory.fingerprint(root), seen, version)
+            for root, version in batch.get("unchanged", {}).items()
+        ),
+    )
     for item in batch["items"]:
         if item["key"].startswith("pool:") and "as_of" not in info:
             continue
-        change = _register(db, item, batch["seen"])
+        change = _register(db, item, seen)
         if change:
             info[change] += 1
             info["files"] += len(item["files"])
@@ -187,18 +241,24 @@ def save(path, batch):
         return sync(db, batch)
 
 
-def lookup(path, query="", limit=10, *, job=None, history=False, brief=False):
-    """Номер HTCondor ищем точно, путь, ключ опыта и SHA — как литералы."""
+def validate_lookup(query, limit, job):
     if not 1 <= limit <= 1000:
         raise ValueError("Предел выдачи от 1 до 1000")
     query = query.strip()
-    if job is None and re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,10})?", query):
+    number = r"[0-9]{1,10}(?:\.[0-9]{1,10})?"
+    if job is None and re.fullmatch(number, query):
         job, query = query, ""
+    elif job is not None and not re.fullmatch(number, str(job)):
+        raise ValueError("Нужен номер задания или задания.процесса")
+    return query, job
+
+
+def lookup(path, query="", limit=10, *, job=None, history=False, brief=False):
+    """Номер HTCondor ищем точно, путь, ключ опыта и SHA — как литералы."""
+    query, job = validate_lookup(query, limit, job)
     where, params = [], []
     proc = ""
     if job is not None:
-        if not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,10})?", str(job)):
-            raise ValueError("Нужен номер задания или задания.процесса")
         cluster, _, proc = str(job).partition(".")
         where.append("job=?")
         params.append(int(cluster))

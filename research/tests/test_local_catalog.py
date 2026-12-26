@@ -72,6 +72,17 @@ class LocalCatalogTests(unittest.TestCase):
         )
         self.assertIn("missing", {f["state"] for f in row["files"]})
 
+    def test_receipt_requires_one_observed_hash(self):
+        manifest = self.folder / "receipt"
+        manifest.write_text(f"{'f' * 64}  result/receipt.toml\n")
+        self.assertNotIn("receipt_sha256", self.item()["metadata"])
+        manifest.write_text("")
+        (self.folder / "receipt.toml").write_text("[outputs]\n")
+        (self.folder / r"result\receipt.toml").write_text("# other\n[outputs]\n")
+        row = self.item()
+        self.assertNotIn("receipt_sha256", row["metadata"])
+        self.assertIn("ambiguous receipt", row["metadata"]["incomplete"])
+
     def test_submitted_and_exclusions(self):
         for name in (".hidden", "env", "inputs"):
             directory = self.root / name

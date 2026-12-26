@@ -121,24 +121,36 @@ def output_file(pair, name, *, allow_missing=False):
     return path
 
 
-def verify_outputs(pair, outputs, names):
+def output_stamp(path):
+    stat = path.stat()
+    return stat.st_size, stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns
+
+
+def verify_outputs(pair, outputs, names, *, stamps=None):
     hashes = {}
     for name in names:
-        hashes[name] = digest(output_file(pair, name))
+        path = output_file(pair, name)
+        if stamps is not None:
+            stamp = output_stamp(path)
+        hashes[name] = digest(path)
         if hashes[name] != outputs.get(name):
             raise ValueError(f"Файл не соответствует квитанции: {name}")
+        if stamps is not None:
+            if output_stamp(path) != stamp:
+                raise ValueError(f"Файл изменился во время сверки: {name}")
+            stamps[name] = stamp
     return hashes
 
 
-def compare_summaries(pair, core, *, full=False):
+def compare_summaries(pair, core, *, full=False, stamps=None):
     # Многогигабайтные матрицы читаем только по запросу.
     receipt_file = output_file(pair, "receipt.toml")
     receipt_hash = digest(receipt_file)
     outputs = read(receipt_file)["outputs"]
     names = ("check.toml", "primary/summary.toml", "replay/summary.toml")
-    hashes = verify_outputs(pair, outputs, names)
+    hashes = verify_outputs(pair, outputs, names, stamps=stamps)
     if full:
-        verify_outputs(pair, outputs, outputs.keys() - hashes.keys())
+        verify_outputs(pair, outputs, outputs.keys() - hashes.keys(), stamps=stamps)
     if digest(receipt_file) != receipt_hash:
         raise ValueError("Квитанция изменилась во время проверки")
     docs = [read(pair / n) for n in names]

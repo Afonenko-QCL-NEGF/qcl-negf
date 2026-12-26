@@ -128,18 +128,22 @@ def prepare(db, options, inbox, incoming, offline, *, since=None):
                 batch.update(pool="ok", as_of=stamp)
                 batch["warnings"].extend(warnings)
                 batch["items"].extend(rows)
-    accepted = list(delivery.catalog_entries(inbox))
-    batch["items"].extend(accepted)
-    seen = {str(Path(row["root"]).parent) for row in accepted}
+    # Совпадение с принятыми копиями проверяется в транзакции по пути и SHA.
+    # По прежнему пути уже может лежать другое задание.
+    batch["items"].extend(delivery.catalog_entries(inbox))
+    seen = set()
     roots = list(options.get("roots", []))
     if incoming.is_dir():
         roots.append(incoming)
     known = catalog.local_stamps(db)
+    batch["unchanged"] = {}
     for folder in roots:
         try:
             if not folder.is_dir():
                 raise FileNotFoundError(folder)
-            for item in local_catalog.entries(folder, known):
+            for item in local_catalog.entries(
+                folder, known, unchanged=batch["unchanged"]
+            ):
                 if item["root"] not in seen:
                     seen.add(item["root"])
                     batch["items"].append(item)
@@ -148,7 +152,7 @@ def prepare(db, options, inbox, incoming, offline, *, since=None):
     return batch
 
 
-def reviewed(summary, bundle, spec):
+def reviewed(summary, bundle, spec, *, stamps=None):
     """Только выводы независимого читателя могут заполнить поле physical."""
     root = bundle.resolve()
     program = summary["name"]
@@ -181,9 +185,12 @@ def reviewed(summary, bundle, spec):
         if receipt and origin.get("receipt_sha256") == receipt:
             folder = (root / spec["pair"]).resolve()
             receipt_path = evidence.output_file(folder, "receipt.toml")
+            receipt_stamp = evidence.output_stamp(receipt_path)
             outputs = memory.read(receipt_path)["outputs"]
             if evidence.digest(receipt_path) != receipt:
                 raise ValueError("Квитанция изменилась после сверки")
+            if "receipt.toml" in outputs:
+                raise ValueError("Квитанция не может включать саму себя")
             for name, sha in {"receipt.toml": receipt, **outputs}.items():
                 verified = (
                     name == "receipt.toml"
@@ -195,7 +202,15 @@ def reviewed(summary, bundle, spec):
                 if path is None:
                     size, state = None, "missing"
                 else:
-                    size = path.stat().st_size
+                    stamp = evidence.output_stamp(path)
+                    expected = (
+                        receipt_stamp
+                        if name == "receipt.toml"
+                        else (stamps or {}).get(name)
+                    )
+                    if verified and stamp != expected:
+                        raise ValueError(f"Файл изменился после сверки: {name}")
+                    size = stamp[0]
                 files.append(
                     {
                         "path": name,

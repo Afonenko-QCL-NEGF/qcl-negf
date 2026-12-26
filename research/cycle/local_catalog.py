@@ -11,8 +11,8 @@ from .maintenance import raise_error
 from .memory import fingerprint
 
 IDS = {"jobid.txt", "job.log"}
-RECEIPTS = {"receipt", "receipt.toml", "result/receipt.toml", r"result\receipt.toml"}
-MARKERS = IDS | RECEIPTS | {"submitted", "summary.toml", "transport.toml"}
+RECEIPTS = {"receipt.toml", "result/receipt.toml", r"result\receipt.toml"}
+MARKERS = IDS | RECEIPTS | {"receipt", "submitted", "summary.toml", "transport.toml"}
 
 
 def _folders(root):
@@ -82,7 +82,7 @@ def job_identity(folder):
 
 def _stamp(folder):
     """Лишь признаки изменения, не подтверждение хешей содержимого."""
-    digest = hashlib.sha256(b"local-catalog-v2")
+    digest = hashlib.sha256(b"local-catalog-v3")
     for base, dirs, names, fd in os.fwalk(folder, onerror=raise_error):
         dirs[:] = sorted(
             d
@@ -105,24 +105,30 @@ def _stamp(folder):
     return digest.hexdigest()
 
 
-def entries(root: Path, known=None):
+def entries(root: Path, known=None, *, unchanged=None):
     """Номер принадлежит группе только при единственной согласованной записи."""
     for folder in _folders(root):
         stamp = _stamp(folder)
         if known and known.get(str(folder)) == stamp:
+            if unchanged is not None:
+                unchanged[str(folder)] = stamp
             continue
         listing = pool_catalog.inspect_files(folder)
         files = listing["files"]
         metadata = {"stamp": stamp}
         if "identity" in listing:
             metadata["identity"] = listing["identity"]
-        numbers = set()
+        numbers, receipts = set(), set()
         issues = [listing["incomplete"]] if "incomplete" in listing else []
         identified = identity_error = False
         for row in files:
             name = row["path"]
-            if name in RECEIPTS and row.get("sha256"):
-                metadata["receipt_sha256"] = row["sha256"]
+            if (
+                name in RECEIPTS
+                and row.get("sha256")
+                and row["state"] in ("observed", "verified")
+            ):
+                receipts.add(row["sha256"])
             if Path(name).name in IDS:
                 try:
                     if not row.get("sha256") or row["state"] in ("missing", "declared"):
@@ -134,6 +140,10 @@ def entries(root: Path, known=None):
                 except (ValueError, OSError) as exc:
                     identity_error = True
                     issues.append(f"{name}: {exc}")
+        if len(receipts) == 1:
+            metadata["receipt_sha256"] = receipts.pop()
+        elif receipts:
+            issues.append("ambiguous receipt")
         identity = {}
         if identified and len(numbers) == 1 and not identity_error:
             job, proc = numbers.pop()

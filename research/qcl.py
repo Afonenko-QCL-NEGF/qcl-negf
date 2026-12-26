@@ -145,12 +145,15 @@ def run(a):
         inbox = a.inbox or a.db.parent / "inbox"
         incoming = getattr(a, "incoming", None) or a.db.parent / "incoming"
     if action == "receive":
+        database = a.db.resolve()
+        if database.is_relative_to(a.result.resolve()):
+            raise ValueError("База --db должна находиться вне каталога результата")
         result = delivery.receive(a.card, a.result, inbox, matrices=a.read_matrices)
         batch = {
             "seen": time.time_ns(),
             "items": list(delivery.catalog_entries(inbox, result["receipt"])),
         }
-        result["catalog"] = catalog.save(a.db, batch)
+        result["catalog"] = catalog.save(database, batch)
         return result
     if action == "catalog":
         update = {}
@@ -159,6 +162,7 @@ def run(a):
                 "--since требует --sync с опросом пула и положительное время Unix"
             )
         if a.sync:
+            catalog.validate_lookup(a.query, a.limit, a.job)
             options = capture.settings(a.db, a.catalog_config)
             if a.since is not None and not options.get("pool"):
                 raise ValueError("Опрос пула не настроен")
@@ -203,6 +207,8 @@ def run(a):
     if action == "gates":
         return gates
     bundle = a.bundle or DEFAULT_BUNDLE
+    # Метаданные файлов нужны только до регистрации, в научную сводку не входят.
+    stamps = {} if action == "cycle" else None
     if action == "cycle":
         options = capture.settings(a.db, a.catalog_config)
         if a.incoming:
@@ -221,6 +227,7 @@ def run(a):
             full=action in ("review", "cycle") and a.verify_files,
             matrices=action == "review" and a.read_matrices,
             inbox=inbox if action == "cycle" and inbox.is_dir() else a.inbox,
+            stamps=stamps,
         )
     else:
         result = None
@@ -249,10 +256,10 @@ def run(a):
                 k: len(v) for k, v in identities["duplicates"].items()
             }
         batch = capture.prepare(a.db, options, inbox, incoming, a.offline)
-        batch["items"].extend(capture.reviewed(result, bundle, spec))
         counters, start, end = coordination.measure(a.sessions, a.start, a.end)
         policy = coordination.budget(counters, spec.get("limits"))
         report["usage"] = counters
+        batch["items"].extend(capture.reviewed(result, bundle, spec, stamps=stamps))
 
         def update(db):
             cycle = registry.sync(

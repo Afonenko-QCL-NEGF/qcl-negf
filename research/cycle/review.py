@@ -116,6 +116,7 @@ def review(
     full=False,
     matrices=False,
     inbox=None,
+    stamps=None,
 ):
     spec = read(spec_path)
     if full and "pair" not in spec:
@@ -230,7 +231,7 @@ def review(
     ]
     if "pair" in spec:
         pair = path(spec["pair"])
-        origin = compare_summaries(pair, core, full=full)
+        origin = compare_summaries(pair, core, full=full, stamps=stamps)
         matches = [
             a
             for a in attempts
