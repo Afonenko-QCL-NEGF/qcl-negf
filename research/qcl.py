@@ -1,4 +1,4 @@
-"""Локальная сводка QCL. Не отправляет задания и не изменяет каталог опыта."""
+"""Общая память QCL. Не отправляет задания и не изменяет каталог опыта."""
 
 import argparse
 import json
@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 
 from cycle import (
+    capture,
+    catalog,
     coordination,
     delivery,
     evidence,
@@ -32,6 +34,7 @@ def parser():
     for name, description in {
         "receive": "Проверить и зарегистрировать возвращённые файлы за пределами каталога расчёта",
         "cycle": "Обновить общую память, проверить возвраты, загрузку, повторы и бюджет",
+        "catalog": "Найти задания, файлы и копии по номеру, пути или SHA-256",
         "branch": "Занять вопрос, проверить актуальность ветви или освободить её",
         "brief": "Вопрос, предыдущие решения, пробелы внедрения и доступный срез",
         "review": "Аудит пакета, возвратов, версий и повторяющихся скриптов",
@@ -52,7 +55,7 @@ def parser():
             sub.add_argument(
                 "--spec", type=Path, default=ROOT / "research/knowledge/v843.toml"
             )
-        if name in ("receive", "brief", "review", "cycle"):
+        if name in ("receive", "brief", "review", "cycle", "catalog"):
             sub.add_argument(
                 "--inbox", type=Path, help="Локальный каталог уже принятых сводок"
             )
@@ -60,6 +63,28 @@ def parser():
             sub.add_argument("card", type=Path)
             sub.add_argument("result", type=Path)
             sub.add_argument("--read-matrices", action="store_true")
+        if name in ("cycle", "catalog"):
+            sub.add_argument(
+                "--catalog-config", type=Path, help="Локальная опись источников TOML"
+            )
+            sub.add_argument("--offline", action="store_true", help="Пропустить SSH")
+        if name == "catalog":
+            sub.add_argument("query", nargs="?", default="")
+            sub.add_argument("--job", help="Номер HTCondor, например 8502 или 8502.0")
+            sub.add_argument(
+                "--history", action="store_true", help="Включить прежние версии"
+            )
+            sub.add_argument("--limit", type=int, default=10)
+            sub.add_argument(
+                "--since",
+                type=int,
+                help="С --sync перечитать историю с заданной секунды Unix",
+            )
+            sub.add_argument(
+                "--sync",
+                action="store_true",
+                help="Обновить указатель без разбора научного пакета",
+            )
         if name == "cycle":
             sub.add_argument(
                 "--incoming",
@@ -116,10 +141,36 @@ def parser():
 
 def run(a):
     action = a.action
+    if action in ("cycle", "receive", "catalog"):
+        inbox = a.inbox or a.db.parent / "inbox"
+        incoming = getattr(a, "incoming", None) or a.db.parent / "incoming"
     if action == "receive":
-        if not a.inbox:
-            raise ValueError("Укажите отдельный каталог --inbox")
-        return delivery.receive(a.card, a.result, a.inbox, matrices=a.read_matrices)
+        result = delivery.receive(a.card, a.result, inbox, matrices=a.read_matrices)
+        batch = {
+            "seen": time.time_ns(),
+            "items": list(delivery.catalog_entries(inbox, result["receipt"])),
+        }
+        result["catalog"] = catalog.save(a.db, batch)
+        return result
+    if action == "catalog":
+        update = {}
+        if a.since is not None and (not a.sync or a.offline or a.since <= 0):
+            raise ValueError(
+                "--since требует --sync с опросом пула и положительное время Unix"
+            )
+        if a.sync:
+            options = capture.settings(a.db, a.catalog_config)
+            if a.since is not None and not options.get("pool"):
+                raise ValueError("Опрос пула не настроен")
+            update["sync"] = catalog.save(
+                a.db,
+                capture.prepare(
+                    a.db, options, inbox, incoming, a.offline, since=a.since
+                ),
+            )
+        return update | catalog.lookup(
+            a.db, a.query, a.limit, job=a.job, history=a.history
+        )
     if action == "branch":
         return coordination.branch(
             a.db,
@@ -143,17 +194,19 @@ def run(a):
     if action == "check":
         return memory.check(entries, a.id, a.change, a.prediction, a.control)
     if action == "find":
-        return memory.find(entries, a.query, a.limit) | registry.lookup(
-            a.db, a.query, a.limit
+        return (
+            memory.find(entries, a.query, a.limit)
+            | registry.lookup(a.db, a.query, a.limit)
+            | {"catalog": catalog.lookup(a.db, a.query, a.limit, brief=True)}
         )
     gates = evidence.gates(entries, a.core)
     if action == "gates":
         return gates
     bundle = a.bundle or DEFAULT_BUNDLE
-    if action == "cycle" and a.incoming:
-        if not a.inbox:
-            raise ValueError("Для автоматического приёма нужен --inbox")
-        delivery.scan(a.incoming, a.inbox)
+    if action == "cycle":
+        options = capture.settings(a.db, a.catalog_config)
+        if a.incoming:
+            delivery.scan(incoming, inbox)
     if (
         action in ("review", "cycle")
         or a.inbox
@@ -167,7 +220,7 @@ def run(a):
             maintenance=action in ("review", "cycle"),
             full=action in ("review", "cycle") and a.verify_files,
             matrices=action == "review" and a.read_matrices,
-            inbox=a.inbox,
+            inbox=inbox if action == "cycle" and inbox.is_dir() else a.inbox,
         )
     else:
         result = None
@@ -181,37 +234,98 @@ def run(a):
         report["delta"] = memory.track(report, entries, a.db)
     if action == "cycle":
         spec = memory.read(a.spec)
-        catalog = None
+        identities = None
         if "history" in spec:
             root = (bundle / spec["history"]).resolve(strict=True)
             if not root.is_relative_to(bundle.resolve()):
                 raise ValueError("Архив за пределами пакета")
-            catalog = review.component(
+            identities = review.component(
                 "lab", "import identity; result=identity.index(paths[0])", [root]
             )
             result["identity"] = {
-                k: catalog[k] for k in ("confidence", "unknown", "count")
+                k: identities[k] for k in ("confidence", "unknown", "count")
             }
             result["identity"]["groups"] = {
-                k: len(v) for k, v in catalog["duplicates"].items()
+                k: len(v) for k, v in identities["duplicates"].items()
             }
+        batch = capture.prepare(a.db, options, inbox, incoming, a.offline)
+        batch["items"].extend(capture.reviewed(result, bundle, spec))
         counters, start, end = coordination.measure(a.sessions, a.start, a.end)
         policy = coordination.budget(counters, spec.get("limits"))
         report["usage"] = counters
-        report["delta"] = memory.track(
-            report,
-            entries,
-            a.db,
-            on_update=lambda db: registry.sync(
-                db, report, spec, catalog, counters, start, end, policy
-            ),
-        )
+
+        def update(db):
+            cycle = registry.sync(
+                db, report, spec, identities, counters, start, end, policy
+            )
+            cycle["catalog"] = catalog.sync(db, batch)
+            return cycle
+
+        report["delta"] = memory.track(report, entries, a.db, on_update=update)
     return report
 
 
+def print_sync(info):
+    print(
+        f"Каталог · добавлено {info['added']}, обновлено {info['updated']}, "
+        f"файлов в новых версиях {info['files']}, из архива {info['imported']}. "
+        f"Пул {info['pool']} {info.get('as_of', '')} · на контроле {info['pending']}, "
+        f"из них неполных описей {info['incomplete']}."
+    )
+    for warning in info["warnings"]:
+        print("Предупреждение ·", warning)
+
+
+def print_catalog(data, *, brief=False):
+    for item in data.get("counts", []):
+        print(item["kind"], item["state"], item["n"], sep=" · ")
+    for item in data["entries"]:
+        job = str(item["job"]) if item["job"] is not None else "—"
+        if item["proc"] is not None:
+            job += "." + str(item["proc"])
+        meta = item["metadata"]
+        details = [
+            str(meta[k])
+            for k in (
+                "LastRemoteHost",
+                "QCLAttempt",
+                "attempt",
+                "physical",
+                "incomplete",
+            )
+            if meta.get(k)
+        ]
+        if not item["current"]:
+            details.append("версия " + item["seen"])
+        print(job, item["kind"], item["state"], item["root"], *details, sep=" · ")
+        files = item["files"]
+        for f in files[:2] if brief else files:
+            print("  ", f["state"], f["path"], f["sha256"] or "")
+        if brief and item["file_count"] > len(files):
+            print("   Всего файлов", item["file_count"])
+    for r in data["archive"]:
+        print(
+            r["job"] or "—",
+            "archive",
+            r["state"],
+            r["origin"],
+            r["location"],
+            r["sha256"],
+            sep=" · ",
+        )
+
+
 def render(action, result):
+    if action == "catalog":
+        if "sync" in result:
+            print_sync(result["sync"])
+        print_catalog(result)
+        if not (result.get("counts") or result["entries"] or result["archive"]):
+            print("В каталоге совпадений нет.")
+        return
     if action == "cycle":
         c = result["cycle"]
+        print_sync(c["catalog"])
         if lead := c.get("lead"):
             print("Общее решение", lead["decision"], "·", lead["next"])
             print("Пробелы внедрения по gates", lead["gaps"])
@@ -242,6 +356,7 @@ def render(action, result):
             return
         print("Изменённые разделы · " + ", ".join(delta["changed"]))
     if action == "find":
+        print_catalog(result["catalog"], brief=True)
         for op in result["operations"]:
             print(f"{op['command']} · {op['source']}")
         for program, row in result.get("returns", []):

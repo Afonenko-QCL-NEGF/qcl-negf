@@ -89,6 +89,15 @@ def lookup(path, query, limit):
 
         def search(table, col):
             # Идентификаторы, хеши и имена опытов ищутся как литералы.
+            if re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,10})?", query):
+                field = "job_id" if "." in query else "cluster"
+                return [
+                    (name, json.loads(v))
+                    for name, v in db.execute(
+                        f"SELECT program,{col} FROM {table} WHERE CAST(json_extract({col},?) AS TEXT)=? ORDER BY rowid DESC LIMIT ?",
+                        ("$." + field, query, limit),
+                    )
+                ]
             sql = (
                 "SELECT program,"
                 + col

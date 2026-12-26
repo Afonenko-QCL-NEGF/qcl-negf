@@ -105,7 +105,7 @@ def gates(entries, core):
     return {"pin": fixed, "tree_verified": verified, "improvements": items}
 
 
-def output_file(pair, name):
+def output_file(pair, name, *, allow_missing=False):
     part = Path(name)
     if not part.parts or part.anchor or ".." in part.parts or part.as_posix() != name:
         raise ValueError(f"Недопустимый путь в квитанции: {name}")
@@ -114,6 +114,8 @@ def output_file(pair, name):
         path /= step
         if path.is_symlink():
             raise ValueError(f"Ссылка в квитанции: {name}")
+    if allow_missing and not path.exists():
+        return None
     if not path.is_file() or not path.resolve().is_relative_to(pair.resolve()):
         raise ValueError(f"Нет обычного файла в паре: {name}")
     return path

@@ -182,9 +182,27 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(
             registry.lookup(self.db, "17", 1)["returns"][0][1]["cluster"], 17
         )
-        self.counter["total"]["compactions"] = 25
+        self.counter["total"]["uncached"] = 12_000_000
         self.assertEqual(self.update()[0]["stopped"], {"pool": "budget"})
         self.assertEqual(self.task()["state"], "budget")
+
+    def test_compactions_do_not_stop_or_block_branches(self):
+        self.update()
+        ticket = self.task()["ticket"]
+        self.counter["total"]["compactions"] = 250
+        cycle, _ = self.update()
+        self.assertNotIn("compactions", cycle["budget"]["limits"])
+        self.assertEqual(self.task(ticket, "poll")["state"], "active")
+        self.assertEqual(self.task("pool")["state"], "active")
+
+    def test_legacy_compaction_limit_is_ignored(self):
+        self.counter["total"]["compactions"] = 25
+        limits = {"compactions": 25, "output": 3}
+        self.assertTrue(coordination.budget(self.counter, limits)["allow_new"])
+        self.counter["total"]["output"] = 3
+        self.assertEqual(coordination.budget(self.counter, limits)["exhausted"], ["output"])
+        with self.assertRaises(ValueError):
+            coordination.budget(self.counter, {"compaction": 1})
 
     def test_verification_depth_is_not_a_software_change(self):
         source = self.s["provenance"] = {"receipt_sha256": "a", "verified_outputs": 3}

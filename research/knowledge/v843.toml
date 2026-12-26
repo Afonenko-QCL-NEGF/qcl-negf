@@ -38,3 +38,8 @@ iv26-solver = ["physics", "implementation"]
 [lead]
 decision = "iv26-lead"
 routes = ["iv26-reference", "iv26-solver"]
+
+# Счётчики остаются в отчёте. Дневные пороги сняты владельцем программы.
+[limits]
+uncached = "unlimited"
+output = "unlimited"

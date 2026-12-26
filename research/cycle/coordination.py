@@ -11,7 +11,7 @@ from . import maintenance, memory
 from .memory import fingerprint
 
 MINSK = timezone(timedelta(hours=3))
-LIMITS = {"uncached": 12_000_000, "output": 3_000_000, "compactions": 25}
+LIMITS = {"uncached": 12_000_000, "output": 3_000_000}
 
 
 def leadership(config, entries):
@@ -43,11 +43,14 @@ def leadership(config, entries):
 
 
 def budget(counters, limits=None):
-    if set(limits or {}) - LIMITS.keys():
+    overrides = dict(limits or {})
+    # Старые описи содержат порог сжатий. Оставляем только статистику.
+    overrides.pop("compactions", None)
+    if overrides.keys() - LIMITS.keys():
         raise ValueError("Неизвестный счётчик бюджета")
-    target = LIMITS | (limits or {})
+    target = {k: v for k, v in (LIMITS | overrides).items() if v != "unlimited"}
     if any(type(n) is not int or n < 1 for n in target.values()):
-        raise ValueError("Лимиты должны быть положительными целыми")
+        raise ValueError("Укажите положительный целый лимит или строку unlimited")
     spent = counters.get("total", {})
     exhausted = [k for k, v in target.items() if spent.get(k, 0) >= v]
     return {
