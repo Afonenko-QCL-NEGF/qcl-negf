@@ -52,7 +52,8 @@ def pack_causal_transport(card: Path, source: Path, step: Path, dest: Path, *, r
              and all(len(files[k]["shape"]) == 5 for k in _FRESH[:2]),
              "BDD transport requires packed GL2 without mixing")
     count = checked["checked_arrays"]
-    _require(count == len(files) == 12+int("prepare_steps" in op), "BDD transport array count")
+    expected_count = 12+int("prepare_steps" in op)+2*int("source_steps" in op)
+    _require(count == len(files) == expected_count, "BDD transport array count")
     _require(all(set(record) == {"element", "shape", "sha256"} for record in files.values()),
              "BDD transport array metadata")
     mass = safe_path(step, "mass")

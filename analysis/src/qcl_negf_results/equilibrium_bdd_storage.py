@@ -150,6 +150,14 @@ def _causal_storage(t, layout, m, threads):
         smooth["constrained_log"] = 2*(8192+1024*q)
         extra += smooth["constrained_buffers"]
         disk += smooth["constrained_log"]
+    if "source_steps" in t.get("causal", {}):
+        steps, depth = (t["causal"][key] for key in ("source_steps", "source_history"))
+        block = q*matrix
+        log = 2*steps*(8192+256*z+64*depth)
+        buffers = (34+4*depth)*block+8*(depth**2+(2*depth+10)*z)+log
+        smooth.update(source_buffers=buffers, source_input=2*block, source_log=log)
+        extra += buffers
+        disk += 2*block+log
     if t.get("causal", {}).get("prepare_kinetic"):
         size = n*k
         depth = (n-1)//abs(t["causal"]["drive_shift"])

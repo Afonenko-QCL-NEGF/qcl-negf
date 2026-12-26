@@ -16,13 +16,14 @@ from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_frozen import verify_frozen
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_root import potential_factors, root_arrays
+from .equilibrium_bdd_sources import source_controls, source_input, source_potential
 from .equilibrium_bdd_storage import verify_plan_storage
 from .equilibrium_bdd_width import width_controls
 
 _SCHEMA = "qcl-bdd-causal/v1"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
          "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "radial",
-         "currents", "preparation", "transfer", "frozen", "potential_factors")
+         "currents", "preparation", "transfer", "frozen", "potential_factors", "source_preparation")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -163,6 +164,7 @@ def _header(t, src, digest, *, plan):
         _require(op.get("verify_transfer") is True, "BDD causal seed requires transfer at zero")
     fields.update(_drive(t, src, nodes))
     verify_transfer(t, nodes, plan=plan)
+    fields.update(source_controls(t, src, plan=plan))
     if nodes:
         if "area_format" in op:
             _require(op["area_format"] == "hermitian-v1", "BDD area format")
@@ -211,7 +213,8 @@ def _arrays(root, t):
     z, r, k, n = d["cells"], d["rank"], d["rings"], t["rule"]["length"]
     files = t["mode_files"]
     prepared = "prepare_steps" in t["causal"]
-    _require(len(files) == 12+prepared and {p.stem for p in root.glob("*.bin")} == set(files),
+    sources = "source_steps" in t["causal"]
+    _require(len(files) == 12+prepared+2*sources and {p.stem for p in root.glob("*.bin")} == set(files),
              "BDD causal file set")
 
     def load(name, shape, kind):
@@ -237,6 +240,9 @@ def _arrays(root, t):
     data = {key: load(key, (z, k), "Float64") for key in ("T", "D", "I", "FA")}
     if prepared:
         data["width"] = load("width", (n*q, r*(r+1)//2, k), "Float64")
+    if sources:
+        source_potential(t, used, fresh)
+        data["candidate"] = {key: load("candidate_"+key, shape, "ComplexF64") for key in ("n", "p")}
     if t["causal"].get("prepare_metric") == "root":
         root_arrays(t, used, fresh, data)
     return used, fresh, data
@@ -280,6 +286,10 @@ def _previous(root, t, src, digest):
         p = t["preparation"]
         _require(identical(p["initial_mu"], earlier["fresh_mu"]) and np.array_equal(p["initial_U"], state["U"]),
                  "BDD preparation previous state")
+    if "source_preparation" in t:
+        p = t["source_preparation"]
+        _require(identical(p["initial_mu"], earlier["fresh_mu"]) and np.array_equal(p["initial_U"], state["U"]),
+                 "BDD source preparation previous state")
     if "width_mix" in t["causal"]:
         state = dict(state, previous=inputs)
     return dict(state, mu=earlier["fresh_mu"])
@@ -316,6 +326,9 @@ def _verify(card, source, step, restart, *, verified_source=None):
         if "preparation" in t:
             state = dict(state, prepared_width=data.pop("width"))
             out["preparation"] = t["preparation"]
+        if "source_preparation" in t:
+            state = source_input(t, state, used, data.pop("candidate"))
+            out["source_preparation"] = t["source_preparation"]
         if state is not None and t["causal"]["mode"] in ("free", "driven"):
             _require(identical(state["mu"], t["used_mu"]), "BDD causal free mu")
             # Полевой перенос разрешает только проверяемое перераспределение
@@ -342,6 +355,11 @@ def _verify(card, source, step, restart, *, verified_source=None):
                    result=causal_direct(src, t, measure, files, state, used, fresh, data))
         if t["causal"].get("prepare_kinetic"):
             out["result"]["unverified"].extend(("kinetic_linear_solver", "kinetic_bound_optimizer"))
+        if "source_preparation" in t:
+            if len(t["source_preparation"]["log"]) > 1:
+                out["result"]["unverified"].append("source_intermediate_maps")
+            if t["causal"]["source_history"] > 0:
+                out["result"]["unverified"].append("source_history_optimizer")
         if "potential_factors" in t:
             out["potential_factors"] = t["potential_factors"]
         if "potential_factors" in t or any("potential_factors" in r for r in t.get("preparation", {}).get("log", [])):
