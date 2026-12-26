@@ -49,25 +49,54 @@ def _energy(a):
     return (Fraction(s["first"], s["pad"]), Fraction(s["first"]+s["length"], s["pad"]))
 
 
+def _cutoff(a, b, axes, issues):
+    """В bdd-comparison/v1 одна мера для k и k′. Вход с bdd_layout
+    проходит verify_layout с проверкой обеих осей. Отдельная сетка k′
+    из аудита внешних панелей в эту запись не входит.
+    """
+    inner, outer = sorted((a, b), key=lambda r: r["cfg"]["kmax_nm_inv"])
+    x, y = inner["axes"], outer["axes"]
+    lo, hi = inner["cfg"]["kmax_nm_inv"], outer["cfg"]["kmax_nm_inv"]
+    n, m = len(x["k"]), len(y["k"])
+    tol = 128*math.ulp(1.)
+    for r, end in ((inner, lo), (outer, hi)):
+        k, wk = r["axes"]["k"], r["axes"]["wk"]
+        if not (len(k) == len(wk) == r["cfg"]["rings"] > 0 and 0 < end < math.inf
+                and 0 <= k[0] <= k[-1] <= end*(1+tol) and all(t < u for t, u in zip(k, k[1:]))
+                and all(0 < w < math.inf for w in wk)):
+            issues.append("radial_axis_mismatch")
+            return
+    # Границы панелей Гаусса заданы в (k/kmax)². При внешнем расширении
+    # они меняются и при полностью сохранённой внутренней квадратуре.
+    if (n >= m or y["k"][n] <= lo*(1+tol)
+            or any(abs(t-u) > tol*lo for t, u in zip(x["k"], y["k"][:n], strict=True))):
+        axes.add("k")
+    elif any(not math.isclose(t, u, rel_tol=tol)
+             for t, u in zip(x["wk"], y["wk"][:n], strict=True)):
+        axes.add("k_quadrature")
+    # _measure сверяет абсолютные веса. В отношении масс масштаб L₀²
+    # сокращается, допуски чтения двух наборов весов складываются.
+    elif not math.isclose(math.fsum(x["wk"])/math.fsum(y["wk"]), (lo/hi)**2,
+                          rel_tol=max(tol, 32*(n+m)*math.ulp(1.))):
+        issues.append("radial_axis_mismatch")
+
+
 def _radial(a, b, changed, axes, issues):
     x, y = a["axes"], b["axes"]
-    method = x["radial"] != y["radial"]
-    panels = bool(changed & {"gauss_edges", "gauss_orders"})
-    if method or "gauss_edges" in changed or (panels and "rings" not in changed):
-        axes.add("k_quadrature")
-    if "kmax_nm_inv" in changed:
-        axes.add("kmax")
-    if "rings" in changed or "kmax_nm_inv" in changed:
-        # Добавление крайних колец с теми же узлами в общей области
-        # сохраняет разрешение. Вес прежней крайней ячейки при этом меняется.
-        n = min(len(x["k"]), len(y["k"]))
-        extension = ("kmax" in axes and len(x["k"]) != len(y["k"])
-                     and all(_near(r, s) for r, s in zip(x["k"][:n], y["k"][:n], strict=True)))
-        if not extension:
-            axes.add("k")
     moved = not (identical(x["k"], y["k"]) and identical(x["wk"], y["wk"]))
     if moved != bool(changed & _K):
         issues.append("radial_axis_mismatch")
+        return
+    if x["radial"] != y["radial"]:
+        axes.add("k_quadrature")
+    if "kmax_nm_inv" in changed:
+        axes.add("kmax")
+        _cutoff(a, b, axes, issues)
+    else:
+        if "gauss_edges" in changed or ("gauss_orders" in changed and "rings" not in changed):
+            axes.add("k_quadrature")
+        if "rings" in changed:
+            axes.add("k")
 
 
 def _longitudinal(a, b, changed, axes, issues):
