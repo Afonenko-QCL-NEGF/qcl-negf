@@ -136,6 +136,29 @@ def test_eight_substitutions(sign):
     assert not any(row["numerical"] for row in result["rows"])
 
 
+def test_joint_energy_groups():
+    t, source, audit = _case(-1)
+    t["replay"]["energy_groups_version"] = 1
+    for p in (t["passport"], source["passport"]):
+        p["acoustic"]["active"] = [0, 1]
+        p["resolved_physics"]["physical"].update(high_frequency_relative_permittivity=10.,
+                                                   static_relative_permittivity=12.)
+    for row in audit["rows"]:
+        a = row["axis"]
+        d = abs(a["shift"])
+        a["energy_groups"] = dict(n=a["n"], stride=a["shift"], shifts=[0, d, 6*d], active=[True]*3,
+                                  offsets=[d, 6*d], period=d, labels=list(range(1, d+1)), groups=d)
+    out = verify_joint(t, source, audit)
+    assert [row["energy_groups"]["groups"] for row in out["rows"]] == [2]*4+[4]*4
+    q = audit["rows"][-1]["axis"]
+    q["energy_groups"]["stride"] *= -1
+    with pytest.raises(ValueError, match="energy groups"):
+        verify_joint(t, source, audit)
+    q.pop("energy_groups")
+    with pytest.raises(ValueError, match="energy groups presence"):
+        verify_joint(t, source, audit)
+
+
 def test_unequal_gauss_weights():
     t, source, audit = _case()
     t["replay"]["control"]["order"] = 3

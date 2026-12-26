@@ -178,6 +178,13 @@ def _commutator(q, sigma, g, v):
 def _project(z, h, q, sigma, ends, radius, shift, step, out, *, upper=False, source=None, shared=False):
     """Проекция и отдельно физические диагональ и кососимметричная часть."""
     pad = (len(z)-len(sigma))//2
+    if source is not None:
+        # Источник энергии определён на центрах Γ. На верхней линии
+        # Σ может покрывать и все сдвинутые контакты за пределами z.
+        n = source.shape[1]
+        start = (len(z)-n)//2
+        _require(upper and 0 < n <= min(len(sigma), len(z))
+                 and len(z) == n+2*start and len(sigma) == len(z)-2*pad, "BDD upper source axes")
     diag = np.empty((len(z), len(h)), complex) if upper else None
     anti = np.zeros((len(z), len(h)-1), complex) if upper else None
     for sl, g, _, err in _central(z, h, q, sigma, ends, radius, shift, step, shared=shared):
@@ -193,7 +200,11 @@ def _project(z, h, q, sigma, ends, radius, shift, step, out, *, upper=False, sou
             b = v[i-sl.start:j-sl.start]
             anti[i:j] = np.einsum("eij,eij->ei", b[:, :-1] @ (s-s.swapaxes(1, 2)), b[:, 1:])
             if source is not None:
-                _, source[2, i-pad:j-pad] = _commutator(q, s, g[i-sl.start:j-sl.start], b)
+                lo, hi = max(i, start), min(j, start+n)
+                if lo < hi:
+                    section = slice(lo-sl.start, hi-sl.start)
+                    _, source[2, lo-start:hi-start] = _commutator(
+                        q, sigma[lo-pad:hi-pad], g[section], v[section])
     return diag, anti, err
 
 
@@ -247,10 +258,11 @@ def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=N
     return diag, flow, seam, residual, err
 
 
-def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None, spectral=None):
+def _live_pair(t, k, z, y, h, q, ends, radius, shift, step, a, c, g, source=None, spectral=None,
+               *, shared=False):
     """Решаем физическую цепь на каждом узле до сложения по площади."""
     causal = "causal" in t
-    shared = t.get("causal", {}).get("drive_boundary") in ("shared", "shared_paired")
+    shared = shared or t.get("causal", {}).get("drive_boundary") in ("shared", "shared_paired")
     if causal:
         expected = t["causal"].get("drive_shift", 0) if t["causal"].get("mode") == "driven" else 0
         _require(shift == expected and spectral is not None, "BDD causal radial response")
@@ -420,7 +432,7 @@ def _geometry(b, cfg, measure, files, used):
 
 
 def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, zero_probe=None,
-                rings=None):
+                rings=None, cell_upper=None, shared=False):
     """После сверки паспорта и БДД. Входные оси Julia, на выходе кольцо, энергия, рама.
 
     G, L, P, Y и их тепловые опоры G0, Y0 включают обе дополнительные полосы.
@@ -437,6 +449,10 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
     shape = (r, r, n, nk)
     _require(lower.shape == files["contour_1_used"].shape == shape, "BDD field thermal matrices")
     q, ends, radius, z, y, zero, live = _geometry(b, cfg, measure, files, used)
+    if cell_upper is not None:
+        depth = (cell_upper.shape[2]-n)//2
+        _require(shift and references and depth in (0, pad, pad+abs(shift)*radius)
+                 and cell_upper.shape == (r, r, n+2*depth, nk), "BDD upper extension")
     wk, links = measure[3], files["bdd_links"]
     voltage, centre = shift*step, slice(pad, -pad)
     mu, kt = field["mu"], b["kT"]
@@ -483,8 +499,10 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
                 reference = _values(s[:, :, :, k]).transpose(2, 0, 1)
                 _, _, gap = _project(axis, zero[k], q, reference, ends, radius, 0, step, g[key])
                 err = max(err, gap)
+        live_state = a if cell_upper is None else dict(a, h=cell_upper[..., k].transpose(2, 0, 1))
         upper, anti, diag, flow, seam, diff, gap = _live_pair(
-            t, k, z, y, live[k], q, ends, radius, shift, step, a, c, g, source, spectral)
+            t, k, z, y, live[k], q, ends, radius, shift, step, live_state, c, g, source, spectral,
+            shared=shared)
         err = max(err, gap)
         resolved = {key: val[centre] for key, val in g.items()}
         gap, spectra[k], mins = _check(resolved, a, c, step, rings)
@@ -539,6 +557,8 @@ def field_chain(t, cfg, measure, files, *, lower, used, fresh, references=True, 
     check = dict(r_K_n=rn, r_K_p=rp, r_identity=ident, minimum_psd=minimum.tolist(),
                  spectral_error_by_ring=spectra.tolist())
     report = dict(charge=density, currents=currents, check=check, inverse=err)
+    if cell_upper is not None:
+        report["direct_profile"] = charge[2].sum(0)
     if zero_probe is not None:
         zero_probe.update(kms=kms, identity=closure, retarded=sigma_gap,
                           residual=rest.tolist(), direct=charge[2].tolist(), contour=by_ring.tolist())

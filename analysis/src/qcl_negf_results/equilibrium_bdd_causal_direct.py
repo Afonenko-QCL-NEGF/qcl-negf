@@ -12,6 +12,7 @@ from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _live_pair, _minimum
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_constrained import constraint_check, constraint_pair, constraint_trace
 from .equilibrium_bdd_direct import _scatter, _split
+from .equilibrium_bdd_energy_groups import check_vertices
 from .equilibrium_bdd_kinetic import kinetic_check, kinetic_pair, kinetic_trace
 from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
 from .equilibrium_bdd_smooth import smooth_line_errors
@@ -83,9 +84,11 @@ def _paired(t):
     return t["causal"].get("drive_boundary") in ("window_paired", "shared_paired")
 
 
-def _sources(src, measure, q, stride, pad, kt, green, *, paired=False):
+def _sources(src, measure, q, stride, pad, kt, green, *, paired=False, groups=None):
     """Обе подстановки с исходными вершинами, включая обе внешние полосы."""
     vertices = _vertices(src["passport"], src["configuration"], measure, q, kt, stride, source=operator_source(src))
+    if groups is not None:
+        check_vertices(groups, vertices)
     inputs = {"n": (green["L"], None, 1), "p": (green["P"], None, -1)}
     direct, _, _ = _scatter(q, vertices, pad, inputs, paired=paired)
     return direct
@@ -181,7 +184,7 @@ def _one(src, t, measure, files, earlier, used, fresh, *, constrained=None):
     metrics.update(_change(used, fresh, measure[3]))
     _, stride, _, kt = _grid(src, measure)
     rates = _sources(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
-                     t["rule"]["pad"], kt, green, paired=_paired(t))
+                     t["rule"]["pad"], kt, green, paired=_paired(t), groups=t.get("energy_groups"))
     inj = _check_injection(rates, fresh)
     if constrained is not None:
         raw, column, sample = constrained

@@ -1,3 +1,5 @@
+include("equilibrium_replay_cells.jl")
+
 # Вход полевого шага и замеры используют те же построители, что новый ход.
 # Чтение отдельного шага не меняет ни исходный каталог, ни контрольную точку.
 function _bdd_replay_input(initial,source,used,step)
@@ -28,15 +30,7 @@ function _bdd_replay_input(initial,source,used,step)
     function load(k)
         T,shape = spec[source.diagnostic ? "bdd_used_$k" : "bdd_prepared_$k"]
         name = prefix*string(k)
-        record = get(files,name,nothing)
-        path = joinpath(directory,name*".bin")
-        !isnothing(record) && record["shape"]==collect(shape) && record["element"]==string(T) &&
-            isfile(path) && !islink(path) && filesize(path)==sizeof(T)*prod(big,shape) ||
-            throw(ArgumentError("missing or malformed $name"))
-        a = read!(path,Array{T}(undef,shape))
-        bytes2hex(sha256(reinterpret(UInt8,vec(a))))==record["sha256"] && all(isfinite,a) ||
-            throw(ArgumentError("damaged $name"))
-        return a
+        return _bdd_replay_array(directory,files,name,T,shape)
     end
     return NamedTuple{_BDD_STATE_KEYS}(map(load,_BDD_STATE_KEYS))
 end
@@ -107,7 +101,8 @@ end
 
 """
     replay_equilibrium_state(card, source, directory; mode=:step, state=:prepared,
-        step=nothing, profile=nothing, operator=nothing, check=false, probes=(), compare_update=false, control=(;))
+        step=nothing, profile=nothing, operator=nothing, check=false, probes=(), compare_update=false, control=(;),
+        cell_continuation=:native, drive_boundary=:window_paired, cell_restart=nothing)
 
 Проверить и воспроизвести сохранённый вход БДД. `source` — каталог primary
 или replay. Для `state=:free` обязателен номер `step` из индекса v1, v2 или v3.
@@ -119,10 +114,21 @@ end
 `:joint` сравнивает два шага энергии и два радиальных правила.
 Режимы `:dyson` и `:integrate` не обновляют источники. Все результаты
 диагностические. При `check=true` результат не записывается.
+
+Для `:step` на постоянных ячейках задайте `cell_continuation=:full`
+или контроль `:cut` либо `:pad`. На первом шаге берутся n, p, U из
+выбранного источника. Установите `drive_boundary=:shared_paired` для
+общих торцов класса или оставьте `:window_paired`. Прямой Пуассон
+использует профиль I. Для повтора с новыми инжекциями передайте
+каталог предыдущего шага как `cell_restart` на неизменных карточке,
+источнике, выборе состояния, мере и режиме. Сырой выход H записан
+в `bdd_fresh_h.bin`, продолжение свежей Γ — в `bdd_cell_h.bin`.
 """
 function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         directory::AbstractString;mode=:step,state=:prepared,step=nothing,profile=nothing,
-        operator=nothing,check::Bool=false,observe=identity,probes=(),compare_update=false,control=(;),cache=nothing)
+        operator=nothing,check::Bool=false,observe=identity,probes=(),compare_update=false,control=(;),cache=nothing,
+        cell_continuation=:native,drive_boundary=:window_paired,cell_restart=nothing)
+    cells = _bdd_replay_cells(mode,cell_continuation,drive_boundary,cell_restart,operator,probes,cache)
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true)
     isnothing(cache) || (mode===:step && cache isa LinkedCore.LinkedBDDReplayCache) ||
@@ -135,6 +141,8 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
     end
     measurement = state===:used || thermal_only
     restart = _bdd_checkpoint(source,report;measurement)
+    cells && restart.t["matsubara"]["continuation"]["status"]=="causal_seed" &&
+        throw(ArgumentError("для повтора нужны полевые инжекции"))
     report["diagnostic_source"] = restart.diagnostic
     report["versions"] = _bdd_versions()
     controls = _bdd_replay_request!(report,mode,state,step,profile,operator,probes;compare_update)
@@ -145,6 +153,13 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
     end
     env = report["environment"]
     memory = big(get(report,"probe_memory_bytes",env["required_memory_bytes"]))
+    if cells
+        report["versions"]["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver"))
+        hasmethod(LinkedCore.linked_bdd_replay,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
+            (:cell_continuation,:drive_boundary)) ||
+            throw(ArgumentError("the loaded Solver lacks BDD cell continuation"))
+        memory += _bdd_cell_plan!(report,cell_continuation,drive_boundary)
+    end
     isnothing(cache) || (memory += cache.max_bytes)
     isnothing(audit) || (memory += audit.max_bytes)
     memory<=env["additional_safe_bytes"] || throw(ArgumentError("insufficient memory for BDD replay"))
@@ -179,6 +194,9 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         report["mu"] = out.mu
         report["rule"] = _equilibrium_plain(initial.rule)
         report["shift"] = initial.shift
+        if cells
+            X = _bdd_cell_input!(report,cell_restart,X)
+        end
         panels = nothing
         if mode in (:basis,:tails)
             frequencies = mode===:basis ? (audit.frequency,) : audit.frequencies
@@ -206,6 +224,7 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
             writer = mode===:feedback ? _bdd_charge_writer(joinpath(root,"charge"),
                 summary,role,out.mu,problem.nz,problem.nk) : nothing
             callbacks = isnothing(writer) ? (;) : (;writer.observe_step,writer.spectrum)
+            cells && (callbacks = (;callbacks...,cell_continuation,drive_boundary))
             if radial>0 && mode in (:step,:dyson,:integrate)
                 callbacks = (;callbacks...,radial_order=radial)
             end
@@ -236,6 +255,12 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
             if !isnothing(audit)
                 files = report["mode_files"] = Dict{String,Any}()
                 report["audit"] = _bdd_auxiliary_output!(files,root,string(mode),q)
+            elseif cells
+                _bdd_cell_output!(report,root,q)
+                if !isnothing(cell_restart)
+                    _linked_file_digest(joinpath(cell_restart,"summary.toml"))==report["cell"]["previous_sha256"] ||
+                        throw(ArgumentError("changed BDD cell parent"))
+                end
             elseif isnothing(writer)
                 _bdd_replay_output!(report,root,X,q)
             else
@@ -258,7 +283,8 @@ end
 
 function _equilibrium_replay_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-replay expects CARD RESULT OUTPUT"))
-    opts = _cli_options(args[4:end],("--check","--mode","--state","--step","--profile","--probes","--control"))
+    opts = _cli_options(args[4:end],("--check","--mode","--state","--step","--profile","--probes","--control",
+        "--cell-continuation","--drive-boundary","--cell-restart"))
     mode = Symbol(get(opts,"--mode","step"))
     state = Symbol(get(opts,"--state","prepared"))
     check = haskey(opts,"--check")
@@ -272,7 +298,11 @@ function _equilibrium_replay_cli(args)
     probes = get(spec,"probe",())
     compare_update = get(spec,"compare_update",false)
     control = haskey(opts,"--control") ? TOML.parsefile(opts["--control"]) : (;)
-    r = replay_equilibrium_state(args[1:3]...;mode,state,step,check,profile,probes,compare_update,control)
+    cell_continuation = Symbol(get(opts,"--cell-continuation","native"))
+    drive_boundary = Symbol(get(opts,"--drive-boundary","window_paired"))
+    cell_restart = get(opts,"--cell-restart",nothing)
+    r = replay_equilibrium_state(args[1:3]...;mode,state,step,check,profile,probes,compare_update,control,
+        cell_continuation,drive_boundary,cell_restart)
     TOML.print(stdout,r["replay"];sorted=true)
     return 0
 end

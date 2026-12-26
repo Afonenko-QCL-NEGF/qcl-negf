@@ -67,6 +67,21 @@ def _check_causal(root, source):
         _header(check, src, digest, plan=True)
     first = verify_causal_step(card, source, initial)
     second = verify_causal_step(card, source, free, restart=initial)
+    assert check["schema"] == "qcl-bdd-causal/v2" and all("energy_groups" not in p for p in plans)
+    groups = first["energy_groups"]
+    period = 2*src["bdd_layout"]["axes"]["contour"]["stride"]
+    assert groups == second["energy_groups"] and groups["stride"] == 0
+    assert groups["period"] == groups["groups"] == period and groups["labels"] == list(range(1, period+1))
+    for key in ("missing", "labels", "active"):
+        changed = tomllib.loads((initial / "summary.toml").read_text())
+        if key == "missing":
+            changed.pop("energy_groups")
+        elif key == "active":
+            changed["energy_groups"]["active"][1] = False
+        else:
+            changed["energy_groups"]["labels"][-1] = 1
+        with pytest.raises(ValueError, match="energy groups"):
+            _header(changed, src, digest, plan=False)
     assert first["storage"] == plans[1]["storage"] == second["storage"]
     assert first["used_mu_E0"] == second["used_mu_E0"]
     for row in (first, second):
@@ -145,6 +160,7 @@ def _check_area(root, source):
                 _header(t, src, digest, plan=True)
             t["environment"]["field_storage"][key] -= 1
         check = verify_causal_step(card, source, current, restart=previous)
+        assert check["energy_groups"] == centered["energy_groups"]
         prepared = name in ("u2-plain", "u2-history")
         assert check["storage"] == plan and check["checked_arrays"] == 12+prepared
         assert ("preparation" in check) == prepared

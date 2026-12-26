@@ -48,7 +48,8 @@ def test_continuous_two_lines():
         _derivatives(a[:, None], phase, 7, "bad")
 
 
-def test_limiter_choice_restart(monkeypatch):
+@pytest.mark.parametrize("schema", ["qcl-bdd-causal/v1", "qcl-bdd-causal/v2"])
+def test_limiter_choice_restart(monkeypatch, schema):
     op = dict(mode="neutral", interpolation="hermite5")
     smooth = dict(op, limiter="continuous")
     assert not area_nodes(dict(causal=smooth))
@@ -58,8 +59,11 @@ def test_limiter_choice_restart(monkeypatch):
             area_nodes(dict(causal=other))
     monkeypatch.setattr(causal, "_header", lambda *args, **kw: None)
     for old, new in ((op, smooth), (smooth, op)):
-        earlier = dict(causal=old, versions={}, rule={})
+        earlier = dict(schema=schema, causal=old, versions={}, rule={})
         selected = dict(earlier, causal=new, previous_sha256="digest")
         monkeypatch.setattr(causal, "_document", lambda *_: (earlier, "digest"))
         with pytest.raises(ValueError, match="changed limiter"):
+            causal._previous("previous", selected, {}, "base")
+        selected["schema"] = "qcl-bdd-causal/v2" if schema.endswith("v1") else "qcl-bdd-causal/v1"
+        with pytest.raises(ValueError, match="changed schema"):
             causal._previous("previous", selected, {}, "base")

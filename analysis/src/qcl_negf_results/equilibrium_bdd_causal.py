@@ -13,6 +13,7 @@ from .equilibrium_bdd_blocks import HermitianBlocks, verify_transfer
 from .equilibrium_bdd_causal_direct import causal_direct, root_iterations
 from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import _digest, identical
+from .equilibrium_bdd_energy_groups import verify_groups
 from .equilibrium_bdd_frozen import verify_frozen
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_root import potential_factors, root_arrays
@@ -20,10 +21,12 @@ from .equilibrium_bdd_sources import source_controls, source_input, source_poten
 from .equilibrium_bdd_storage import verify_plan_storage
 from .equilibrium_bdd_width import width_controls
 
-_SCHEMA = "qcl-bdd-causal/v1"
+_SCHEMA_V1 = "qcl-bdd-causal/v1"
+_SCHEMA = "qcl-bdd-causal/v2"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
          "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "radial",
-         "currents", "preparation", "transfer", "frozen", "potential_factors", "source_preparation")
+         "currents", "preparation", "transfer", "frozen", "potential_factors", "source_preparation",
+         "energy_groups")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -115,8 +118,19 @@ def _drive_previous(old, new):
                  "BDD driven step requires a packed free step or root")
 
 
+def _energy_groups(t, *, plan):
+    _require(("energy_groups" in t) == (t["schema"] == _SCHEMA and not plan),
+             "BDD causal energy groups presence")
+    if "energy_groups" in t:
+        axes, op = t["bdd_layout"]["axes"], t["causal"]
+        h = op["subdivisions"]*axes["contour"]["stride"]
+        shifts = [m*h for m in axes["la"]["shifts"]] + [t["rule"]["pad"]]
+        verify_groups(t["energy_groups"], t["passport"], t["rule"]["length"],
+                      op.get("drive_shift", 0), shifts)
+
+
 def _header(t, src, digest, *, plan):
-    _require(t["schema"] == _SCHEMA and t["restart_sha256"] == digest
+    _require(t["schema"] in (_SCHEMA_V1, _SCHEMA) and t["restart_sha256"] == digest
              and t["physical_validation"] == "pending" and t["discrete_stationary"] is False
              and t["process"] == ("checked" if plan else "completed"), "BDD causal origin")
     for key in ("input_sha256", "identities", "configuration", "channels", "dimensions", "bdd_layout",
@@ -186,6 +200,7 @@ def _header(t, src, digest, *, plan):
     m = op["subdivisions"]
     base = src["matsubara"]["continuation"]["rule"]
     _require(identical(t["rule"], _rule(base, m)), "BDD causal grid")
+    _energy_groups(t, plan=plan)
     layout = dict(dimensions=src["dimensions"], working_nodes=base["length"], pad=base["pad"])
     storage = verify_plan_storage(t, layout, causal=m)
     flow = "flow_buffers" in storage["field_storage"]
@@ -255,7 +270,7 @@ def _previous(root, t, src, digest):
     earlier, sha = _document(root, "summary.toml")
     _require(t["previous_sha256"] == sha, "BDD causal previous SHA-256")
     _header(earlier, src, digest, plan=False)
-    for k in ("versions", "rule"):
+    for k in ("schema", "versions", "rule"):
         _require(identical(earlier[k], t[k]), "BDD causal changed "+k)
     _require(earlier["causal"]["interpolation"] == t["causal"]["interpolation"],
              "BDD causal changed interpolation")
@@ -319,6 +334,8 @@ def _verify(card, source, step, restart, *, verified_source=None):
         out["radial"] = t["radial"]
     if not planned:
         used, fresh, data = _arrays(step, t)
+        if "energy_groups" in t:
+            out["energy_groups"] = t["energy_groups"]
         if "frozen" in t:
             out["frozen"] = t["frozen"]
         if "transfer" in t:

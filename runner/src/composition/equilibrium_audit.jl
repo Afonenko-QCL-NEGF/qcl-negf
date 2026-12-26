@@ -30,6 +30,7 @@ function _bdd_audit_options(mode,control,report)
         order isa Int && 2<=order<=128 && max_steps isa Int && max_steps>=0 &&
             max_dress isa Int && max_dress>0 && max_upper isa Int && max_upper>0 ||
             throw(ArgumentError("invalid joint controls"))
+        report["replay"]["energy_groups_version"] = 1
         return (;max_bytes,order,max_steps,max_dress,max_upper)
     end
     max_nodes = get(raw,:max_nodes,nothing)
@@ -70,7 +71,8 @@ end
 
 function _bdd_auxiliary_output!(files,root,name,x)
     if x isa NamedTuple
-        return Dict(string(k)=>_bdd_auxiliary_output!(files,root,name*"_"*string(k),v)
+        return Dict(string(k)=>(k===:energy_groups ? _equilibrium_plain(v) :
+            _bdd_auxiliary_output!(files,root,name*"_"*string(k),v))
             for (k,v) in pairs(x) if !isnothing(v))
     elseif x isa AbstractArray && eltype(x) in (Float64,ComplexF64,Int) && !isempty(x)
         files[name] = _equilibrium_binary(root,name,Array(x))
@@ -137,11 +139,17 @@ function _bdd_auxiliary(mode,control,report,point,geo,chain,thermal,out,initial,
     (;max_bytes) = control
     cfg = report["configuration"]
     if mode===:joint
-        return LinkedCore.linked_bdd_joint(problem,chain,out,initial.lower;
+        result = LinkedCore.linked_bdd_joint(problem,chain,out,initial.lower;
             thermal_energy,phonon_energy,grid=Symbol(cfg["matsubara_grid"]),
             electrostatics=(;profiles=point.profiles,grids=point.g,scales=point.s),
             state=X,stride=cfg["field_stride"],seed=cfg["seed_meV"]/(1e3*thermal.energy_eV),
             observe,control...)
+        for row in result.rows
+            a = row.axis
+            _bdd_check_energy_groups(_equilibrium_plain(get(a,:energy_groups,nothing)),
+                a.n,a.shift,a.offsets)
+        end
+        return result
     end
     function probe(i)
         checkbounds(Bool,out.omega,i) || throw(ArgumentError("unknown imaginary frequency"))

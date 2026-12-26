@@ -7,7 +7,7 @@ import QCLNEGFRunner as R
         root, parent = mkdir(joinpath(directory,"compact")),mkdir(joinpath(directory,"full"))
         t = Dict{String,Any}(k=>Dict() for k in ("identities","source_identity","versions",
             "bdd_layout","bdd_applied","passport"))
-        t["schema"] = R._BDD_CAUSAL_SCHEMA
+        t["schema"] = R._BDD_CAUSAL_SCHEMA_V1
         t["input_sha256"],t["restart_sha256"],t["previous_sha256"] = repeat.(("a","b","c"),64)
         t["mode_endian"] = "little"
         t["process"],t["physical_validation"] = "completed","pending"

@@ -356,8 +356,10 @@ end
         report = Dict{String,Any}(k=>Dict() for k in ("identities","source_identity","versions",
             "bdd_layout","bdd_applied","passport"))
         report["schema"] = Runner._BDD_CAUSAL_SCHEMA
+        report["bdd_layout"] = Dict("axes"=>Dict("contour"=>Dict("stride"=>1),
+            "la"=>Dict("shifts"=>[0,1])))
         report["configuration"] = Dict("cells"=>[2,1],"rank"=>2,"rings"=>2)
-        report["rule"] = Dict("length"=>3)
+        report["rule"] = Dict("length"=>3,"pad"=>2)
         report["causal"] = Dict("mode"=>"neutral","subdivisions"=>2,"interpolation"=>"linear")
         report["input_sha256"] = repeat("a",64)
         report["restart_sha256"] = repeat("b",64)
@@ -371,11 +373,31 @@ end
         fresh = (;n=3n,p=4n,U=[-1.,0.,1.],mu=-.4)
         a = zeros(3,2)
         data = (;T=a,D=a,I=a,FA=a)
-        q = (;used,fresh,data,used_mu=fresh.mu,rule=(;length=3),metrics=(;I=1.),currents=(;current=zeros(4)))
+        q = (;used,fresh,data,used_mu=fresh.mu,rule=(;length=3,pad=2),metrics=(;I=1.),currents=(;current=zeros(4)))
+        @test_throws ArgumentError Runner._bdd_causal_save!(report,root,q)
+        energy_groups = (;n=3,stride=0,shifts=[0,2,2],active=Bool[1,1,1],offsets=[2],
+            period=2,labels=[1,2],groups=2)
+        q = (;q...,energy_groups)
         Runner._bdd_causal_save!(report,root,q)
         Runner._equilibrium_publish(root,report)
         @test Runner._bdd_causal_restart(root,expected)==fresh
         @test haskey(expected,"previous_sha256")
+        @test TOML.parsefile(joinpath(root,"causal.toml"))["energy_groups"]==
+            Runner._equilibrium_plain(energy_groups)
+        for key in ("active","labels","shifts","stride","missing")
+            broken = deepcopy(report)
+            g = broken["energy_groups"]
+            if key=="missing"
+                delete!(broken,"energy_groups")
+            elseif key=="stride"
+                g[key] = 1
+            else
+                g[key][2] = key=="active" ? false : 1
+            end
+            Runner._equilibrium_publish(root,broken)
+            @test_throws ArgumentError Runner._bdd_causal_restart(root,expected)
+        end
+        Runner._equilibrium_publish(root,report)
         @test report["currents"]["current"]==zeros(4)
         damaged=deepcopy(report)
         damaged["currents"]["current"][2]=1.
@@ -501,7 +523,7 @@ end
     mktempdir() do root
         t = Dict{String,Any}(k=>Dict() for k in ("identities","source_identity","versions",
             "bdd_layout","bdd_applied","passport"))
-        t["schema"] = Runner._BDD_CAUSAL_SCHEMA
+        t["schema"] = Runner._BDD_CAUSAL_SCHEMA_V1
         t["input_sha256"] = repeat("a",64)
         t["restart_sha256"] = repeat("b",64)
         t["previous_sha256"] = repeat("c",64)

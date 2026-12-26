@@ -9,6 +9,7 @@ import numpy as np
 from .equilibrium import _EPS, _radial, _require, _same
 from .equilibrium_annular import annular_faces
 from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_energy_groups import verify_groups
 from .equilibrium_bdd_history import AMPS, BALANCE, GAUSS, POWER, _RESIDUALS, _audit, _numbers, _numerical
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _RATE, _gap, _poisson_step
 from .equilibrium_contour import _grid
@@ -123,7 +124,7 @@ def _axes(row, plan, radial):
                     phase=.5 if q == 1 else 0., step=rule["step"]/q, shift=plan["shift"]*q,
                     voltage=plan["voltage"], y=q*rule["y"])
     _require(identical({key: a[key] for key in expected}, expected)
-             and set(a) == {*expected, "shifts", "offsets", "wk"}, "BDD joint energy axis")
+             and set(a)-{"energy_groups"} == {*expected, "shifts", "offsets", "wk"}, "BDD joint energy axis")
     _same(row["cutoff"], min(math.pi, 2*rule["y"]*rule["step"]/rule["tau"])/q, "BDD joint cutoff")
     _same(_array(a["wk"], wk.shape, "wk"), wk, "BDD joint wk", rtol=64*len(k)*_EPS)
     _same(_array(a["shifts"], shifts.shape, "shifts"), shifts, "BDD joint shifts")
@@ -432,10 +433,17 @@ def verify_joint(t, source, audit, *, expected_u=None) -> dict:
         step, initial = _input(t, source, expected_u, rows)
         tags = [(q, order, i) for q in (1, 2) for order in (0, plan["order"]) for i in (1, 2)]
         results = []
+        grouped = "energy_groups_version" in t["replay"]
+        _require(not grouped or identical(t["replay"]["energy_groups_version"], 1), "BDD joint groups version")
         for pos, raw in enumerate(rows):
             u = initial if pos % 2 == 0 else rows[pos-1]["next_U"]
             _require(identical(raw["err"], rows[0]["err"]), "BDD joint affine Hamiltonian")
             results.append(_row(raw, tags[pos], plan, radial, source["passport"], u))
+            axis = raw["axis"]
+            _require(grouped == ("energy_groups" in axis), "BDD joint energy groups presence")
+            if grouped:
+                results[-1]["energy_groups"] = verify_groups(
+                    axis["energy_groups"], source["passport"], axis["n"], axis["shift"], axis["offsets"].tolist())
         status, reason = _outcome(plan, results, support)
         complete = status == "complete"
         fields = {"status", "reason", "method", "plan", "mu", "support", "rows", "physical_validation"}

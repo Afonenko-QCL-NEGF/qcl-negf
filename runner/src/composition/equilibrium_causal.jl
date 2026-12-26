@@ -180,9 +180,39 @@ function _bdd_area_control(order,interpolation,rule,stencil)
         stencil isa Int && stencil in (5,7)
 end
 
-const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v1"
+const _BDD_CAUSAL_SCHEMA_V1 = "qcl-bdd-causal/v1"
+const _BDD_CAUSAL_SCHEMA = "qcl-bdd-causal/v2"
+
+# Нумерацию строит Solver. На записи и рестарте сверяем с фактической
+# мерой и сдвигами, включая их знак. Analysis заново обходит все рёбра.
+function _bdd_check_energy_groups(g,n,stride,shifts)
+    g isa AbstractDict && Set(keys(g))==Set(("n","stride","shifts","active","offsets",
+        "period","labels","groups")) && g["n"]===n && g["stride"]===stride &&
+        g["shifts"]==shifts && all(h->h isa Int,g["shifts"]) &&
+        length(g["active"])==length(shifts) && all(b->b isa Bool,g["active"]) &&
+        g["period"] isa Int && g["groups"] isa Int &&
+        1<=g["groups"]<=g["period"]<=n && length(g["labels"])==g["period"] &&
+        all(i->i isa Int && 1<=i<=g["groups"],g["labels"]) &&
+        all(i->i isa Int && 0<i<n,g["offsets"]) ||
+        throw(ArgumentError("different BDD energy groups"))
+    return nothing
+end
+
+function _bdd_causal_energy_groups(t)
+    if get(t,"schema",nothing)!=_BDD_CAUSAL_SCHEMA
+        haskey(t,"energy_groups") && throw(ArgumentError("unexpected BDD energy groups"))
+        return nothing
+    end
+    rule,op = t["rule"],t["causal"]
+    a = t["bdd_layout"]["axes"]
+    h = Base.checked_mul(a["contour"]["stride"],op["subdivisions"])
+    shifts = [h.*a["la"]["shifts"];rule["pad"]]
+    return _bdd_check_energy_groups(get(t,"energy_groups",nothing),rule["length"],
+        get(op,"drive_shift",0),shifts)
+end
 
 function _bdd_causal_seal(t)
+    _bdd_causal_energy_groups(t)
     if haskey(t,"potential_factors")
         t["causal"]["mode"]=="neutral" && haskey(t,"nodes") ||
             throw(ArgumentError("BDD potential factors outside neutral quadrature"))
@@ -190,7 +220,7 @@ function _bdd_causal_seal(t)
     end
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
         "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","radial",
-        "currents","preparation","transfer","frozen","potential_factors","source_preparation")
+        "currents","preparation","transfer","frozen","potential_factors","source_preparation","energy_groups")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -412,6 +442,11 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
 end
 
 function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothing)
+    if report["schema"]==_BDD_CAUSAL_SCHEMA
+        hasproperty(result,:energy_groups) || throw(ArgumentError("missing BDD energy groups"))
+        report["energy_groups"] = _equilibrium_plain(result.energy_groups)
+        _bdd_causal_energy_groups(report)
+    end
     isequal(get(report,"radial",nothing),_equilibrium_plain(get(result,:radial,nothing))) ||
         error("different applied BDD causal radial quadrature")
     files = report["mode_files"] = Dict{String,Any}()

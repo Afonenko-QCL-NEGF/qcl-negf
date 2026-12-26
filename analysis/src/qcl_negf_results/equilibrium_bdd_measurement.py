@@ -138,8 +138,15 @@ def _field(t, src, source, root, data, state):
     names = ("bdd_lower", "bdd_links", "bdd_diagonal", "bdd_frame", "contour_1_used",
              "matsubara_G", "matsubara_moment")
     files = {k: _array(source, k, src["mode_files"][k], src["mode_endian"]) for k in names}
+    cell = t.get("changed") == "cell_continuation"
+    upper, shared = None, False
+    if cell:
+        from .equilibrium_bdd_cell_replay import check_lines, check_state
+        check_state(t, fresh)
+        upper, meta = check_lines(t, used, fresh, data.pop("bdd_cell_upper"), data.pop("bdd_cell_h"), measure[3])
+        shared = t["cell"]["drive_boundary"] == "shared_paired"
     green, report = field_chain(src, cfg, measure, files, lower=files["bdd_lower"],
-                                used=used, fresh=fresh, references=mode == "step")
+                                used=used, fresh=fresh, references=mode == "step", cell_upper=upper, shared=shared)
     pad = f["rule"]["pad"]
     errors = {}
     for k in "GLPYS":
@@ -151,6 +158,10 @@ def _field(t, src, source, root, data, state):
             expected = green[k][:, pad:-pad].transpose(2, 3, 1, 0)
         errors[k] = _block_error(saved, expected, "measurement "+k)
     result = dict(matrix_errors=errors, inverse=report["inverse"])
+    if cell:
+        errors["cell_green"] = _block_error(data.pop("bdd_cell_green"), green["Y"].transpose(2, 3, 1, 0),
+                                             "BDD extended upper Green")
+        result.update(cell=meta, unverified=["solver_static_input_hash"])
     if mode == "dyson":
         return result
     charge = report["charge"]
@@ -159,7 +170,14 @@ def _field(t, src, source, root, data, state):
     if mode == "integrate":
         return result
     _require(t["transfer"]["amount"] == 0., "BDD measurement charge adjustment")
-    gauss, gap = _poisson_step(p, used["U"], fresh["U"], charge["profile"], None, t["gauss"])
+    profile = charge["profile"]
+    if cell:
+        comp = t["complement"]
+        meta["complement_gauss"], meta["complement_error_E0"] = _poisson_step(
+            p, used["U"], np.asarray(comp["U"]), profile, None, comp["gauss"])
+        profile = report["direct_profile"]
+        meta["profile_error"] = _gap(t["profile"], profile, "cell direct profile", _NUMBER, summed=True)
+    gauss, gap = _poisson_step(p, used["U"], fresh["U"], profile, None, t["gauss"])
     current, saved = report["currents"], t["currents"]
     amps = {k: current[k] for k in ("current", "direct", "seam", "collision")}
     err_j = _comparison(saved, amps, _CURRENT, summed=("seam", "collision"))
@@ -168,9 +186,13 @@ def _field(t, src, source, root, data, state):
         _gap(saved["balance"][k], value, k, _CURRENT if k in _AMPS else _POWER)
     result.update(gauss=gauss, potential_error_E0=gap, current_A_cm2=current["current"][0],
                   current_error_A_cm2=err_j, power_error_W_cm2=err_w, balance=current["balance"])
-    vertices = _changed_operator(t, src, root, measure, files["bdd_frame"])
+    vertices = None if cell else _changed_operator(t, src, root, measure, files["bdd_frame"])
     actual = field_fresh(src, cfg, measure, files, **green, vertices=vertices)
-    error, rates, _, _ = _matrices(used, fresh, actual, measure[3], f, b["kT"])
+    error, rates, residuals, minima = _matrices(used, fresh, actual, measure[3], f, b["kT"])
+    if cell:
+        _gap(report["check"]["minimum_psd"][2:4], minima, "cell fresh minimum_psd", _MATRIX)
+        meta["check_error"] = _comparison(t["check"], report["check"], _MATRIX)
+        meta["error"] = _comparison(t["errors"], dict(**residuals, r_green=1., r_l=1., r_u=1.), _MATRIX)
     _gap(t["jump_error"], actual["jump_error"], "jump_error", _MATRIX)
     for key, value in actual["boundary"].items():
         _gap(t["boundary"][key], value, key, _CURRENT if key == "removed_current" else _MATRIX)
@@ -182,7 +204,7 @@ def _field(t, src, source, root, data, state):
     return result
 
 
-def _verify(card, source, root):
+def _verify(card, source, root, *, cell_restart=None):
     src, digest = _document(source, "summary.toml")
     t, signature = _document(root, "summary.toml")
     _require(t["schema"] == "qcl-bdd-measurement/v1" and t["process"] == "completed"
@@ -198,6 +220,9 @@ def _verify(card, source, root):
              "BDD measurement field")
     op = t["replay"]
     mode = op["mode"]
+    cell = t.get("changed") == "cell_continuation"
+    _require(mode == "step" if cell else cell_restart is None and not {"cell", "cell_seal_sha256"} & t.keys()
+             and not {"cell_continuation", "drive_boundary"} & op.keys(), "BDD cell selector")
     _require(mode in (*_FIELD, "joint", "basis", "tails", "feedback"), "BDD measurement mode")
     _require(mode == "step" or not {"changed", "replacement", "resonances", "cache"} & t.keys(),
              "BDD measurement step fields")
@@ -216,6 +241,9 @@ def _verify(card, source, root):
     data = {k: _array(root, k, v, t["mode_endian"]) for k, v in table.items()}
     if mode in _FIELD or mode == "joint":
         state = _state(source, src, digest, op)
+        if cell:
+            from .equilibrium_bdd_cell_replay import cell_input
+            state = cell_input(root, t, src, state, cell_restart, _array)
     else:
         _require(op["state"] == "prepared" and "step" not in op, "BDD thermal selector")
     if mode in _FIELD:
@@ -243,9 +271,9 @@ def _verify(card, source, root):
                 checked_arrays=len(expected), result=result)
 
 
-def verify_measurement(card: Path, source: Path, root: Path) -> dict:
+def verify_measurement(card: Path, source: Path, root: Path, *, cell_restart: Path | None = None) -> dict:
     """Сверить сводки, двоичные данные и измерение с указанной ролью."""
     try:
-        return _verify(card, source, root)
+        return _verify(card, source, root, cell_restart=cell_restart)
     except (KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as exc:
         raise ValueError(f"invalid BDD measurement {exc}") from exc

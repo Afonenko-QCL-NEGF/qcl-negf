@@ -40,6 +40,7 @@ def main() -> None:
     measurement = commands.add_parser("verify-bdd-measurement", help="проверить повторное измерение БДД")
     for arg in ("card", "source", "measurement"):
         measurement.add_argument(arg, type=Path, metavar=arg.upper())
+    measurement.add_argument("--cell-restart", type=Path, help="родитель шага с постоянной Γ на ячейках")
     causal = commands.add_parser("verify-bdd-causal", help="проверить шаг БДД в нуле или поле либо план TOML")
     for arg in ("card", "source", "step"):
         causal.add_argument(arg, type=Path, metavar=arg.upper())
@@ -89,7 +90,7 @@ def main() -> None:
             value = verify_bdd_plan(args.card, args.check)
         elif args.command == "verify-bdd-measurement":
             from .equilibrium_bdd_measurement import verify_measurement
-            value = verify_measurement(args.card, args.source, args.measurement)
+            value = verify_measurement(args.card, args.source, args.measurement, cell_restart=args.cell_restart)
         elif args.command == "verify-bdd-causal":
             from .equilibrium_bdd_causal import verify_causal_step
             value = verify_causal_step(args.card, args.source, args.step, restart=args.restart)

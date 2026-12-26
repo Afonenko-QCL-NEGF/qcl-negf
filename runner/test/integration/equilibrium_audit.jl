@@ -10,6 +10,15 @@ include("../support/equilibrium_pair.jl")
     parse_control(mode;kw...) = R._bdd_audit_options(mode,(;max_bytes=100,kw...),plan)
     @test parse_control(:basis;ring=2)==(;max_bytes=100,ring=2,frequency=1)
     @test parse_control(:joint).max_upper==72
+    @test plan["replay"]["energy_groups_version"]===1
+    mktempdir() do root
+        files = Dict{String,Any}()
+        energy_groups = (;n=5,stride=3,shifts=[0,4],active=[false,true],offsets=[3,4],
+            period=3,labels=[1,1,2],groups=2)
+        packed = R._bdd_auxiliary_output!(files,root,"joint",(;axis=(;energy_groups)))
+        @test packed["axis"]["energy_groups"]==R._equilibrium_plain(energy_groups)
+        @test isempty(files)
+    end
     @test parse_control(:joint;max_steps=0).max_steps==0
     @test parse_control(:tails;max_nodes=1024,lower=[[-10,2]]).lower==[(-10.,2)]
     @test parse_control(:tails;max_nodes=32,k_prime_subdivisions=1)==parse_control(:tails;max_nodes=32)
