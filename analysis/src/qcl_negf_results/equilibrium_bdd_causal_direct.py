@@ -9,6 +9,7 @@ from .equilibrium import _require
 from .equilibrium_bdd_area import area_lines, area_nodes
 from .equilibrium_bdd_causal_flow import add_ring, finish_flow, fold_flow, verify_flow, zero_flow
 from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _live_pair, _minimum, _ring
+from .equilibrium_bdd_constrained import constraint_check, constraint_pair, constraint_trace
 from .equilibrium_bdd_direct import _scatter, _split
 from .equilibrium_bdd_kinetic import kinetic_check, kinetic_pair, kinetic_trace
 from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
@@ -89,8 +90,7 @@ def _sources(src, measure, q, stride, pad, kt, green, *, paired=False):
     return direct
 
 
-def _injection(src, measure, q, stride, pad, kt, fresh, green, *, paired=False):
-    direct = _sources(src, measure, q, stride, pad, kt, green, paired=paired)
+def _check_injection(direct, fresh):
     peak, tails = {}, {}
     for key in ("n", "p"):
         peak[key] = tails[key] = 0.
@@ -175,12 +175,20 @@ def _inspect(t, src, files, measure, earlier, used, fresh):
     return terms, metrics, report, green
 
 
-def _one(src, t, measure, files, earlier, used, fresh):
+def _one(src, t, measure, files, earlier, used, fresh, *, constrained=None):
     terms, metrics, report, green = _inspect(t, src, files, measure, earlier, used, fresh)
     metrics.update(_change(used, fresh, measure[3]))
     _, stride, _, kt = _grid(src, measure)
-    inj = _injection(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
-                     t["rule"]["pad"], kt, fresh, green, paired=_paired(t))
+    rates = _sources(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
+                     t["rule"]["pad"], kt, green, paired=_paired(t))
+    inj = _check_injection(rates, fresh)
+    if constrained is not None:
+        raw, column, sample = constrained
+        direct = {k: v.transpose(2, 3, 1, 0) for k, v in rates.items()}
+        delta = _change(raw, direct, measure[3])
+        trace = constraint_trace(src["passport"], t["rule"], measure[3], raw, used, column, rates, green)
+        report["constrained"] = dict(sample, number=float(terms[2].sum()), input_n=delta["wn"],
+                                     input_p=delta["wp"], **trace)
     return terms, metrics, report, inj
 
 
@@ -222,6 +230,25 @@ def _charge_sample(src, t, measure, files, earlier, used, j):
     response = _inspect(header, src, files, measure, None, trial, trial)[0]
     return dict(direct=float(terms[2].sum()), thermal=float(response[2].sum()),
                 raw_n=norms["wn"], raw_p=norms["wp"], delta_n=delta["wn"], delta_p=delta["wp"])
+
+
+def _constraint_sample(src, t, measure, files, earlier, used, j):
+    """Число Y и отклики на обе колонки до подстановки ограниченной пары."""
+    q = t["transfer"]["constrained"]
+    kt = _grid(src, measure)[3]
+    raw = dict(used, n=earlier["n"][..., j], p=earlier["p"][..., j])
+    columns = constraint_pair(t["rule"], t["used_mu"], kt, raw, used, q)
+    terms, norms, _ = _raw_sample(src, t, measure, files, raw)
+    sample = dict(direct=float(terms[2].sum()), raw_n=norms["wn"], raw_p=norms["wp"],
+                  raw_width=norms["width"], width_change=_change(raw, used, measure[3])["width"])
+    header = {k: v for k, v in t.items() if k != "currents"}
+    for k, column in columns.items():
+        # Вычитаем из той матрицы, которую взвешивали, до сложения с другой.
+        pair = raw["p"]+(raw["n"]-column) if k == "vacancy" else raw["n"]+(raw["p"]-column)
+        trial = dict(raw, n=column, p=pair)
+        values = _inspect(header, src, files, measure, None, trial, trial)[0]
+        sample[k] = float(values[2].sum())
+    return raw, columns[q["key"]], sample
 
 
 def _kinetic_sample(src, t, measure, files, earlier, used, j, number):
@@ -267,7 +294,13 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
         row, state = dict(t, rule=rule), part(used)
         if t["causal"].get("prepare_charge"):
             samples.append((u["weight"], _charge_sample(src, row, measure, files, earlier, state, j)))
-        terms, metrics, current, inj = _one(src, row, measure, files, None, state, part(fresh))
+        constraint = None
+        if t["causal"].get("prepare_constrained"):
+            constraint = _constraint_sample(src, row, measure, files, earlier, state, j)
+        terms, metrics, current, inj = _one(src, row, measure, files, None, state, part(fresh),
+                                             constrained=constraint)
+        if constraint is not None:
+            samples.append((u["weight"], current["constrained"]))
         if t["causal"].get("prepare_kinetic"):
             obs = _kinetic_sample(src, row, measure, files, earlier, state, j, float(terms[2].sum()))
             samples.append((u["weight"], obs))
@@ -287,6 +320,8 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
     if t["causal"].get("prepare_kinetic"):
         report["kinetic"] = kinetic_check(t["transfer"]["kinetic"], samples, float(total[2].sum()),
                                           src["passport"], used["U"])
+    elif t["causal"].get("prepare_constrained"):
+        report["constrained"] = constraint_check(t["transfer"]["constrained"], samples, float(total[2].sum()))
     elif samples:
         report["charge"] = _charge_check(t["transfer"]["charge"], samples, float(total[2].sum()))
     return total, limits, report, injection

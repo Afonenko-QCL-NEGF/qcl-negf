@@ -69,7 +69,7 @@ def _drive(t, src, nodes):
     op = t["causal"]
     boundary = _boundary(op)
     if op["mode"] != "driven":
-        _require(not {"drive_shift", "voltage", "prepare_charge", "prepare_kinetic"} & op.keys(),
+        _require(not {"drive_shift", "voltage", "prepare_charge", "prepare_kinetic", "prepare_constrained"} & op.keys(),
                  "BDD unexpected drive at zero")
         return set()
     cfg, seed = src["configuration"], src["matsubara"]["continuation"]
@@ -94,6 +94,11 @@ def _drive(t, src, nodes):
         _require(op["prepare_kinetic"] is True and boundary == "shared_paired" and "prepare_charge" not in op,
                  "BDD invalid kinetic control")
         fields.add("prepare_kinetic")
+    if "prepare_constrained" in op:
+        _require(op["prepare_constrained"] is True and boundary == "shared_paired"
+                 and op.get("limiter") == "continuous" and not {"prepare_charge", "prepare_kinetic"} & op.keys(),
+                 "BDD invalid constrained control")
+        fields.add("prepare_constrained")
     return fields
 
 
@@ -315,7 +320,7 @@ def _verify(card, source, step, restart, *, verified_source=None):
             _require(identical(state["mu"], t["used_mu"]), "BDD causal free mu")
             # Полевой перенос разрешает только проверяемое перераспределение
             # обеих инжекций. Входной потенциал остаётся прежним.
-            corrected = t["causal"].get("prepare_charge") or t["causal"].get("prepare_kinetic")
+            corrected = any(t["causal"].get(k) for k in ("prepare_charge", "prepare_kinetic", "prepare_constrained"))
             keys = ("U",) if corrected else ("U", "n", "p")
             for key in keys:
                 x, y = used[key], state[key]

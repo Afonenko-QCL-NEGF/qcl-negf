@@ -58,6 +58,11 @@ def verify_transfer(t, nodes, *, plan):
     requested = "verify_transfer" in t["causal"]
     charge = "prepare_charge" in t["causal"]
     kinetic = "prepare_kinetic" in t["causal"]
+    constrained = "prepare_constrained" in t["causal"]
+    if constrained:
+        _require(requested and not charge and not kinetic and t["causal"]["prepare_constrained"] is True
+                 and t["causal"]["mode"] == "driven" and t["causal"].get("drive_boundary") == "shared_paired"
+                 and t["causal"].get("limiter") == "continuous", "BDD constrained preparation mode")
     if kinetic:
         _require(requested and not charge and t["causal"]["prepare_kinetic"] is True
                  and t["causal"]["mode"] == "driven" and t["causal"].get("drive_boundary") == "shared_paired",
@@ -81,9 +86,13 @@ def verify_transfer(t, nodes, *, plan):
         from .equilibrium_bdd_kinetic import verify_kinetic
         fields.add("kinetic")
         verify_kinetic(t, report.get("kinetic"), nodes)
+    if constrained:
+        from .equilibrium_bdd_constrained import verify_constraint
+        fields.add("constrained")
+        verify_constraint(t, report.get("constrained"), nodes)
     _require(set(report) == fields
              and type(report["stride"]) is int and report["stride"] == t["causal"].get("drive_shift", 0)
-             and report["correction"] is (charge or kinetic)
+             and report["correction"] is (charge or kinetic or constrained)
              and isinstance(report["rows"], list) and len(report["rows"]) == len(nodes),
              "BDD transfer axes")
     rule = t["rule"]

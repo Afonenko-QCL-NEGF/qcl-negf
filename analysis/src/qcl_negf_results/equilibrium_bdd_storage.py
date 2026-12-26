@@ -100,7 +100,7 @@ def _causal_storage(t, layout, m, threads):
         contacts += 64*reach*(r+2)*k
         boundary = t["causal"].get("drive_boundary")
         if boundary in ("shared", "shared_paired"):
-            channels = 4 if t["causal"].get("prepare_charge") else 2
+            channels = 4 if t["causal"].get("prepare_charge") or t["causal"].get("prepare_constrained") else 2
             contacts += (n+2*pad)*k*(32+16*channels)+threads*(16*r+8*channels)
         if boundary in ("window_paired", "shared_paired"):
             contacts += 32*(n+2*pad)*k*r*r
@@ -142,6 +142,14 @@ def _causal_storage(t, layout, m, threads):
         copies = 1+int(t["configuration"].get("bdd_radial_order", 0) > 1)
         smooth["charge"] = 2*copies*(n+2*pad)*k*(16*r*r+8*(2*z+1))+2*matrix
         extra += smooth["charge"]
+    if t.get("causal", {}).get("prepare_constrained"):
+        copies = 1+int(t["configuration"].get("bdd_radial_order", 0) > 1)
+        channels = 2*copies*(n+2*pad)*k*(16*r*r+8*(2*z+1))
+        live = 8*q*(n*k+4*z*k+64*z+128)
+        smooth["constrained_buffers"] = channels+8*matrix+live
+        smooth["constrained_log"] = 2*(8192+1024*q)
+        extra += smooth["constrained_buffers"]
+        disk += smooth["constrained_log"]
     if t.get("causal", {}).get("prepare_kinetic"):
         size = n*k
         depth = (n-1)//abs(t["causal"]["drive_shift"])
