@@ -57,6 +57,11 @@ def _charge(q):
 def verify_transfer(t, nodes, *, plan):
     requested = "verify_transfer" in t["causal"]
     charge = "prepare_charge" in t["causal"]
+    kinetic = "prepare_kinetic" in t["causal"]
+    if kinetic:
+        _require(requested and not charge and t["causal"]["prepare_kinetic"] is True
+                 and t["causal"]["mode"] == "driven" and t["causal"].get("drive_boundary") == "shared_paired",
+                 "BDD kinetic preparation mode")
     if charge:
         _require(requested and t["causal"]["prepare_charge"] is True and t["causal"]["mode"] == "driven",
                  "BDD charge preparation mode")
@@ -72,9 +77,13 @@ def verify_transfer(t, nodes, *, plan):
     if charge:
         fields.add("charge")
         _charge(report.get("charge"))
+    if kinetic:
+        from .equilibrium_bdd_kinetic import verify_kinetic
+        fields.add("kinetic")
+        verify_kinetic(t, report.get("kinetic"), nodes)
     _require(set(report) == fields
              and type(report["stride"]) is int and report["stride"] == t["causal"].get("drive_shift", 0)
-             and report["correction"] is charge
+             and report["correction"] is (charge or kinetic)
              and isinstance(report["rows"], list) and len(report["rows"]) == len(nodes),
              "BDD transfer axes")
     rule = t["rule"]

@@ -142,6 +142,19 @@ def _causal_storage(t, layout, m, threads):
         copies = 1+int(t["configuration"].get("bdd_radial_order", 0) > 1)
         smooth["charge"] = 2*copies*(n+2*pad)*k*(16*r*r+8*(2*z+1))+2*matrix
         extra += smooth["charge"]
+    if t.get("causal", {}).get("prepare_kinetic"):
+        size = n*k
+        depth = (n-1)//abs(t["causal"]["drive_shift"])
+        vertices = pairs+z
+        band = 8*(size**2+size+(3*size-2)*size)
+        columns = 8*(n+2*pad)*k*(6*r*r+6*vertices+3+2*depth)+8*vertices*k*k*groups
+        work_rows = 8*threads*(depth+2*size+6*vertices+8*z*z)
+        live = 8*q*(24*size+4*z*k+64*z)
+        log = 8192+q*(32*size+4096)
+        buffers = band+columns+work_rows+live+8*size*(20*r*r+32)+2*log
+        smooth.update(kinetic_band=band, kinetic_buffers=buffers, kinetic_log=log)
+        extra += buffers
+        disk += log
     if "prepare_steps" in t.get("causal", {}):
         depth, steps = t["causal"]["prepare_history"], t["causal"]["prepare_steps"]
         b = r*(r+1)//2

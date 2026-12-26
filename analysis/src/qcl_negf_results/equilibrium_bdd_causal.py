@@ -69,7 +69,8 @@ def _drive(t, src, nodes):
     op = t["causal"]
     boundary = _boundary(op)
     if op["mode"] != "driven":
-        _require(not {"drive_shift", "voltage", "prepare_charge"} & op.keys(), "BDD unexpected drive at zero")
+        _require(not {"drive_shift", "voltage", "prepare_charge", "prepare_kinetic"} & op.keys(),
+                 "BDD unexpected drive at zero")
         return set()
     cfg, seed = src["configuration"], src["matsubara"]["continuation"]
     shift = cfg["field_stride"]*src["bdd_layout"]["axes"]["contour"]["stride"]
@@ -89,6 +90,10 @@ def _drive(t, src, nodes):
     if "prepare_charge" in op:
         _require(op["prepare_charge"] is True, "BDD invalid charge control")
         fields.add("prepare_charge")
+    if "prepare_kinetic" in op:
+        _require(op["prepare_kinetic"] is True and boundary == "shared_paired" and "prepare_charge" not in op,
+                 "BDD invalid kinetic control")
+        fields.add("prepare_kinetic")
     return fields
 
 
@@ -310,7 +315,8 @@ def _verify(card, source, step, restart, *, verified_source=None):
             _require(identical(state["mu"], t["used_mu"]), "BDD causal free mu")
             # Полевой перенос разрешает только проверяемое перераспределение
             # обеих инжекций. Входной потенциал остаётся прежним.
-            keys = ("U",) if t["causal"].get("prepare_charge") else ("U", "n", "p")
+            corrected = t["causal"].get("prepare_charge") or t["causal"].get("prepare_kinetic")
+            keys = ("U",) if corrected else ("U", "n", "p")
             for key in keys:
                 x, y = used[key], state[key]
                 _require(x.shape == y.shape, "BDD causal free axes")
@@ -329,6 +335,8 @@ def _verify(card, source, step, restart, *, verified_source=None):
         measure = _measure(src["configuration"], src["passport"])
         out.update(checked_arrays=len(t["mode_files"]), used_mu_E0=t["used_mu"],
                    result=causal_direct(src, t, measure, files, state, used, fresh, data))
+        if t["causal"].get("prepare_kinetic"):
+            out["result"]["unverified"].extend(("kinetic_linear_solver", "kinetic_bound_optimizer"))
         if "potential_factors" in t:
             out["potential_factors"] = t["potential_factors"]
         if "potential_factors" in t or any("potential_factors" in r for r in t.get("preparation", {}).get("log", [])):

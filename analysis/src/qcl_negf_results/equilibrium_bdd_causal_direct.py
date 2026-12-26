@@ -10,6 +10,7 @@ from .equilibrium_bdd_area import area_lines, area_nodes
 from .equilibrium_bdd_causal_flow import add_ring, finish_flow, fold_flow, verify_flow, zero_flow
 from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _live_pair, _minimum, _ring
 from .equilibrium_bdd_direct import _scatter, _split
+from .equilibrium_bdd_kinetic import kinetic_check, kinetic_pair, kinetic_trace
 from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
 from .equilibrium_bdd_smooth import smooth_line_errors
 from .equilibrium_contour import _grid, _vertices
@@ -194,26 +195,45 @@ def _prepared_pair(raw, actual, f, q, wk):
     return fp, _change(raw, actual, wk)
 
 
-def _charge_sample(src, t, measure, files, earlier, used, j):
-    """Два полных обращения. В пробе fp сохраняем прежнюю Γ в сумме двух источников."""
-    rule, q = t["rule"], t["transfer"]["charge"]
+def _raw_sample(src, t, measure, files, raw):
+    """Обращение до изменения пары. Исходная ширина и обе линии остаются прежними."""
+    rule = t["rule"]
     _, stride, _, kt = _grid(src, measure)
-    energy = (np.arange(rule["length"])+rule["first"]+rule["phase"])*rule["step"]
-    f = _fermi((energy-t["used_mu"])/kt)
-    raw = dict(used, n=earlier["n"][..., j], p=earlier["p"][..., j])
-    fp, delta = _prepared_pair(raw, used, f, q, measure[3])
-    # Здесь нужны плотность и прямые источники. Итоговые потоки считаются
-    # в основном проходе на фактических исправленных инжекциях.
     header = {k: v for k, v in t.items() if k != "currents"}
     terms, _, _, g = _inspect(header, src, files, measure, None, raw, raw)
     rates = _sources(src, measure, files["bdd_frame"], stride*t["causal"]["subdivisions"],
                      rule["pad"], kt, g, paired=_paired(t))
     norms = _change(raw, {k: v.transpose(2, 3, 1, 0) for k, v in rates.items()}, measure[3])
-    del rates, g
+    trace = kinetic_trace(src["passport"], rule, measure[3], raw, rates, g) if t["causal"].get("prepare_kinetic") else {}
+    return terms, norms, trace
+
+
+def _charge_sample(src, t, measure, files, earlier, used, j):
+    """Два полных обращения. В пробе fp сохраняем прежнюю Γ в сумме двух источников."""
+    rule, q = t["rule"], t["transfer"]["charge"]
+    _, _, _, kt = _grid(src, measure)
+    energy = (np.arange(rule["length"])+rule["first"]+rule["phase"])*rule["step"]
+    f = _fermi((energy-t["used_mu"])/kt)
+    raw = dict(used, n=earlier["n"][..., j], p=earlier["p"][..., j])
+    fp, delta = _prepared_pair(raw, used, f, q, measure[3])
+    terms, norms, _ = _raw_sample(src, t, measure, files, raw)
+    header = {k: v for k, v in t.items() if k != "currents"}
     trial = dict(raw, n=fp, p=raw["n"]+(raw["p"]-fp))
     response = _inspect(header, src, files, measure, None, trial, trial)[0]
     return dict(direct=float(terms[2].sum()), thermal=float(response[2].sum()),
                 raw_n=norms["wn"], raw_p=norms["wp"], delta_n=delta["wn"], delta_p=delta["wp"])
+
+
+def _kinetic_sample(src, t, measure, files, earlier, used, j, number):
+    raw = dict(used, n=earlier["n"][..., j], p=earlier["p"][..., j])
+    kinetic_pair(t["transfer"]["kinetic"]["positions"][j], raw, used)
+    delta = _change(raw, used, measure[3])
+    terms, norms, trace = _raw_sample(src, t, measure, files, raw)
+    before = float(terms[2].sum())
+    return dict(before=before, direct=number-before, profile=terms[2].sum(1),
+                H=float((terms[0]+terms[1]).sum()), raw_n=norms["wn"], raw_p=norms["wp"],
+                raw_width=norms["width"], delta_n=delta["wn"], delta_p=delta["wp"],
+                delta_width=delta["width"], **trace)
 
 
 def _charge_check(q, samples, number):
@@ -248,6 +268,9 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
         if t["causal"].get("prepare_charge"):
             samples.append((u["weight"], _charge_sample(src, row, measure, files, earlier, state, j)))
         terms, metrics, current, inj = _one(src, row, measure, files, None, state, part(fresh))
+        if t["causal"].get("prepare_kinetic"):
+            obs = _kinetic_sample(src, row, measure, files, earlier, state, j, float(terms[2].sum()))
+            samples.append((u["weight"], obs))
         if total is None:
             total = np.zeros_like(terms)
         total += u["weight"]*terms
@@ -261,7 +284,10 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
             row = injection.setdefault(group, {})
             for key, value in values.items():
                 row[key] = max(row.get(key, 0.), value)
-    if samples:
+    if t["causal"].get("prepare_kinetic"):
+        report["kinetic"] = kinetic_check(t["transfer"]["kinetic"], samples, float(total[2].sum()),
+                                          src["passport"], used["U"])
+    elif samples:
         report["charge"] = _charge_check(t["transfer"]["charge"], samples, float(total[2].sum()))
     return total, limits, report, injection
 
