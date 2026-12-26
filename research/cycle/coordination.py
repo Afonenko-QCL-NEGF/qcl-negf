@@ -162,7 +162,10 @@ def branch(
             lead = leadership(program.get("lead"), entries)
             if lead and key in lead["pending"]:
                 return {"state": "merge_required", "lead": lead}
-            if len(active) >= 3:
+            # По одному месту на зарегистрированное направление и ведущего.
+            # Программы без такого разделения сохраняют прежние три места.
+            capacity = max(3, 1 + len(lead["versions"])) if lead else 3
+            if len(active) >= capacity:
                 return {"state": "capacity"}
             topics = set().union(
                 *(program["dependencies"].get(k, ["physics"]) for k in keys)

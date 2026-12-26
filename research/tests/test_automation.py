@@ -138,6 +138,23 @@ class AutomationTests(unittest.TestCase):
             self.task(now=self.now + timedelta(hours=1))["state"], "refresh_required"
         )
 
+    def test_lead_and_four_routes(self):
+        keys = ["angle", "radial", "pool", "chain"]
+        self.spec["lead"] = {"decision": "charge", "routes": keys}
+        c, _ = self.update()
+        refs = " ".join(f"{k}@{v}" for k, v in c["lead"]["versions"].items())
+        entry = dict(memory.seed()["charge"], finding=refs)
+        entry["previous"] = memory.fingerprint(memory.seed()["charge"])
+        entry["sources"] = ["research/knowledge/cases.toml"]
+        memory.record(entry, self.db)
+        self.update()
+        active = [self.task(k) for k in ["charge", *keys]]
+        self.assertEqual([x["state"] for x in active], ["active"] * 5)
+        self.assertEqual(self.task("angle")["state"], "duplicate")
+        self.assertEqual(self.task("volume")["state"], "capacity")
+        self.assertEqual(self.task(active[0]["ticket"], "finish")["state"], "finished")
+        self.assertEqual(self.task("volume")["state"], "active")
+
     def test_invalidate_only_dependent(self):
         self.update()
         left = self.task(depends=["radial"])

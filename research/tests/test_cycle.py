@@ -40,7 +40,14 @@ class CycleTests(unittest.TestCase):
         entries = memory.seed()
         lead = coordination.leadership(config, entries)
         self.assertEqual(lead["decision"], "iv26-lead")
-        self.assertEqual(set(lead["versions"]), {"iv26-reference", "iv26-solver"})
+        self.assertEqual(set(lead["versions"]), {
+            "iv26-reference", "iv26-solver", "iv26-bosco", "iv26-precision"
+        })
+        # Старые версии в журнале построены на неизменном первом решении.
+        self.assertEqual(lead["pending"], ["iv26-bosco", "iv26-precision"])
+        refs = " ".join(f"{k}@{v}" for k, v in lead["versions"].items())
+        entries["iv26-lead"] = dict(entries["iv26-lead"], finding=refs)
+        lead = coordination.leadership(config, entries)
         self.assertEqual(lead["pending"], [])
         for key in lead["versions"]:
             changed = dict(entries[key], finding="Новый результат")
