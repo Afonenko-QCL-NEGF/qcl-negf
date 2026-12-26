@@ -27,6 +27,18 @@ end
     @test_throws ArgumentError Runner.causal_equilibrium_step("","","";prepare_charge=true)
     @test_throws ArgumentError Runner.causal_equilibrium_step("","","";prepare_charge=1)
     @test_throws ArgumentError Runner._equilibrium_causal_cli(["a","b","c","--prepare-charge","false"])
+    @test_throws ArgumentError Runner._equilibrium_causal_cli(["a","b","c","--prepare-kinetic","false"])
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";prepare_kinetic=true)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";prepare_kinetic=1)
+    for (charge,boundary) in ((true,:shared_paired),(false,:window),(false,:shared))
+        @test_throws ArgumentError Runner._bdd_causal_storage(args...,true,charge,boundary,true)
+    end
+    kinetic = Runner._bdd_causal_storage(args...,true,false,:shared_paired,true)
+    plain = Runner._bdd_causal_storage(args...,true,false,:shared_paired)
+    count = 2*grid.length*input.cfg["rings"]
+    @test kinetic.kinetic_band==8count*(4count-1)
+    @test kinetic.disk-plain.disk==kinetic.kinetic_log>32count*8
+    @test kinetic.memory-plain.memory==kinetic.kinetic_buffers>kinetic.kinetic_band
     @test field.memory-zero.memory==field.thread_contacts-zero.thread_contacts==64*12*4*9*4
     op = Dict{String,Any}("mode"=>"driven","area_format"=>"hermitian-v1","verify_transfer"=>true)
     report = Dict{String,Any}("causal"=>op,"configuration"=>input.cfg,
@@ -95,6 +107,39 @@ end
     @test_throws ArgumentError Runner.causal_equilibrium_step("","","";mode=:driven,restart="old")
     @test_throws ArgumentError Runner.causal_equilibrium_step("","","";mode=:driven,restart="old",
         area_order=2,area_rule=:midpoint,limiter=:continuous,interpolation=:hermite5,packed_area=false)
+end
+
+@testset "Отчёт кинетической подготовки и защита рестарта" begin
+    op = Dict{String,Any}("mode"=>"driven","prepare_kinetic"=>true,
+        "drive_boundary"=>"shared_paired","drive_shift"=>-2,"verify_transfer"=>true)
+    row(j) = Dict{String,Any}("j"=>j,"band"=>2,"groups"=>2,"bytes"=>8*(13*6-6),
+        "x"=>fill(-.1,6),"active"=>0,"frozen"=>0,"distance"=>0.,"before"=>1.25,
+        "direct"=>-.25,"raw_n"=>.3,"raw_p"=>.6,"raw_width"=>.9,"delta_n"=>.1,
+        "delta_p"=>.2,"delta_width"=>0.,"lambda"=>0.,"lambda_x"=>0.,"lambda_z"=>0.,
+        "original"=>1.e-13,"defect"=>1.e-12,"raw_x"=>1.e-14,"raw_z"=>1.e-13)
+    kin = Dict{String,Any}("positions"=>[row(1),row(2)],"before"=>.25,"target"=>-.25,
+        "direct"=>-.25,"H"=>1.25,"rP"=>.1,"rhs"=>.04,"signed"=>0.,"max_trace"=>0.,
+        "wn"=>.3,"wp"=>.6,"width"=>.9,"free"=>1.,"alpha"=>0.,"distance"=>0.)
+    tr = Dict{String,Any}("stride"=>-2,"correction"=>true,"kinetic"=>kin)
+    t = Dict{String,Any}("causal"=>op,"transfer"=>tr,"configuration"=>Dict("rings"=>2),
+        "rule"=>Dict("length"=>3),"metrics"=>Dict("I"=>1.),"nodes"=>[Dict("weight"=>v) for v in (.25,.75)])
+    @test Runner._bdd_charge_report(t)
+    @test Runner._bdd_charge_report(TOML.parse(sprint(TOML.print,t)))
+    for (key,value) in (("x",zeros(7)),("x",fill(NaN,6)),("x",fill(1.1,6)),("band",1),
+            ("groups",3),("before",.9),("direct",.01),("j",2),("original",.1),
+            ("lambda",1.e-7),("raw_n",true),("delta_width",1.e-5),("active",-1))
+        bad = deepcopy(t)
+        bad["transfer"]["kinetic"]["positions"][1][key] = value
+        @test_throws ArgumentError Runner._bdd_charge_report(bad)
+    end
+    for (key,value) in (("prepare_charge",true),("verify_transfer",false),
+            ("drive_boundary","shared"),("prepare_kinetic",false),("mode","free"))
+        bad = deepcopy(t)
+        bad["causal"][key] = value
+        @test_throws ArgumentError Runner._bdd_charge_report(bad)
+    end
+    delete!(op,"prepare_kinetic")
+    @test_throws ArgumentError Runner._bdd_charge_report(t)
 end
 
 @testset "Нулевая подстановка БДД. Оси и пределы памяти" begin
