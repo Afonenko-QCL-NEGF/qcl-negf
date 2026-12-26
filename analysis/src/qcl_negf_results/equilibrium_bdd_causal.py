@@ -26,7 +26,7 @@ _SCHEMA = "qcl-bdd-causal/v2"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
          "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "radial",
          "currents", "preparation", "transfer", "frozen", "potential_factors", "source_preparation",
-         "energy_groups")
+         "energy_groups", "contour")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -148,6 +148,17 @@ def _header(t, src, digest, *, plan):
              "BDD causal versions")
     op = t["causal"]
     fields = {"subdivisions", "mode", "interpolation"}
+    contour = "contour_charge" in op
+    _require(("contour" in t) == (contour and not plan)
+             and (op.get("prepare_metric") == "contour") == (contour and op.get("mode") == "neutral"),
+             "BDD contour report presence")
+    if contour:
+        fields.add("contour_charge")
+        _require(t["schema"] == _SCHEMA and op["contour_charge"] is True
+                 and op["mode"] in ("neutral", "free") and "previous_sha256" in t
+                 and op.get("area_rule") == "midpoint" and "area_order" in op
+                 and not {"thermal_scattering", "width_mix", "area_refine"} & op.keys(),
+                 "BDD contour controls")
     compare = "compare_refinement" in op
     _require(("frozen" in t) == (compare and not plan), "BDD frozen refinement presence")
     if compare:
@@ -260,6 +271,10 @@ def _arrays(root, t):
         data["candidate"] = {key: load("candidate_"+key, shape, "ComplexF64") for key in ("n", "p")}
     if t["causal"].get("prepare_metric") == "root":
         root_arrays(t, used, fresh, data)
+    if t["causal"].get("prepare_metric") == "contour":
+        last = t["preparation"]["log"][-1]
+        _require(identical(t["used_mu"], last["mu"]) and np.array_equal(used["U"], last["U"]),
+                 "BDD contour prepared input")
     return used, fresh, data
 
 
@@ -279,6 +294,11 @@ def _previous(root, t, src, digest):
     _require(("currents" in earlier) == ("flow_buffers" in t["environment"]["field_storage"]),
              "BDD causal changed flow")
     _drive_previous(earlier["causal"], t["causal"])
+    old, new = earlier["causal"], t["causal"]
+    if "contour_charge" in old or "contour_charge" in new:
+        _require(new.get("contour_charge") is True
+                 and (old.get("contour_charge") is True or old["mode"] == new["mode"] == "neutral")
+                 and old.get("area_order") == new["area_order"], "BDD changed contour measure")
     before, after = area_nodes(earlier), area_nodes(t)
     transition = not before and bool(after) and t["causal"]["mode"] == "neutral"
     if t["causal"].get("area_refine"):

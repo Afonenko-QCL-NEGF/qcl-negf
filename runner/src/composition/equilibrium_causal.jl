@@ -20,7 +20,7 @@ end
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false,driven::Bool=false,
         prepare_charge::Bool=false,drive_boundary=:window,prepare_kinetic::Bool=false,prepare_constrained::Bool=false,
-        source_steps=0,source_history=0,source_budget=source_steps)
+        source_steps=0,source_history=0,source_budget=source_steps,contour_charge::Bool=false)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule)
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
@@ -159,6 +159,12 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         disk += width.prepare_triangle+width.prepare_log
         smooth = (;smooth...,width...)
     end
+    if contour_charge
+        t = min(k,threads)
+        reserve = 8n*positions*(160+8t)+16k*(n+32)*(2r^2+6z+8)+4096*(r^2+z)*t
+        memory += reserve
+        smooth = (;smooth...,contour_buffers=reserve)
+    end
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("BDD causal storage overflow"))
     return (;memory=Int(memory),disk=Int(disk),single_matrix=Int(matrix),
         map(Int,smooth)...,
@@ -171,6 +177,7 @@ include("equilibrium_causal_kinetic.jl")
 include("equilibrium_causal_constrained.jl")
 include("equilibrium_causal_sources.jl")
 include("equilibrium_causal_lines.jl")
+include("equilibrium_causal_contour.jl")
 include("equilibrium_causal_width.jl")
 include("equilibrium_causal_mass.jl")
 function _bdd_area_control(order,interpolation,rule,stencil)
@@ -213,6 +220,7 @@ end
 
 function _bdd_causal_seal(t)
     _bdd_causal_energy_groups(t)
+    _bdd_contour_report(t)
     if haskey(t,"potential_factors")
         t["causal"]["mode"]=="neutral" && haskey(t,"nodes") ||
             throw(ArgumentError("BDD potential factors outside neutral quadrature"))
@@ -220,7 +228,7 @@ function _bdd_causal_seal(t)
     end
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
         "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","radial",
-        "currents","preparation","transfer","frozen","potential_factors","source_preparation","energy_groups")
+        "currents","preparation","transfer","frozen","potential_factors","source_preparation","energy_groups","contour")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -355,6 +363,7 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
         t["fresh_mu"] isa Float64 && isfinite(t["fresh_mu"]) && t["used_mu"]==t["fresh_mu"] ||
         throw(ArgumentError("incompatible BDD causal restart"))
     _bdd_drive_previous(op,report["causal"])
+    _bdd_contour_previous(op,report["causal"])
     _bdd_charge_report(t)
     get(op,"limiter",nothing)==get(report["causal"],"limiter",nothing) &&
         (!haskey(op,"limiter") || (op["limiter"]=="continuous" && op["interpolation"]=="hermite5")) ||
@@ -424,6 +433,7 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
     if order>0
         readblock = _bdd_area_store(root,shape;previous=true,packed,mixed=haskey(report["causal"],"width_mix"))
         state = (;get=readblock,U,mu=t["fresh_mu"],order)
+        haskey(op,"contour_charge") && (state=(;state...,contour_charge=true))
         if op["mode"]=="driven"
             state=(;state...,drive_shift=op["drive_shift"])
             haskey(op,"drive_boundary") && (state=(;state...,drive_boundary=_bdd_drive_option(op)))
@@ -475,6 +485,12 @@ function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothi
         get(result,:voltage,nothing)===get(op,"voltage",nothing) ||
         error("different applied BDD field shift")
     report["metrics"] = _equilibrium_plain(result.metrics)
+    haskey(op,"contour_charge")===get(result,:contour_charge,false)===
+        get(result.fresh,:contour_charge,false)===hasproperty(result,:contour) ||
+        error("different applied BDD contour charge")
+    if hasproperty(result,:contour)
+        report["contour"] = _equilibrium_plain(result.contour)
+    end
     if hasproperty(result,:potential_factors)
         report["potential_factors"] = copy(result.potential_factors)
     end
@@ -566,6 +582,13 @@ end
 В журнале сохраняются исходный корень и принятые обновления, при
 стагнации также контрольное восстановление последней принятой Γ.
 По умолчанию `prepare_metric=:width` использует только Γ.
+
+При `contour_charge=true` на повторной равномерной мере подготовка
+`prepare_metric=:contour` определяет μ и потенциал по замкнутому контуру.
+Затем оставьте `contour_charge=true` и задайте `mode=:free` без подготовки.
+Сводка `contour` хранит заряд и профиль по обеим линиям и вертикалям, а
+`metrics` и `contour.direct_U` — контроль прямого интеграла занятой компоненты.
+Проверка сходимости требует отдельного разрешения прямого интеграла.
 Уточнение, смешивание и свободный шаг требуют отключённой подготовки.
 На квадратуре по умолчанию пять эрмитовых полей записываются без потерь,
 `h` остаётся комплексной. Для контроля задайте `packed_area=false`.
@@ -583,18 +606,18 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
         limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width,
-        prepare_charge=false,drive_boundary=:window,prepare_kinetic=false,prepare_constrained=false,packed_area::Bool=area_order!=0,
+        prepare_charge=false,contour_charge=false,drive_boundary=:window,prepare_kinetic=false,prepare_constrained=false,packed_area::Bool=area_order!=0,
         source_steps=0,source_history=0,source_budget=source_steps,
         restart=nothing,transport_sha256=nothing,check::Bool=false)
     return _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,area_rule,
         area_stencil,width_mix,thermal_scattering,limiter,area_refine,compare_refinement,prepare_steps,prepare_history,
-        prepare_metric,prepare_charge,drive_boundary,prepare_kinetic,prepare_constrained,packed_area,
+        prepare_metric,prepare_charge,contour_charge,drive_boundary,prepare_kinetic,prepare_constrained,packed_area,
         source_steps,source_history,source_budget,restart,transport_sha256,check)
 end
 
 function _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,
         area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,compare_refinement=false,
-        prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,drive_boundary=:window,
+        prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,contour_charge=false,drive_boundary=:window,
         prepare_kinetic=false,prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps,
         packed_area,restart,transport_sha256=nothing,check=false,mass=false)
     if !isnothing(transport_sha256)
@@ -621,6 +644,8 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
                 area_rule===:midpoint && limiter===:continuous)) ||
         throw(ArgumentError("invalid causal BDD controls"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule,mode,width_mix,area_refine;prepare_metric)
+    _bdd_contour_control(contour_charge,prepare_metric,mode,area_rule,area_order,
+        thermal_scattering,area_refine,width_mix,restart)
     compare_refinement isa Bool && (!compare_refinement || area_refine) ||
         throw(ArgumentError("comparison requires BDD refinement"))
     (compare_refinement || prepare_metric===:root) && _bdd_require_reclosure()
@@ -667,13 +692,17 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     report = _run_equilibrium(card,root;check=true,
         causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
             prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge,drive_boundary,
-            prepare_kinetic,prepare_constrained,source_steps,source_history,source_budget))
+            prepare_kinetic,prepare_constrained,source_steps,source_history,source_budget,contour_charge))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
     report["versions"]["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver"))
     options = (;subdivisions,mode,interpolation)
     report["causal"] = _equilibrium_plain(options)
+    if contour_charge
+        report["causal"]["contour_charge"]=true
+        options=(;options...,contour_charge)
+    end
     packed_area && (report["causal"]["area_format"]="hermitian-v1")
     verify_transfer && (report["causal"]["verify_transfer"]=true)
     if drive_boundary!==:window
@@ -818,11 +847,13 @@ function _equilibrium_causal_cli(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
         "--area-rule","--area-stencil","--area-refine","--compare-refinement","--width-mix","--thermal-scattering","--limiter",
-        "--prepare-steps","--prepare-history","--prepare-metric","--prepare-charge","--prepare-kinetic",
+        "--prepare-steps","--prepare-history","--prepare-metric","--contour-charge","--prepare-charge","--prepare-kinetic",
         "--prepare-constrained","--source-steps","--source-history","--source-budget",
         "--drive-boundary","--restart","--check"))
     haskey(opts,"--drive-boundary") && get(opts,"--mode","neutral")!="driven" &&
         throw(ArgumentError("--drive-boundary requires --mode driven"))
+    haskey(opts,"--contour-charge") && opts["--contour-charge"]!="true" &&
+        throw(ArgumentError("--contour-charge only accepts true"))
     haskey(opts,"--prepare-charge") && opts["--prepare-charge"]!="true" &&
         throw(ArgumentError("--prepare-charge only accepts true"))
     haskey(opts,"--prepare-kinetic") && opts["--prepare-kinetic"]!="true" &&
@@ -843,6 +874,7 @@ function _equilibrium_causal_cli(args)
         width_mix=parse(Float64,get(opts,"--width-mix","1")),
         prepare_steps=parse(Int,get(opts,"--prepare-steps","0")),
         prepare_history=parse(Int,get(opts,"--prepare-history","0")),
+        contour_charge=haskey(opts,"--contour-charge"),
         prepare_metric=Symbol(get(opts,"--prepare-metric","width")),prepare_charge=haskey(opts,"--prepare-charge"),
         drive_boundary=Symbol(get(opts,"--drive-boundary","window")),prepare_kinetic=haskey(opts,"--prepare-kinetic"),
         prepare_constrained=haskey(opts,"--prepare-constrained"),

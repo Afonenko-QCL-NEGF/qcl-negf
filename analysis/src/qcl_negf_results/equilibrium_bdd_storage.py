@@ -183,6 +183,12 @@ def _causal_storage(t, layout, m, threads):
         smooth.update(prepare_triangle=triangle, prepare_log=log, prepare_buffers=buffers)
         extra += buffers
         disk += triangle+log
+    if t.get("causal", {}).get("contour_charge"):
+        workers = min(threads, k)
+        reserve = (8*n*q*(160+8*workers)+16*k*(n+32)*(2*r*r+6*z+8)
+                   + 4096*(r*r+z)*workers)
+        smooth["contour_buffers"] = reserve
+        extra += reserve
     return dict(memory=kernels+work+contacts+extra, disk=disk, single_matrix=matrix,
                 kernels=kernels, work=work, thread_contacts=contacts, tile_rows=tile, **smooth)
 

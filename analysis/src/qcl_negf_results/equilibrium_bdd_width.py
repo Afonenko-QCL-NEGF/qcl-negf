@@ -17,7 +17,8 @@ def width_controls(t, *, plan):
     _require(enabled == ("prepare_history" in op) and ("preparation" in t) == (enabled and not plan),
              "BDD width preparation presence")
     if "prepare_metric" in op:
-        _require(enabled and op["prepare_metric"] in ("joint", "guarded", "root") and type(op["prepare_history"]) is int
+        _require(enabled and op["prepare_metric"] in ("joint", "guarded", "root", "contour")
+                 and type(op["prepare_history"]) is int
                  and op["prepare_history"] > 0, "BDD preparation metric")
     if not enabled:
         return False
@@ -55,6 +56,9 @@ def _check_log(t, steps, depth):
     fields = numbers | {"j", "extra", "accepted", "limited", "c", "profile", "raw_U", "U"}
     joint = "prepare_metric" in t["causal"]
     guarded = t["causal"].get("prepare_metric") == "guarded"
+    contour = t["causal"].get("prepare_metric") == "contour"
+    if contour:
+        fields.add("contour")
     if guarded:
         fields.update(("guard_reference", "guard_proposal"))
     if joint:
@@ -73,6 +77,13 @@ def _check_log(t, steps, depth):
                  and all(vector(row[k], z) for k in ("profile", "raw_U", "U"))
                  and abs(math.fsum(row["profile"])-row["I"]) <= 1e-10, "BDD preparation step")
         c, extra, accepted = row["c"], row["extra"], row["accepted"]
+        if contour:
+            a = row["contour"]
+            values = {"T", "B", "left", "right", "side_bound", "direct_I", "direct_L1"}
+            _require(set(a) == values | {"side_order"} and identical(a["side_order"], 8)
+                     and all(finite(a[k]) for k in values) and min(a["direct_L1"], a["side_bound"]) >= 0
+                     and abs(math.fsum(a[k] for k in ("T", "B", "left", "right"))-row["I"]) <= 1e-10
+                     and abs(a["direct_I"]-row["I"]) <= a["direct_L1"]+1e-10, "BDD contour preparation")
         _require(type(extra) is bool and type(accepted) is bool and (not extra or m > 1)
                  and vector(c, m) and abs(math.fsum(c)-1) <= 1e-10 and math.fsum(map(abs, c)) <= 16+1e-10
                  and (extra and any(c[:-1]) if accepted else c == [0.]*(m-1)+[1.]),

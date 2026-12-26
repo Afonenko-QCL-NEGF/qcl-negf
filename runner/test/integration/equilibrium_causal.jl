@@ -2,6 +2,29 @@ module EquilibriumCausalTests
 using Test, TOML
 import QCLNEGFRunner as Runner
 
+@testset "Контурная мера заряда и свободный повтор" begin
+    valid=(true,:contour,:neutral,:midpoint,2,:direct,false,1.,"base")
+    @test Runner._bdd_contour_control(valid...) === true
+    @test Runner._bdd_contour_control(true,:width,:free,valid[4:end]...) === true
+    for (i,v) in ((1,false),(2,:joint),(3,:driven),(4,:gauss),(5,0),(6,:real),(7,true),(8,.5),(9,nothing))
+        @test_throws ArgumentError Runner._bdd_contour_control(Base.setindex(valid,v,i)...)
+    end
+    old=Dict{String,Any}("mode"=>"neutral","area_order"=>2)
+    new=merge(old,Dict("contour_charge"=>true,"prepare_metric"=>"contour","area_rule"=>"midpoint"))
+    free=merge(old,Dict("mode"=>"free","contour_charge"=>true))
+    @test Runner._bdd_contour_previous(old,new) === true
+    @test Runner._bdd_contour_previous(new,free) === true
+    @test Runner._bdd_contour_previous(free,free) === true
+    @test_throws ArgumentError Runner._bdd_contour_previous(old,free)
+    @test_throws ArgumentError Runner._bdd_contour_previous(free,old)
+    @test_throws ArgumentError Runner._bdd_contour_previous(new,merge(free,Dict("area_order"=>4)))
+    row=Dict("I"=>1.,"contour"=>Dict{String,Any}("T"=>1.,"B"=>0.,"left"=>0.,"right"=>0.,
+        "side_bound"=>1e-14,"side_order"=>8,"direct_I"=>.9,"direct_L1"=>.1))
+    @test Runner._bdd_contour_row(row,true) === true
+    row["contour"]["direct_L1"]=.09
+    @test_throws ArgumentError Runner._bdd_contour_row(row,true)
+end
+
 @testset "Ширина рабочего контура в карточке БДД" begin
     c=Dict{String,Any}("matsubara_contour"=>true,"bdd_contour_span"=>27)
     @test isempty(Runner._bdd_contour_options(Dict()))

@@ -11,6 +11,7 @@ from .equilibrium_bdd_causal_flow import add_ring, finish_flow, fold_flow, verif
 from .equilibrium_bdd_chain import _adj, _fermi, _geometry, _live_pair, _minimum, _ring
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_constrained import constraint_check, constraint_pair, constraint_trace
+from .equilibrium_bdd_contour_charge import side_observer, verify_sides
 from .equilibrium_bdd_direct import _scatter, _split
 from .equilibrium_bdd_energy_groups import check_vertices
 from .equilibrium_bdd_kinetic import kinetic_check, kinetic_pair, kinetic_trace
@@ -286,7 +287,12 @@ def _charge_check(q, samples, number):
 
 
 def _quadrature(src, t, measure, files, earlier, used, fresh):
-    report = area_lines(t, earlier, used)
+    if "contour" in t:
+        observe, finish = side_observer(src, t, measure, files, used)
+        report = area_lines(t, earlier, used, observe=observe)
+        report["sides"] = finish()
+    else:
+        report = area_lines(t, earlier, used)
     report["inverse"] = 0.
     total, limits, injection = None, {}, {}
     samples = []
@@ -334,8 +340,9 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
 def root_iterations(t):
     """Счётчик итогового шага. Пробы при подготовке источников считаются отдельно."""
     mode, count = t["causal"]["mode"], t["metrics"]["roots"]
-    _require(type(count) is int and (1 <= count <= 20 if mode == "neutral"
-                                     else mode in ("free", "driven") and count == 0),
+    prepared = mode == "neutral" and t["causal"].get("prepare_metric") == "contour"
+    _require(type(count) is int and (1 <= count <= 20 if mode == "neutral" and not prepared
+                                     else (mode in ("free", "driven") or prepared) and count == 0),
              "BDD causal root count")
     return count
 
@@ -345,6 +352,11 @@ def _root_search(t, earlier):
     if count:
         return dict(status="reported", iterations=count)
     mu = t["used_mu"]
+    if t["causal"].get("prepare_metric") == "contour":
+        _require(t["causal"].get("contour_charge") is True and earlier is not None
+                 and type(mu) is float and identical(t["fresh_mu"], mu)
+                 and identical(t["preparation"]["log"][-1]["mu"], mu), "BDD prepared contour mu")
+        return dict(status="fixed_after_preparation", iterations=0)
     _require(earlier is not None and type(mu) is float
              and identical(earlier["mu"], mu) and identical(t["fresh_mu"], mu), "BDD causal free mu")
     return dict(status="fixed_mu", iterations=0)
@@ -363,13 +375,20 @@ def causal_direct(src, t, measure, files, earlier, used, fresh, data):
     th, corr, direct, fa = terms
     profile = direct.sum(1)
     delta, gauss = _poisson(src["passport"], used["U"], profile)
-    potential = _gap(fresh["U"], used["U"]+delta, "causal potential", _MATRIX)
+    direct_u = fresh["U"]
+    if "contour" in t:
+        direct_u, report["contour"] = verify_sides(t, report.pop("sides"), th, corr, used, fresh)
+    potential = _gap(direct_u, used["U"]+delta, "causal potential", _MATRIX)
     metrics.update(I=float(direct.sum()), H=float((th+corr).sum()), L1=float(abs(th+corr-direct).sum()),
                    rP=gauss["r_P"], mean=gauss["mean"], dU=gauss["delta_U"])
     for key, value in metrics.items():
         margin = gauss["r_P_roundoff_bound"] if key == "rP" else 0.
         _gap(t["metrics"][key], value, "causal "+key, _MATRIX+margin)
     unverified = ["external_spectral_mass"]
+    if "contour" in t:
+        unverified.append("contour_horizontal_quadrature_error")
+        if search["status"] == "fixed_after_preparation":
+            unverified.append("intermediate_contour_integrals")
     if search["status"] == "reported":
         unverified.insert(0, "root_iteration_count")
         _require(abs(metrics["I"]-1.) <= _NUMBER and abs(metrics["mean"]) <= _MATRIX

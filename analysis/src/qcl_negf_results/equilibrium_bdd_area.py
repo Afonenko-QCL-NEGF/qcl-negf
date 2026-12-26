@@ -169,7 +169,7 @@ def _width(parts, target):
     return out
 
 
-def area_lines(t, earlier, used):
+def area_lines(t, earlier, used, *, observe=None):
     """Кольцо за кольцом, не загружая в память полную совокупность матриц."""
     n, height = t["rule"]["length"], t["rule"]["y"]
     target = np.array([a["phase"] for a in area_nodes(t)])
@@ -216,6 +216,9 @@ def area_lines(t, earlier, used):
         if uniform or refine:
             old = old.reshape(n, 1, *old.shape[-2:])
         parts, scales = _derivatives(old, source, stencil, t["causal"].get("limiter", "dyadic"))
+        if observe is not None:
+            _require(uniform and not refine, "BDD contour requires a uniform repeated line")
+            observe(k, parts)
         limited.append(int(np.count_nonzero(scales < 1)))
         row = {}
         def compare(a, b):

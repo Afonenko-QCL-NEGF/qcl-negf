@@ -4,7 +4,7 @@ include("equilibrium_causal_root.jl")
 # новую историю с обеих fresh-инжекций предыдущего полного шага.
 function _bdd_width_control(steps,depth,order,rule,mode=:neutral,mix=1.,refine=false;prepare_metric=:width)
     steps isa Int && depth isa Int && 0<=depth<=steps &&
-        (prepare_metric===:width || (prepare_metric===:root && depth==3) || ((prepare_metric===:joint || prepare_metric===:guarded) && depth>0)) &&
+        (prepare_metric===:width || (prepare_metric===:root && depth==3) || (prepare_metric in (:joint,:guarded,:contour) && depth>0)) &&
         (steps==0 || (order>0 && rule===:midpoint && mode===:neutral && mix==1. && !refine)) ||
         throw(ArgumentError("invalid BDD width preparation"))
 end
@@ -12,7 +12,7 @@ end
 # Только новая метрика добавляет ключ. Старый формат соответствует :width.
 function _bdd_width_metric(op)
     haskey(op,"prepare_metric") || return :width
-    op["prepare_metric"] in ("joint","guarded","root") && get(op,"prepare_history",nothing) isa Int &&
+    op["prepare_metric"] in ("joint","guarded","root","contour") && get(op,"prepare_history",nothing) isa Int &&
         op["prepare_history"]>0 && haskey(op,"prepare_steps") ||
         throw(ArgumentError("invalid BDD preparation metric"))
     return Symbol(op["prepare_metric"])
@@ -112,6 +112,7 @@ function _bdd_width_report(t)
         m=max(1,min(j,depth))
         accepted=row["accepted"]
         compared=_bdd_width_guard(row,metric===:guarded)
+        _bdd_contour_row(row,metric===:contour)
         row["j"]===j && row["mu_in"]===mu &&
             all(k->finite(row[k]),("mu","Iold","I","rP","residual","psd","check")) &&
             abs(row["I"]-1)<=1e-10 && row["psd"]>=-1e-10 && 0<=row["check"]<=1e-10 &&

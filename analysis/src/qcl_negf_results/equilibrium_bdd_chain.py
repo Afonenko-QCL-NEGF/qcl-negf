@@ -7,6 +7,7 @@ import numpy as np
 
 from .equilibrium import _E, _EPS, _HBAR, _require, _same, _values
 from .equilibrium_bdd_cells import cell_mass_bounds, cell_mass_report
+from .equilibrium_bdd_precision import refine_unshifted
 from .equilibrium_matsubara import _relative
 
 
@@ -63,17 +64,25 @@ def _contact_injection(a, rate):
     weak = np.flatnonzero(abs(value) < 64*np.sqrt(_EPS)*natural)
     if not len(weak):
         return value
+
+    def decimal(u):
+        if isinstance(u, np.longdouble):
+            # Приведение к float зануляет малую разность почти ортогональных строк.
+            numerator, denominator = u.as_integer_ratio()
+            return Decimal(numerator)/Decimal(denominator)
+        return Decimal(float(u))
+
     with localcontext() as ctx:
-        ctx.prec = 48
+        ctx.prec = 2*np.finfo(np.longdouble).precision+32 if value.dtype == np.longdouble else 48
         for e in weak:
-            x = [Decimal(float(u)) for u in a[e].real]
-            y = [Decimal(float(u)) for u in a[e].imag]
+            x = [decimal(u) for u in a[e].real]
+            y = [decimal(u) for u in a[e].imag]
             s = Decimal(0)
             for i, row in enumerate(rate[e]):
                 for j, b in enumerate(row):
-                    s += (x[i]*x[j]+y[i]*y[j])*Decimal(float(b.real))
-                    s += (x[i]*y[j]-y[i]*x[j])*Decimal(float(b.imag))
-            value[e] = float(s)
+                    s += (x[i]*x[j]+y[i]*y[j])*decimal(b.real)
+                    s += (x[i]*y[j]-y[i]*x[j])*decimal(b.imag)
+            value[e] = np.longdouble(str(s)) if value.dtype == np.longdouble else float(s)
     return value
 
 
@@ -157,13 +166,17 @@ def _contacts(z, h, q, sigma, ends, radius, shift, step, rates, *, shared=False)
     return contact, feeds, err
 
 
-def _central(z, h, q, sigma, ends, radius, shift, step, rates=(), *, shared=False):
+def _central(z, h, q, sigma, ends, radius, shift, step, rates=(), *, shared=False, dispersion=None):
     contact, feeds, err = _contacts(z, h, q, sigma, ends, radius, shift, step, rates, shared=shared)
     for sl, a in _blocks(z, h, q, sigma):
         a[:, 0, 0] -= contact[sl, 0]
         a[:, -1, -1] -= contact[sl, 1]
         g = np.linalg.inv(a)
         err = max(err, _backward(a, g, np.eye(len(h))))
+        if not shift and dispersion is not None:
+            first = sl.start-(len(z)-len(sigma))//2
+            err = max(err, refine_unshifted(a, g, z[sl], h, q, dispersion, ends, radius, rates,
+                                             feeds[:, sl], first, _contact_injection))
         yield sl, g, feeds[:, sl], err
 
 
@@ -223,7 +236,8 @@ def _kinetics(z, h, q, ends, radius, shift, step, used, fresh, out, *, moments=N
     flow = np.empty((2, len(z), len(h)-1))
     seam = np.empty((len(z), 2))
     residual = np.zeros((2, 2))
-    for sl, g, feeds, err in _central(z, h, q, sigma, ends, radius, shift, step, rates, shared=shared):
+    for sl, g, feeds, err in _central(z, h, q, sigma, ends, radius, shift, step, rates,
+                                     shared=shared, dispersion=used["r"]):
         if spectral is not None:
             spectral[sl] = -2*g.diagonal(axis1=1, axis2=2).imag
         v, surface = g @ q, g[:, :, [0, -1]]
