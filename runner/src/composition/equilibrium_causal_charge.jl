@@ -4,6 +4,11 @@ function _bdd_charge_report(t)
     op=t["causal"]
     tr=get(t,"transfer",nothing)
     requested=haskey(op,"prepare_charge")
+    if haskey(op,"prepare_constrained")
+        (requested || haskey(op,"prepare_kinetic")) && throw(ArgumentError("conflicting BDD preparation controls"))
+        return _bdd_constraint_report(t)
+    end
+    tr isa AbstractDict && haskey(tr,"constrained") && throw(ArgumentError("unexpected constrained BDD correction"))
     if haskey(op,"prepare_kinetic")
         requested && throw(ArgumentError("conflicting BDD preparation controls"))
         return _bdd_kinetic_report(t)

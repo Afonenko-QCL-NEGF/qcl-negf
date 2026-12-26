@@ -19,7 +19,7 @@ end
 # LA и место под сводки проверяются общим допуском до построения операторов.
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false,driven::Bool=false,
-        prepare_charge::Bool=false,drive_boundary=:window,prepare_kinetic::Bool=false)
+        prepare_charge::Bool=false,drive_boundary=:window,prepare_kinetic::Bool=false,prepare_constrained::Bool=false)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule)
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
@@ -83,7 +83,7 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         if drive_boundary in (:shared,:shared_paired)
             # Два комплексных хвоста и два набора инжекций для узла.
             # На смене стороны передаётся только вектор и набор интенсивностей.
-            channels = prepare_charge ? 4 : 2
+            channels = prepare_charge || prepare_constrained ? 4 : 2
             contacts += full*k*(32+16channels) + threads*(16r+8channels)
         end
         if drive_boundary in (:window_paired,:shared_paired)
@@ -136,6 +136,16 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         disk += kine.kinetic_log
         smooth = (;smooth...,kine...)
     end
+    if prepare_constrained
+        driven && verify_transfer && drive_boundary===:shared_paired && !prepare_charge &&
+            !prepare_kinetic && iszero(prepare_steps) ||
+            throw(ArgumentError("constrained preparation requires shared paired BDD transfer"))
+        copies = get(input.cfg,"bdd_radial_order",0)>1 ? 2 : 1
+        reserve = _bdd_constraint_storage(n,full,k,z,r,positions,matrix,copies)
+        memory += reserve.constrained_buffers
+        disk += reserve.constrained_log
+        smooth = (;smooth...,reserve...)
+    end
     if prepare_steps>0
         width = _bdd_width_storage(n,positions,r,k,z,threads,prepare_steps,prepare_history)
         memory += width.prepare_buffers
@@ -151,6 +161,7 @@ end
 include("equilibrium_causal_area.jl")
 include("equilibrium_causal_charge.jl")
 include("equilibrium_causal_kinetic.jl")
+include("equilibrium_causal_constrained.jl")
 include("equilibrium_causal_lines.jl")
 include("equilibrium_causal_width.jl")
 include("equilibrium_causal_mass.jl")
@@ -429,7 +440,7 @@ end
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
         width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false, compare_refinement=false,
         prepare_steps=0, prepare_history=0, prepare_metric=:width, prepare_charge=false,
-        drive_boundary=:window, prepare_kinetic=false, packed_area=area_order!=0, restart=nothing,
+        drive_boundary=:window, prepare_kinetic=false, prepare_constrained=false, packed_area=area_order!=0, restart=nothing,
         transport_sha256=nothing, check=false)
 
 Выполнить один диагностический шаг в нуле или после включения поля. Нужен прежний вход
@@ -451,10 +462,12 @@ end
 и исходные невязки. Для свободного продолжения опустите этот параметр.
 При рестарте полевая подготовка сохраняет свою метку и при нулевой доле.
 Отдельный вариант `prepare_kinetic=true` на `:shared_paired` вычисляет
-перенос по каждой энергии и кольцу при единой строке I. Обе подготовки
-взаимоисключающие. Оценка полосы берётся для худшего порядка энергий.
-Смещения записываются с быстрым индексом кольца. При свободном продолжении
-сохраняйте границы и меру, опустив оба параметра подготовки.
+перенос по каждой энергии и кольцу при единой строке I. Оценка полосы
+берётся для худшего порядка энергий. Смещения записываются с быстрым
+индексом кольца. Вариант `prepare_constrained=true` на `:shared_paired`
+с `limiter=:continuous` применяет один шаг с двумя пробными направлениями
+на энергиях источников. Все три вида подготовки взаимоисключающие.
+Для свободного продолжения сохраните границы и меру и опустите флаги подготовки.
 Первый шаг использует линейные шапки. Для пересобранной ширины задайте
 `:linear` или `:hermite5` до начала серии и сохраняйте выбор при повторе.
 Число частей энергетической ячейки 1, 2 или 4. Для `hermite5` можно перейти
@@ -504,17 +517,17 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
         limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width,
-        prepare_charge=false,drive_boundary=:window,prepare_kinetic=false,packed_area::Bool=area_order!=0,
+        prepare_charge=false,drive_boundary=:window,prepare_kinetic=false,prepare_constrained=false,packed_area::Bool=area_order!=0,
         restart=nothing,transport_sha256=nothing,check::Bool=false)
     return _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,area_rule,
         area_stencil,width_mix,thermal_scattering,limiter,area_refine,compare_refinement,prepare_steps,prepare_history,
-        prepare_metric,prepare_charge,drive_boundary,prepare_kinetic,packed_area,restart,transport_sha256,check)
+        prepare_metric,prepare_charge,drive_boundary,prepare_kinetic,prepare_constrained,packed_area,restart,transport_sha256,check)
 end
 
 function _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,
         area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,compare_refinement=false,
         prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,drive_boundary=:window,
-        prepare_kinetic=false,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
+        prepare_kinetic=false,prepare_constrained=false,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
     if !isnothing(transport_sha256)
         _bdd_transport_hash(transport_sha256) && restart isa AbstractString &&
             (mode===:free || (mode===:neutral && prepare_metric===:root)) &&
@@ -556,6 +569,14 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     prepare_kinetic isa Bool && (!prepare_kinetic ||
         (mode===:driven && drive_boundary===:shared_paired && !prepare_charge && iszero(prepare_steps))) ||
         throw(ArgumentError("kinetic preparation requires shared paired BDD transfer"))
+    prepare_constrained isa Bool && (!prepare_constrained ||
+        (mode===:driven && drive_boundary===:shared_paired && !prepare_charge && !prepare_kinetic &&
+         limiter===:continuous && iszero(prepare_steps))) ||
+        throw(ArgumentError("constrained preparation requires shared paired BDD transfer and continuous limiter"))
+    if prepare_constrained
+        hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
+            (:prepare_constrained,)) || throw(ArgumentError("Solver lacks constrained BDD preparation"))
+    end
     if prepare_kinetic
         hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
             (:prepare_kinetic,:kinetic_budget)) || throw(ArgumentError("Solver lacks BDD kinetic preparation"))
@@ -568,7 +589,8 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true,
         causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
-            prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge,drive_boundary,prepare_kinetic))
+            prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge,drive_boundary,
+            prepare_kinetic,prepare_constrained))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
@@ -584,6 +606,10 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     if prepare_charge
         report["causal"]["prepare_charge"]=true
         options=(;options...,prepare_charge)
+    end
+    if prepare_constrained
+        report["causal"]["prepare_constrained"]=true
+        options=(;options...,prepare_constrained)
     end
     if prepare_kinetic
         report["causal"]["prepare_kinetic"]=true
@@ -711,13 +737,15 @@ function _equilibrium_causal_cli(args)
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
         "--area-rule","--area-stencil","--area-refine","--compare-refinement","--width-mix","--thermal-scattering","--limiter",
         "--prepare-steps","--prepare-history","--prepare-metric","--prepare-charge","--prepare-kinetic",
-        "--drive-boundary","--restart","--check"))
+        "--prepare-constrained","--drive-boundary","--restart","--check"))
     haskey(opts,"--drive-boundary") && get(opts,"--mode","neutral")!="driven" &&
         throw(ArgumentError("--drive-boundary requires --mode driven"))
     haskey(opts,"--prepare-charge") && opts["--prepare-charge"]!="true" &&
         throw(ArgumentError("--prepare-charge only accepts true"))
     haskey(opts,"--prepare-kinetic") && opts["--prepare-kinetic"]!="true" &&
         throw(ArgumentError("--prepare-kinetic only accepts true"))
+    haskey(opts,"--prepare-constrained") && opts["--prepare-constrained"]!="true" &&
+        throw(ArgumentError("--prepare-constrained only accepts true"))
     haskey(opts,"--compare-refinement") && opts["--compare-refinement"]!="true" &&
         throw(ArgumentError("--compare-refinement only accepts true"))
     haskey(opts,"--area-refine") && opts["--area-refine"]!="true" &&
@@ -734,6 +762,7 @@ function _equilibrium_causal_cli(args)
         prepare_history=parse(Int,get(opts,"--prepare-history","0")),
         prepare_metric=Symbol(get(opts,"--prepare-metric","width")),prepare_charge=haskey(opts,"--prepare-charge"),
         drive_boundary=Symbol(get(opts,"--drive-boundary","window")),prepare_kinetic=haskey(opts,"--prepare-kinetic"),
+        prepare_constrained=haskey(opts,"--prepare-constrained"),
         limiter=Symbol(get(opts,"--limiter","dyadic")),
         thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)

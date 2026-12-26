@@ -39,6 +39,17 @@ end
     @test kinetic.kinetic_band==8count*(4count-1)
     @test kinetic.disk-plain.disk==kinetic.kinetic_log>32count*8
     @test kinetic.memory-plain.memory==kinetic.kinetic_buffers>kinetic.kinetic_band
+    @test_throws ArgumentError Runner._equilibrium_causal_cli(["a","b","c","--prepare-constrained","false"])
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";prepare_constrained=true)
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";prepare_constrained=1)
+    for (charge,boundary,kine) in ((true,:shared_paired,false),(false,:window,false),
+                                   (false,:shared,false),(false,:shared_paired,true))
+        @test_throws ArgumentError Runner._bdd_causal_storage(args...,true,charge,boundary,kine,true)
+    end
+    constrained = Runner._bdd_causal_storage(args...,true,false,:shared_paired,false,true)
+    @test constrained.thread_contacts==Runner._bdd_causal_storage(args...,true,true,:shared_paired).thread_contacts
+    @test constrained.memory-plain.memory==constrained.constrained_buffers+constrained.thread_contacts-plain.thread_contacts
+    @test constrained.disk-plain.disk==constrained.constrained_log>0
     @test field.memory-zero.memory==field.thread_contacts-zero.thread_contacts==64*12*4*9*4
     op = Dict{String,Any}("mode"=>"driven","area_format"=>"hermitian-v1","verify_transfer"=>true)
     report = Dict{String,Any}("causal"=>op,"configuration"=>input.cfg,
@@ -747,5 +758,35 @@ end
     @test_throws ArgumentError Runner._zero_route(0,5)
     @test_throws ArgumentError Runner._zero_route(3,2)
     @test_throws ArgumentError Runner._bdd_width_control(3,2,2,:midpoint;prepare_metric=:root)
+end
+
+@testset "Один совместный шаг и защита записи" begin
+    op = Dict{String,Any}("mode"=>"driven","limiter"=>"continuous","drive_shift"=>2,
+        "drive_boundary"=>"shared_paired","verify_transfer"=>true,"prepare_constrained"=>true)
+    sample = Dict("direct"=>1.125,"thermal"=>.5,"vacancy"=>.25,
+        "raw_n"=>.01,"raw_p"=>.02,"raw_width"=>.03)
+    q = Dict{String,Any}("key"=>"vacancy","before"=>.125,"loss"=>.25,"gain"=>.5,
+        "response"=>.25,"alpha"=>.5,"scale"=>.25,"reference"=>2.,"lambda"=>0.,"gap"=>0.,
+        "absolute"=>1.,"raw_n"=>.01,"raw_p"=>.02,"raw_width"=>.03,"width_change"=>0.,
+        "input_n"=>.1,"input_p"=>.2,"rhs"=>.5,"signed"=>0.,"max_trace"=>.125,
+        "positions"=>[sample,copy(sample)])
+    tr = Dict{String,Any}("constrained"=>q,"stride"=>2,"passed"=>true,"correction"=>true)
+    t = Dict{String,Any}("causal"=>op,"transfer"=>tr,"metrics"=>Dict("I"=>1.,"psd"=>0.),
+        "nodes"=>[Dict("weight"=>.25),Dict("weight"=>.75)])
+    @test Runner._bdd_charge_report(t)
+    for (field,val) in (("prepare_charge",true),("prepare_kinetic",true),("prepare_constrained",false),
+            ("limiter","dyadic"),("drive_boundary","shared"),("verify_transfer",false))
+        bad = deepcopy(t)
+        bad["causal"][field] = val
+        @test_throws ArgumentError Runner._bdd_charge_report(bad)
+    end
+    for (field,val) in (("key","thermal"),("alpha",-.5),("scale",0.),("lambda",1.),
+            ("raw_n",.02),("gap",.1),("reference",Inf),("gain",.2),("signed",.1))
+        bad = deepcopy(t)
+        bad["transfer"]["constrained"][field] = val
+        @test_throws ArgumentError Runner._bdd_charge_report(bad)
+    end
+    delete!(op,"prepare_constrained")
+    @test_throws ArgumentError Runner._bdd_charge_report(t)
 end
 end
