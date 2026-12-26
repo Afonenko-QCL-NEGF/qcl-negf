@@ -31,3 +31,10 @@ predictor = ["implementation"]
 pool = ["pool"]
 volume = ["pool"]
 starter = ["pool"]
+iv26-reference = ["physics"]
+iv26-solver = ["physics", "implementation"]
+
+# Сверка рабочих решений в общей базе. Дата as_of относится к архиву.
+[lead]
+decision = "iv26-lead"
+routes = ["iv26-reference", "iv26-solver"]

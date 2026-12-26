@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from cycle import evidence, maintenance, memory, review
+from cycle import coordination, evidence, maintenance, memory, review
 
 ROOT = memory.ROOT
 BUNDLE = ROOT / ".build/next/day17/morning18"
@@ -34,6 +34,18 @@ class CycleTests(unittest.TestCase):
             memory.find(entries, "окно", 1)["matches"][0]["id"], "kinetic-window"
         )
         self.assertEqual(memory.find(entries, "не_существует_59142")["matched"], 0)
+
+    def test_default_lead_tracks_each_route(self):
+        config = memory.read(SPEC)["lead"]
+        entries = memory.seed()
+        lead = coordination.leadership(config, entries)
+        self.assertEqual(lead["decision"], "iv26-lead")
+        self.assertEqual(set(lead["versions"]), {"iv26-reference", "iv26-solver"})
+        self.assertEqual(lead["pending"], [])
+        for key in lead["versions"]:
+            changed = dict(entries[key], finding="Новый результат")
+            updated = coordination.leadership(config, {**entries, key: changed})
+            self.assertEqual(updated["pending"], [key])
 
     def test_new_and_concurrent_versions(self):
         row = {
