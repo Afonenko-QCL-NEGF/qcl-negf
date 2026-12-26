@@ -409,3 +409,32 @@ verify=(uv run --project analysis --locked qcl-negf-results verify-bdd-causal "$
 невязки на свободной серии. Успешное чтение и выполненные
 [критерии сходимости](../research/program/convergence.md#совместные-критерии)
 записывайте раздельно.
+
+### Проверка серии с одним источником
+
+Если несколько подстановок начинаются с одного состояния, Analysis может
+проверить его один раз за вызов. Передайте карту, каталог источника,
+авторские файлы в порядке паспорта и стадии в порядке зависимостей.
+Для каждого каталога возьмите SHA-256 файла `summary.toml` из независимо
+подтверждённой описи. В примере два свободных шага начинают с одной
+и той же подготовки.
+
+```python
+from qcl_negf_results.equilibrium_bdd_series import CausalStage, verify_causal_series
+
+stages = [
+    CausalStage("prepare", batch / "prepare", signed["prepare"]),
+    CausalStage("free", batch / "free", signed["free"], "prepare"),
+    CausalStage("repeat", batch / "repeat", signed["repeat"], "prepare"),
+]
+reports = verify_causal_series(
+    card, batch / "seed", stages,
+    source_sha256=signed["seed"], author_inputs=author_paths,
+)
+```
+
+Читатель проверяет происхождение каждого результата, включая повторы.
+Он может использовать численную проверку совпавшего состояния только
+из этого же вызова. Чтобы повторно вычислить все стадии с одной проверкой
+источника, задайте `reuse_repeats=False`. Для отдельной сверки каждой
+стадии вместе с её источником используйте `verify_causal_step`.
