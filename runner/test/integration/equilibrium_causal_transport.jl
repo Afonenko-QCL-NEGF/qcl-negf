@@ -47,6 +47,19 @@ import QCLNEGFRunner as R
         sha = seal(receipt)
         readback(hash=sha,row=expected) = R._bdd_causal_restart(root,deepcopy(row);transport_sha256=hash)
         compact = readback()
+        driven = deepcopy(expected)
+        merge!(driven["causal"],Dict("mode"=>"driven","drive_boundary"=>"shared_paired",
+            "drive_shift"=>2,"voltage"=>.02,"verify_transfer"=>true))
+        @test_throws ArgumentError readback(sha,driven)
+        prior = deepcopy(t)
+        merge!(prior["causal"],driven["causal"])
+        prior["causal"]["prepare_constrained"] = true
+        @test isnothing(R._bdd_transport_check(receipt,prior,driven))
+        for key in ("prepare_constrained","prepare_charge","prepare_kinetic","source_steps")
+            changed = deepcopy(driven)
+            changed["causal"][key] = key=="source_steps" ? 1 : true
+            @test_throws ArgumentError R._bdd_transport_check(receipt,prior,changed)
+        end
         @test compact.radial==full.radial && compact.mu==full.mu && compact.U==full.U
         for name in (:fresh_n,:fresh_p), j in 1:4, k in (0,2)
             @test compact.get(name,j,k)==full.get(name,j,k)
@@ -84,7 +97,7 @@ import QCLNEGFRunner as R
         for key in ("input_sha256","source_sha256","causal_sha256","summary_sha256","unexpected")
             @test_throws ArgumentError readback(seal(merge(receipt,Dict(key=>repeat("0",64)))))
         end
-        for n in (13,12.,11)
+        for n in (13,14,15,12.,11)
             @test_throws ArgumentError readback(seal(merge(receipt,Dict("verified_arrays"=>n))))
         end
         @test seal(receipt)==sha

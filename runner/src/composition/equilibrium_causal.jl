@@ -19,7 +19,8 @@ end
 # LA и место под сводки проверяются общим допуском до построения операторов.
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false,driven::Bool=false,
-        prepare_charge::Bool=false,drive_boundary=:window,prepare_kinetic::Bool=false,prepare_constrained::Bool=false)
+        prepare_charge::Bool=false,drive_boundary=:window,prepare_kinetic::Bool=false,prepare_constrained::Bool=false,
+        source_steps=0,source_history=0,source_budget=source_steps)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule)
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
@@ -146,6 +147,12 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         disk += reserve.constrained_log
         smooth = (;smooth...,reserve...)
     end
+    if _bdd_source_control(source_steps,source_history,source_budget,prepare_constrained)
+        reserve = _bdd_source_storage(input.cfg,z,matrix,positions,source_steps,source_history,source_budget)
+        memory += reserve.source_buffers
+        disk += reserve.source_input+reserve.source_log
+        smooth = (;smooth...,reserve...)
+    end
     if prepare_steps>0
         width = _bdd_width_storage(n,positions,r,k,z,threads,prepare_steps,prepare_history)
         memory += width.prepare_buffers
@@ -162,6 +169,7 @@ include("equilibrium_causal_area.jl")
 include("equilibrium_causal_charge.jl")
 include("equilibrium_causal_kinetic.jl")
 include("equilibrium_causal_constrained.jl")
+include("equilibrium_causal_sources.jl")
 include("equilibrium_causal_lines.jl")
 include("equilibrium_causal_width.jl")
 include("equilibrium_causal_mass.jl")
@@ -182,7 +190,7 @@ function _bdd_causal_seal(t)
     end
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
         "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","radial",
-        "currents","preparation","transfer","frozen","potential_factors")
+        "currents","preparation","transfer","frozen","potential_factors","source_preparation")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -203,7 +211,7 @@ function _bdd_transport_receipt(root,expected)
     fields = ("summary_sha256","source_sha256","input_sha256","causal_sha256")
     length(receipt)==6 && get(receipt,"schema",nothing)=="qcl-negf-bdd-transport/v1" &&
         all(k->_bdd_transport_hash(get(receipt,k,nothing)),fields) &&
-        get(receipt,"verified_arrays",nothing) isa Int && receipt["verified_arrays"] in (12,13) ||
+        get(receipt,"verified_arrays",nothing) isa Int && receipt["verified_arrays"] in (12,13,14) ||
         throw(ArgumentError("invalid BDD transport receipt"))
     return receipt
 end
@@ -222,7 +230,11 @@ function _bdd_transport_check(receipt,t,report)
         get(want,"prepare_history",nothing)===3 && get(want,"prepare_steps",nothing) isa Int &&
         want["prepare_steps"]>=3 && get(want,"area_rule",nothing)=="midpoint" &&
         !haskey(want,"verify_transfer")
-    (free || root) && !haskey(want,"area_refine") && !haskey(want,"compare_refinement") &&
+    driven = get(want,"mode",nothing)=="driven" && get(t["causal"],"mode",nothing)=="driven" &&
+        get(want,"verify_transfer",false)===true && get(want,"drive_boundary","")=="shared_paired" &&
+        !any(k->haskey(want,k),("prepare_charge","prepare_kinetic","prepare_constrained",
+            "prepare_steps","prepare_history","prepare_metric","source_steps","source_history","source_budget"))
+    (free || root || driven) && !haskey(want,"area_refine") && !haskey(want,"compare_refinement") &&
         !haskey(want,"thermal_scattering") ||
         throw(ArgumentError("BDD transport requires a direct free step or a fresh root solve"))
     for row in (t,report)
@@ -363,10 +375,21 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
     if prepared
         load("bdd_width",Float64,(shape[3]*2order,r*(r+1)÷2,k))
     end
-    length(files)==12+prepared || throw(ArgumentError("unexpected BDD causal array"))
+    sources = _bdd_source_report(t)
+    if sources
+        load("bdd_candidate_n",ComplexF64,shape)
+        load("bdd_candidate_p",ComplexF64,shape)
+    end
+    length(files)==12+prepared+2sources || throw(ArgumentError("unexpected BDD causal array"))
     n = load("bdd_fresh_n",hermitian,shape;read_data=iszero(order))
     p = load("bdd_fresh_p",hermitian,shape;read_data=iszero(order))
     U = load("bdd_fresh_U",Float64,(z,);read_data=true)
+    if sources && !transport
+        log = t["source_preparation"]["log"]
+        input_U = load("bdd_used_U",Float64,(z,);read_data=true)
+        last(log)["input"]==input_U && norm(last(log)["output"]-U,Inf)<=1.e-10 ||
+            throw(ArgumentError("changed BDD source preparation potential"))
+    end
     report["previous_sha256"] = signature
     if order>0
         readblock = _bdd_area_store(root,shape;previous=true,packed,mixed=haskey(report["causal"],"width_mix"))
@@ -430,6 +453,7 @@ function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothi
     hasproperty(result,:frozen) && (report["frozen"]=_equilibrium_plain(result.frozen))
     _bdd_frozen_report(report)
     _bdd_charge_report(report)
+    _bdd_source_save!(report,root,result)
     _bdd_width_save!(report,root,result,observations)
     _equilibrium_publish(root,_bdd_causal_seal(report),"causal.toml")
     report["causal_sha256"] = _linked_file_digest(joinpath(root,"causal.toml"))
@@ -440,7 +464,8 @@ end
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
         width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false, compare_refinement=false,
         prepare_steps=0, prepare_history=0, prepare_metric=:width, prepare_charge=false,
-        drive_boundary=:window, prepare_kinetic=false, prepare_constrained=false, packed_area=area_order!=0, restart=nothing,
+        drive_boundary=:window, prepare_kinetic=false, prepare_constrained=false, packed_area=area_order!=0,
+        source_steps=0, source_history=0, source_budget=source_steps, restart=nothing,
         transport_sha256=nothing, check=false)
 
 Выполнить один диагностический шаг в нуле или после включения поля. Нужен прежний вход
@@ -467,6 +492,11 @@ end
 индексом кольца. Вариант `prepare_constrained=true` на `:shared_paired`
 с `limiter=:continuous` применяет один шаг с двумя пробными направлениями
 на энергиях источников. Все три вида подготовки взаимоисключающие.
+В последнем варианте `source_steps>0` задаёт число шагов подготовки.
+Нулевая глубина `source_history` отключает прогноз. Глубина от двух
+включает его, а `source_budget` ограничивает число обращений вместе с
+отклонёнными пробами. Каждый запуск начинает с пустой истории. Исходная
+пара последнего шага записывается в `bdd_candidate_n,p` в полном формате.
 Для свободного продолжения сохраните границы и меру и опустите флаги подготовки.
 Первый шаг использует линейные шапки. Для пересобранной ширины задайте
 `:linear` или `:hermite5` до начала серии и сохраняйте выбор при повторе.
@@ -507,8 +537,9 @@ end
 На свободной квадратуре сверяется вход полевого Дайсона при V=0.
 Для компактного рестарта укажите в `transport_sha256` внешний SHA-256
 квитанции `transport.toml` от проверенного полного предшественника.
-На той же упакованной мере GL2 без смешивания допускаются `mode=:free`
-и повторный корень `mode=:neutral, prepare_metric=:root` с новой историей.
+На той же упакованной мере GL2 без смешивания допускаются `mode=:free`,
+повторный корень `mode=:neutral, prepare_metric=:root` с новой историей
+и прямое продолжение `mode=:driven` в том же поле с `:shared_paired`.
 По умолчанию требуются все массивы предшественника.
 При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
@@ -518,19 +549,24 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         area_rule=:gauss,area_stencil=5,width_mix=1.0,thermal_scattering=:direct,
         limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width,
         prepare_charge=false,drive_boundary=:window,prepare_kinetic=false,prepare_constrained=false,packed_area::Bool=area_order!=0,
+        source_steps=0,source_history=0,source_budget=source_steps,
         restart=nothing,transport_sha256=nothing,check::Bool=false)
     return _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,area_rule,
         area_stencil,width_mix,thermal_scattering,limiter,area_refine,compare_refinement,prepare_steps,prepare_history,
-        prepare_metric,prepare_charge,drive_boundary,prepare_kinetic,prepare_constrained,packed_area,restart,transport_sha256,check)
+        prepare_metric,prepare_charge,drive_boundary,prepare_kinetic,prepare_constrained,packed_area,
+        source_steps,source_history,source_budget,restart,transport_sha256,check)
 end
 
 function _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,
         area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,compare_refinement=false,
         prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,drive_boundary=:window,
-        prepare_kinetic=false,prepare_constrained=false,packed_area,restart,transport_sha256=nothing,check=false,mass=false)
+        prepare_kinetic=false,prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps,
+        packed_area,restart,transport_sha256=nothing,check=false,mass=false)
     if !isnothing(transport_sha256)
         _bdd_transport_hash(transport_sha256) && restart isa AbstractString &&
-            (mode===:free || (mode===:neutral && prepare_metric===:root)) &&
+            (mode===:free || (mode===:neutral && prepare_metric===:root) ||
+                (mode===:driven && drive_boundary===:shared_paired && !prepare_charge &&
+                    !prepare_kinetic && !prepare_constrained)) &&
             packed_area===true && area_order isa Int && area_order>0 && width_mix===1. ||
             throw(ArgumentError("invalid BDD transport controls"))
     end
@@ -585,12 +621,18 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
             (:prepare_charge,)) || throw(ArgumentError("Solver lacks BDD direct charge preparation"))
     end
+    sources = _bdd_source_control(source_steps,source_history,source_budget,prepare_constrained)
+    if sources
+        hasmethod(LinkedCore.linked_bdd_causal_step,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
+            (:source_steps,:source_history,:source_budget)) ||
+            throw(ArgumentError("Solver lacks BDD source preparation"))
+    end
     verify_transfer = area_order!=0 && mode in (:free,:driven)
     root = abspath(directory)
     report = _run_equilibrium(card,root;check=true,
         causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
             prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge,drive_boundary,
-            prepare_kinetic,prepare_constrained))
+            prepare_kinetic,prepare_constrained,source_steps,source_history,source_budget))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
@@ -610,6 +652,11 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     if prepare_constrained
         report["causal"]["prepare_constrained"]=true
         options=(;options...,prepare_constrained)
+    end
+    if sources
+        control = (;source_steps,source_history,source_budget)
+        merge!(report["causal"],_equilibrium_plain(control))
+        options = (;options...,control...)
     end
     if prepare_kinetic
         report["causal"]["prepare_kinetic"]=true
@@ -737,7 +784,8 @@ function _equilibrium_causal_cli(args)
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
         "--area-rule","--area-stencil","--area-refine","--compare-refinement","--width-mix","--thermal-scattering","--limiter",
         "--prepare-steps","--prepare-history","--prepare-metric","--prepare-charge","--prepare-kinetic",
-        "--prepare-constrained","--drive-boundary","--restart","--check"))
+        "--prepare-constrained","--source-steps","--source-history","--source-budget",
+        "--drive-boundary","--restart","--check"))
     haskey(opts,"--drive-boundary") && get(opts,"--mode","neutral")!="driven" &&
         throw(ArgumentError("--drive-boundary requires --mode driven"))
     haskey(opts,"--prepare-charge") && opts["--prepare-charge"]!="true" &&
@@ -763,6 +811,9 @@ function _equilibrium_causal_cli(args)
         prepare_metric=Symbol(get(opts,"--prepare-metric","width")),prepare_charge=haskey(opts,"--prepare-charge"),
         drive_boundary=Symbol(get(opts,"--drive-boundary","window")),prepare_kinetic=haskey(opts,"--prepare-kinetic"),
         prepare_constrained=haskey(opts,"--prepare-constrained"),
+        source_steps=parse(Int,get(opts,"--source-steps","0")),
+        source_history=parse(Int,get(opts,"--source-history","0")),
+        source_budget=parse(Int,get(opts,"--source-budget",get(opts,"--source-steps","0"))),
         limiter=Symbol(get(opts,"--limiter","dyadic")),
         thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)

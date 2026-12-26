@@ -14,7 +14,7 @@ import QCLNEGFRunner as Runner
 end
 
 @testset "Полевое смещение при рестарте БДД" begin
-    input = (;nz=7,cfg=Dict("rank"=>7,"rings"=>4,"field_steps"=>1050,
+    input = (;nz=7,cfg=Dict("rank"=>7,"rings"=>4,"field_steps"=>1050,"free_steps"=>8,
         "field_stride"=>-3,"bdd_periods"=>9))
     grid = (;length=776,pad=8,stride=2)
     args = (input,grid,2,(;kernel=23520),2,:hermite5,4,:midpoint,7,:direct,0,0,true,true)
@@ -50,6 +50,17 @@ end
     @test constrained.thread_contacts==Runner._bdd_causal_storage(args...,true,true,:shared_paired).thread_contacts
     @test constrained.memory-plain.memory==constrained.constrained_buffers+constrained.thread_contacts-plain.thread_contacts
     @test constrained.disk-plain.disk==constrained.constrained_log>0
+    sources = Runner._bdd_causal_storage(args...,true,false,:shared_paired,false,true,12,3,24)
+    @test sources.memory-constrained.memory==sources.source_buffers
+    @test sources.disk-constrained.disk==sources.source_input+sources.source_log
+    @test sources.source_input==2sources.single_matrix*sources.area_positions
+    @test sources.source_buffers>20sources.source_input
+    for (steps,depth,budget) in ((0,0,1),(3,1,6),(3,0,2),(2,3,4),(12,3,1043),(2,0,true))
+        @test_throws ArgumentError Runner._bdd_causal_storage(args...,true,false,:shared_paired,
+            false,true,steps,depth,budget)
+    end
+    @test_throws ArgumentError Runner.causal_equilibrium_step("","","";source_steps=1)
+    @test_throws ArgumentError Runner._equilibrium_causal_cli(["a","b","c","--source-history","3"])
     @test field.memory-zero.memory==field.thread_contacts-zero.thread_contacts==64*12*4*9*4
     op = Dict{String,Any}("mode"=>"driven","area_format"=>"hermitian-v1","verify_transfer"=>true)
     report = Dict{String,Any}("causal"=>op,"configuration"=>input.cfg,
