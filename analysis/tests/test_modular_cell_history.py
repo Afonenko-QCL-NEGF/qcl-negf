@@ -1,0 +1,161 @@
+"""Контроли журнала адаптивной подстановки на малых синтетических суммах."""
+from copy import deepcopy
+import math
+
+import numpy as np
+import pytest
+
+from qcl_negf_results.modular_cell_history import verify_cell_history
+
+
+def _count(level):
+    return 2**(level+2)-2*level-5
+
+
+def _sample(level=3, *, free=True, compact=False, exhausted=False, bad_balance=False):
+    order = 8
+    op = dict(quadrature="adaptive", cell_level=level if exhausted else min(level+1, 8),
+              guard_order=order, axes=dict(ne=5, nk=2, nz=2), channels=["LO", "acoustic"])
+    guard = dict(guard_error=1.e-7, minimum_psd=-1.e-11, hermitian_error=1.e-12, weak=0, empty_rings=0,
+                 dyson=1.e-12, scale=1., points=6*order)
+    mass = dict(mass_error=1.e-4, peak=dict(e=3, k=1, value=9.e-5))
+    distance = dict(profile=1.e-10, L=1.e-8, P=1.e-9, wn=0., wp=1.e-8, width=0.)
+    if not compact:
+        mass.update(green_error=1.e-4)
+        distance.update(current=.05, power=5.e-5, channel=0.)
+    history = []
+    for j in range(2, level+1):
+        error = exhausted or j < level
+        change = dict(distance, wn=2.e-8 if error else 1.e-8)
+        history.append(dict(level=j, count=_count(j), failures=["nested"] if error else [], mass=deepcopy(mass),
+                            change=change, shifted=distance.copy()))
+    cell = dict(level=level, count=_count(level), compact=compact, reason="level_limit" if exhausted else "consistent",
+                guard=guard, centre_mass=mass, coverage_verified=False, history=history,
+                direct=history[0]["change"].copy())
+    row = dict(cell=cell)
+    if not free:
+        return op, row
+    n = 1 << level
+    theta = np.pi*np.arange(1, n)/n
+    nodes = (-.5*np.cos(theta)).tolist()
+    nodes[n//2-1] = 0.
+    weights = (2/n*np.sin(theta)*sum(np.sin(j*theta)/j for j in range(1, n, 2))).tolist()
+    rows = []
+    for j, (x, w) in enumerate(zip(nodes, weights, strict=True)):
+        current = [x, 1.+x, -2.*x]
+        profile = [.35+x*x, .3-.5*x]
+        delta = .01 if bad_balance else 0.
+        used, fresh = -x+delta, -x-delta
+        balance = dict(spread=max(current)-min(current), seam_L1=9*delta, continuity_L1=0.,
+                       collision_used=0., collision_fresh=0., energy_continuity=delta,
+                       seam_power=x+used+delta, field=x, used=used, fresh=fresh,
+                       field_plus_used=x+used, field_plus_fresh=x+fresh)
+        rows.append(dict(phase=x, weight=w, profile=profile, current=current, balance=balance,
+                         powers=dict(LO=fresh+.125, acoustic=-.125), pair_error=j*1.e-13+delta, dyson=j*1.e-14))
+    energy = {section: {k: math.fsum(t["weight"]*t[section][k] for t in rows) for k in rows[0][section]}
+              for section in ("powers", "balance")}
+    energy.update(pair_error=rows[-1]["pair_error"],
+                  channel_gap=abs(sum(energy["powers"].values())-energy["balance"]["fresh"]))
+    gates = ["quadrature"] if exhausted else []
+    if bad_balance:
+        gates.extend(["phase_field_plus_used", "phase_field_plus_fresh", "phase_energy_continuity",
+                      "phase_seam_power", "phase_channel", "phase_continuity"])
+    cell.update(nodes=nodes, weights=weights, energy=energy, rows=rows, gates=gates, roundoff=2.e-15)
+    for key in ("profile", "current"):
+        row[key] = [math.fsum(t["weight"]*t[key][i] for t in rows) for i in range(len(rows[0][key]))]
+    row["metrics"] = dict(dyson=rows[-1]["dyson"])
+    return op, row
+
+
+@pytest.mark.parametrize("level", [2, 3, 5, 8])
+def test_positive_fejer_rule_and_reused_centre(level):
+    operator, row = _sample(level)
+    assert verify_cell_history(operator, row, free=True, compact=False) == []
+    assert row["cell"]["history"][0]["count"] == 7
+    assert row["cell"]["count"] == _count(level)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_preparation_does_not_claim_free_energy_data(compact, exhausted):
+    op, row = _sample(free=False, compact=compact, exhausted=exhausted)
+    assert verify_cell_history(op, row, free=False, compact=compact) == []
+    for free, small in ((False, not compact), (True, compact)):
+        with pytest.raises(ValueError):
+            verify_cell_history(op, row, free=free, compact=small)
+    row["cell"]["gates"] = []
+    with pytest.raises(ValueError, match="witness"):
+        verify_cell_history(op, row, free=False, compact=compact)
+
+
+def test_all_contour_mass_and_phase_failures_in_order():
+    op, row = _sample(exhausted=True, bad_balance=True)
+    cell = row["cell"]
+    cell["guard"].update(guard_error=2.e-5, minimum_psd=-1.e-7, hermitian_error=.01, weak=1, empty_rings=2, dyson=.1)
+    names = ["contour", "contour_dyson", "contour_psd", "contour_hermitian", "empty_width", "weak_width",
+             "kinetic_mass", "green_mass", "nested", "shifted"]
+    for entry in cell["history"]:
+        entry["mass"].update(mass_error=.00099, green_error=.00099)
+        entry["shifted"]["channel"] = .001
+        entry["failures"] = names.copy()
+    result = verify_cell_history(op, row, free=True, compact=False)
+    assert result == cell["gates"] and result[0] == "quadrature" and len(result) == 7
+    cell["gates"].reverse()
+    with pytest.raises(ValueError, match="cell gates"):
+        verify_cell_history(op, row, free=True, compact=False)
+    cell["gates"].reverse()
+    cell["history"][0]["failures"].remove("weak_width")
+    with pytest.raises(ValueError, match="level failures"):
+        verify_cell_history(op, row, free=True, compact=False)
+
+
+@pytest.mark.parametrize("path,value", [
+    (("count",), 22), (("reason",), "level_limit"), (("coverage_verified",), True),
+    (("guard", "points"), 24), (("guard", "weak"), True), (("guard", "scale"), 0.),
+    (("centre_mass", "peak", "k"), 3), (("history", 0, "level"), 3),
+    (("history", 0, "count"), 8), (("history", 1, "mass", "peak", "value"), .5),
+    (("history", 1, "change", "profile"), 2.e-10), (("direct", "P"), -1.),
+    (("roundoff",), math.nan), (("rows", 0, "dyson"), .3), (("rows", 1, "weight"), .5),
+    (("rows", 1, "current", 0), 12.), (("rows", 0, "profile", 1), 0.),
+    (("energy", "balance", "field"), .1), (("energy", "powers", "LO"), -.001),
+    (("energy", "channel_gap"), 1.e-6), (("energy", "pair_error"), 1.e-6),
+    (("gates",), ["phase_channel"]),
+])
+def test_tampering_with_witness_or_averages(path, value):
+    op, row = _sample()
+    target = row["cell"]
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    with pytest.raises(ValueError, match="cell"):
+        verify_cell_history(op, row, free=True, compact=False)
+
+
+def test_normalized_but_wrong_rule_and_phase_order():
+    op, row = _sample()
+    for mode in ("weights", "nodes"):
+        copy = deepcopy(row)
+        cell = copy["cell"]
+        for i, delta in ((0, .001), (1, -.001)):
+            cell[mode][i] += delta
+            cell["rows"][i]["weight" if mode == "weights" else "phase"] = cell[mode][i]
+        with pytest.raises(ValueError, match="Fejer"):
+            verify_cell_history(op, copy, free=True, compact=False)
+    row["cell"]["rows"].reverse()
+    with pytest.raises(ValueError, match="Fejer"):
+        verify_cell_history(op, row, free=True, compact=False)
+
+
+def test_exact_stop_and_direct_at_first_level():
+    op, row = _sample(exhausted=True)
+    with pytest.raises(ValueError, match="stopping"):
+        verify_cell_history(dict(op, cell_level=4), row, free=True, compact=False)
+    op, row = _sample()
+    row["cell"]["history"][0]["change"]["wn"] = 0.
+    row["cell"]["history"][0]["failures"] = []
+    with pytest.raises(ValueError, match="stopping"):
+        verify_cell_history(op, row, free=True, compact=False)
+    op, row = _sample(2)
+    row["cell"]["direct"]["L"] = 0.
+    with pytest.raises(ValueError, match="direct"):
+        verify_cell_history(op, row, free=True, compact=False)

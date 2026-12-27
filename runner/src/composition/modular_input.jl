@@ -1,6 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","start_fraction")
+    "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -16,7 +16,7 @@ function _modular_request(card)
         get(r,"base",nothing) isa String && !isempty(r["base"]) && !isabspath(r["base"]) &&
         get(r,"model",nothing) isa String && get(r,"shift",nothing) isa Int ||
         throw(ArgumentError("expected modular input, relative base, model and integer shift"))
-    for name in ("backend","dispersion","representation","prepare","accelerator")
+    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature")
         get(r,name,"") isa String || throw(ArgumentError("expected a string for $name"))
     end
     rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
@@ -34,6 +34,16 @@ function _modular_request(card)
     blend,check_pairs,factor = get(r,"blend",0.5),get(r,"check_pairs",true),get(r,"seed_factor",1.)
     save_free,offset = get(r,"save_free",false),get(r,"offset",false)
     save_free isa Bool && offset isa Bool || throw(ArgumentError("Boolean save_free and offset required"))
+    quadrature = Symbol(get(r,"quadrature","centres"))
+    cell_level,guard_order = get(r,"cell_level",4),get(r,"guard_order",8)
+    if quadrature===:adaptive
+        cell_level isa Int && 2<=cell_level<=8 && guard_order isa Int && 2<=guard_order<=64 &&
+            accelerator in (:none,:diagonal) && prepare!==:transfer_newton && dispersion===:causal &&
+            !offset && iszero(mass_order) ||
+            throw(ArgumentError("adaptive needs causal dispersion, level 2:8, guard 2:64, none or diagonal, no Newton or centre-only diagnostics"))
+    elseif quadrature!==:centres || haskey(r,"cell_level") || haskey(r,"guard_order")
+        throw(ArgumentError("unknown quadrature or cell options on centre grid"))
+    end
     finite(v) = v isa Union{Int,Float64} && isfinite(v)
     if haskey(r,"start_fraction")
         f = r["start_fraction"]
@@ -76,6 +86,9 @@ function _modular_request(card)
         lo_longitudinal=Symbol(cfg["lo_longitudinal"]),la_options,projection_tolerance=cfg["projection_limit"])
     iteration = (;prepare,steps,free,blend=Float64(blend),check_pairs)
     haskey(r,"accelerator") && (iteration = (;iteration...,accelerator))
+    if quadrature===:adaptive
+        iteration = (;iteration...,quadrature,cell_level,guard_order)
+    end
     return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order)
 end
 
@@ -97,6 +110,19 @@ function _modular_admission(request,output)
     disk = copies*record+plan.kernel_bytes+2^24+2048*(ne+nz^2)+
         (request.iteration.steps+request.iteration.free)*(2^15+128nz)
     memory = big(plan.required_bytes)
+    if hasproperty(request.iteration,:quadrature)
+        (;cell_level,guard_order,steps,free) = request.iteration
+        cell = LinkedCore.linked_modular_cell_plan(nz,ne,plan.nk,plan.pad,options.workers;
+            level=cell_level,guard_order)
+        # На каждом сохранённом шаге отдельный прямой шаг и две матрицы
+        # контурных масс. Числа и токи фаз входят в обе копии TOML.
+        logs = (steps+free)*(2^14+big(cell_level)*2^14)+
+            free*big(cell.max_nodes)*(2^14+256nz)
+        disk += copies*(record+2big(plan.matrix))+2logs
+        memory += cell.extra_bytes+3logs
+        memory<=typemax(Int) || throw(ArgumentError("adaptive plan exceeds address space"))
+        plan = (;plan...,cell,required_bytes=Int(memory))
+    end
     if request.mass_order>0
         # Ограничиваем панели до уточнения радиуса по фактическим n,p.
         # Повторный допуск в Solver использует уже известную границу.

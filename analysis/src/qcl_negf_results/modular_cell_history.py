@@ -1,0 +1,202 @@
+"""История выбора общей фазовой меры и независимые суммы по её узлам."""
+from __future__ import annotations
+
+from functools import lru_cache
+import math
+
+from .equilibrium import _EPS, _require
+from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_replay import _AMPS, _CURRENT, _NUMBER, _POWER, _gap
+
+_WITNESS = {"level", "count", "compact", "reason", "coverage_verified", "guard", "centre_mass", "history", "direct"}
+_FREE = {"nodes", "weights", "energy", "rows", "roundoff", "gates"}
+_PAIR = ("L", "P", "wn", "wp", "width")
+_BALANCE_GATES = ("field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power")
+_BALANCE = {*_AMPS, *_BALANCE_GATES, "field", "used", "fresh"}
+_CHANNELS = ("acoustic", "LO", "impurity", "alloy", "IFR")
+
+
+def _number(x):
+    return type(x) is float and math.isfinite(x)
+
+
+def _fields(record, keys, label):
+    _require(isinstance(record, dict) and record.keys() == keys, "modular cell "+label)
+
+
+def _integer(x, minimum=0):
+    return type(x) is int and x >= minimum
+
+
+def _nonnegative(*values):
+    return all(_number(x) and x >= 0. for x in values)
+
+
+def _guard(guard, order):
+    _fields(guard, {"guard_error", "minimum_psd", "hermitian_error", "weak", "empty_rings",
+                    "dyson", "points", "scale"}, "guard fields")
+    _require(identical(guard["points"], 6*order) and _integer(guard["weak"]) and _integer(guard["empty_rings"])
+             and _number(guard["minimum_psd"]) and _number(guard["scale"]) and guard["scale"] > 0
+             and _nonnegative(guard["guard_error"], guard["dyson"], guard["hermitian_error"]), "modular cell guard")
+    checks = (("contour", guard["guard_error"] > 1.e-5), ("contour_dyson", guard["dyson"] > 1.e-8),
+              ("contour_psd", guard["minimum_psd"] < -1.e-10),
+              ("contour_hermitian", guard["hermitian_error"] > 1.e-10),
+              ("empty_width", guard["empty_rings"] > 0), ("weak_width", guard["weak"] > 0))
+    return [name for name, failed in checks if failed]
+
+
+def _mass(mass, compact, guard_error):
+    fields = {"mass_error", "peak"}
+    _fields(mass, fields if compact else fields | {"green_error"}, "mass fields")
+    p = mass["peak"]
+    _fields(p, {"e", "k", "value"}, "peak fields")
+    _require(_integer(p["e"], 1) and _integer(p["k"], 1)
+             and _nonnegative(p["value"], mass["mass_error"], mass.get("green_error", 0.))
+             and p["value"] <= mass["mass_error"], "modular cell mass")
+    failed = ["kinetic_mass"] if mass["mass_error"]+guard_error > 1.e-3 else []
+    if not compact and mass["green_error"]+guard_error > 1.e-3:
+        failed.append("green_mass")
+    return failed
+
+
+def _agree(values, compact):
+    fields = {"profile", *_PAIR}
+    _fields(values, fields if compact else fields | {"current", "power", "channel"}, "comparison fields")
+    _require(_nonnegative(*values.values()), "modular cell comparison")
+    return (values["profile"] <= 1.e-10 and max(values[key] for key in _PAIR) <= 1.e-8
+            and values.get("current", 0.) <= .05 and max(values.get("power", 0.), values.get("channel", 0.)) <= 5.e-5)
+
+
+def _history(cell, compact, limit, order):
+    level, guard, history = cell["level"], cell["guard"], cell["history"]
+    _require(_integer(level, 2) and level <= limit and cell["compact"] is compact
+             and cell["coverage_verified"] is False and type(history) is list and len(history) == level-1,
+             "modular cell history or coverage")
+    permanent = _guard(guard, order)
+    _mass(cell["centre_mass"], compact, guard["guard_error"])
+    count = 1
+    for j, entry in enumerate(history, 2):
+        # Центр уже вычислен. Новая сумма Фейера требует 2^j−2
+        # откликов, обе независимые половины Гаусса вместе ещё 2^j.
+        count += (1 << (j+1))-2
+        _fields(entry, {"level", "count", "change", "shifted", "mass", "failures"}, "level fields")
+        _require(identical(entry["level"], j) and identical(entry["count"], count), "modular cell level count")
+        failed = permanent+_mass(entry["mass"], compact, guard["guard_error"])
+        for key, name in (("change", "nested"), ("shifted", "shifted")):
+            if not _agree(entry[key], compact):
+                failed.append(name)
+        _require(identical(entry["failures"], failed), "modular cell level failures")
+        _require((j == level) == (not failed or j == limit), "modular cell stopping level")
+    _agree(cell["direct"], compact)
+    _require(level != 2 or identical(cell["direct"], history[0]["change"]), "modular cell direct comparison")
+    reason = "level_limit" if failed else "consistent"
+    _require(cell["reason"] == reason and identical(cell["count"], count), "modular cell reason or count")
+
+
+@lru_cache(maxsize=7)
+def _fejer(level):
+    """Правило Фейера II. Сводим углы к первой четверти до вычисления синуса."""
+    n = 1 << level
+
+    def sine(j):
+        r = j % n
+        sign = -1 if (j//n) % 2 else 1
+        return sign*math.sin(math.pi*min(r, n-r)/n)
+
+    return tuple((.5*sine(j-n//2), (2./n)*sine(j)*math.fsum(sine(j*k)/k for k in range(1, n, 2)))
+                 for j in range(1, n))
+
+
+def _vectors(row, nz):
+    for key, size in (("profile", nz), ("current", nz+1)):
+        v = row[key]
+        _require(type(v) is list and len(v) == size and all(map(_number, v)), "modular cell "+key)
+
+
+def _moments(row, channels):
+    balance, powers = row["balance"], row["powers"]
+    _fields(balance, _BALANCE, "balance fields")
+    _fields(powers, channels, "channel fields")
+    _require(all(map(_number, balance.values())) and all(map(_number, powers.values()))
+             and _nonnegative(row["pair_error"], balance["spread"], balance["seam_L1"], balance["continuity_L1"]),
+             "modular cell balance")
+
+
+def _nodes(row, cell, operator):
+    rule, phases = _fejer(cell["level"]), cell["rows"]
+    x, w = cell["nodes"], cell["weights"]
+    _require(all(type(v) is list and len(v) == len(rule) for v in (phases, x, w))
+             and all(type(v) is float and -.5 < v < .5 for v in x)
+             and all(type(v) is float and v > 0 for v in w) and abs(math.fsum(w)-1.) < 2.e-13
+             and x[len(x)//2] == 0. and _nonnegative(cell["roundoff"]), "modular cell rule")
+    energy = cell["energy"]
+    _fields(energy, {"balance", "powers", "pair_error", "channel_gap"}, "energy fields")
+    channels = set(energy["powers"])
+    _require(channels == set(_CHANNELS[:len(channels)]) and channels, "modular cell channels")
+    _require("channels" not in operator or channels == set(operator["channels"]), "modular cell channel list")
+    _moments(energy, channels)
+    nz = len(row["profile"])
+    _require(nz > 0 and ("axes" not in operator or nz == operator["axes"]["nz"]), "modular cell profile size")
+    _vectors(row, nz)
+    for i, (phase, weight) in enumerate(rule):
+        v = phases[i]
+        _fields(v, {"phase", "weight", "profile", "current", "balance", "powers", "pair_error", "dyson"},
+                "node fields")
+        _require(abs(x[i]-phase) <= 8*_EPS and abs(w[i]-weight) <= 8*_EPS
+                 and identical(v["phase"], x[i]) and identical(v["weight"], w[i])
+                 and _nonnegative(v["dyson"]), "modular cell Fejer node or weight")
+        _vectors(v, nz)
+        _moments(v, channels)
+        b, current = v["balance"], v["current"]
+        _gap(b["spread"], max(current)-min(current), "cell phase spread", _CURRENT)
+        for key in ("used", "fresh"):
+            _gap(b["field_plus_"+key], b["field"]+b[key], "cell phase field plus "+key, _POWER)
+    _require(identical(row["metrics"]["dyson"], max(v["dyson"] for v in phases)), "modular cell Dyson")
+    for key, tol in (("profile", _NUMBER), ("current", _CURRENT)):
+        expected = [math.fsum(v["weight"]*v[key][j] for v in phases) for j in range(len(row[key]))]
+        _gap(row[key], expected, "cell averaged "+key, tol)
+    for group in ("balance", "powers"):
+        for key, total in energy[group].items():
+            terms = [v["weight"]*v[group][key] for v in phases]
+            _require(abs(total-math.fsum(terms)) <= 8*len(terms)*_EPS*math.fsum(map(abs, terms)),
+                     "modular cell averaged "+key)
+    gap = abs(math.fsum(energy["powers"].values())-energy["balance"]["fresh"])
+    scale = math.fsum(map(abs, energy["powers"].values()))+abs(energy["balance"]["fresh"])
+    _require(_nonnegative(energy["channel_gap"]) and abs(energy["channel_gap"]-gap) <= 64*_EPS*scale
+             and identical(energy["pair_error"], max(v["pair_error"] for v in phases)), "modular cell channel errors")
+
+
+def _bounds(axes, cell):
+    guard, ne, nk = cell["guard"], axes["ne"], axes["nk"]
+    _require(guard["weak"] <= ne*nk and guard["empty_rings"] <= nk, "modular cell guard counts")
+    for mass in (cell["centre_mass"], *(entry["mass"] for entry in cell["history"])):
+        p = mass["peak"]
+        _require(p["e"] <= ne and p["k"] <= nk, "modular cell peak indices")
+
+
+def verify_cell_history(operator, row, *, free, compact):
+    """Сверить выбор уровня и ограничения по фазам. Возвращает дополнение к отказам свободного шага."""
+    try:
+        level, order = operator["cell_level"], operator["guard_order"]
+        _require(operator["quadrature"] == "adaptive" and _integer(level, 2) and level <= 8
+                 and _integer(order, 2) and order <= 64 and type(free) is bool and type(compact) is bool
+                 and not (free and compact), "modular cell operator")
+        cell = row["cell"]
+        _fields(cell, _WITNESS | _FREE if free else _WITNESS, "witness fields")
+        _history(cell, compact, level, order)
+        if "axes" in operator:
+            _bounds(operator["axes"], cell)
+        if not free:
+            return []
+        _nodes(row, cell, operator)
+        energy, b = cell["energy"], cell["energy"]["balance"]
+        failures = ["quadrature"] if cell["reason"] != "consistent" else []
+        failures.extend("phase_"+key for key in _BALANCE_GATES if abs(b[key]) > 5.e-5)
+        if max(energy["channel_gap"], energy["pair_error"]) > 5.e-5:
+            failures.append("phase_channel")
+        if max(b["seam_L1"], b["continuity_L1"]) > .05:
+            failures.append("phase_continuity")
+        _require(identical(cell["gates"], failures), "modular cell gates")
+        return failures
+    except (KeyError, TypeError, ArithmeticError, IndexError) as exc:
+        raise ValueError(f"invalid modular cell history {exc}") from exc

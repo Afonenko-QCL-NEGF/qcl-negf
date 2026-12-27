@@ -1,6 +1,7 @@
 include("modular_input.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
+include("modular_cell.jl")
 include("modular_fill_start.jl")
 
 export run_modular
@@ -14,6 +15,9 @@ function _modular_report(request,admission)
     # Для смены поля сохраняются представление и дискретизация.
     # Число шагов и метод подготовки относятся к конкретному вызову.
     operator = (;phases,tails,dispersion,periods,backend,quadrature=:centres)
+    if hasproperty(iteration,:quadrature)
+        operator = (;operator...,iteration.quadrature,iteration.cell_level,iteration.guard_order)
+    end
     return _equilibrium_plain((;schema="qcl-modular/v1",process="checked",physical_validation="pending",
         diagnostic_only=true,mode_endian="little",request=r,input_sha256=digest,base_sha256=input.digest,
         versions,source_identity=_linked_package_identity(),toolchain=_runtime_toolchain_provenance(),
@@ -63,16 +67,22 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         start = LinkedCore.linked_modular_fill_start(q,start;fraction)
         report["fill_start"] = _modular_fill_witness(directory,start,fraction)
     end
-    free_files = Any[]
+    free_files,cell_files = Any[],Any[]
+    adaptive = hasproperty(iteration,:quadrature)
     function save(i,r)
         i<iteration.free || return
         folder = joinpath(directory,"free_"*string(i))
         mkdir(folder)
         push!(free_files,_modular_write_arrays(folder,r,plan))
+        adaptive && push!(cell_files,_modular_write_cell(directory,basename(folder),i,r))
     end
     save_step = request.save_free ? save : nothing
     stats = @timed LinkedCore.linked_modular_iterate(q,start;iteration...,observe,save_step)
     request.save_free && (report["free_files"]=free_files)
+    if adaptive
+        push!(cell_files,_modular_write_cell(directory,"",iteration.free,stats.value.result))
+        report["cell_files"] = cell_files
+    end
     report["groups"] = _equilibrium_plain(LinkedCore.linked_modular_groups(q,stats.value.result))
     if request.offset
         report["offset"] = _equilibrium_plain(LinkedCore.linked_modular_offset(q,stats.value.result))
@@ -104,6 +114,9 @@ end
 В карточке перехода из нуля в поле `start_fraction` задаёт долю начального
 заполнения при той же ширине. Это отдельный старт до подготовки. Проверка
 `check=true` читает входы и рестарт, не создавая каталога результата.
+При `quadrature = "adaptive"` контроль центров, фазы и две контурные
+массы хранятся вместе с ячеечными средними. Параметры `cell_level`
+и `guard_order` входят в оператор и сохраняются при рестарте.
 """
 function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
         restart=nothing,from=:fresh,observe=identity)
