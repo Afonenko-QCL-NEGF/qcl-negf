@@ -38,6 +38,7 @@ def main() -> None:
     modular.add_argument("card", type=Path, metavar="CARD")
     modular.add_argument("result", type=Path, metavar="RESULT")
     modular.add_argument("--restart", type=Path, metavar="PREVIOUS", help="каталог предыдущей модульной точки")
+    modular.add_argument("--green", action="store_true", help="обратить выборочные срезы G, L, P и швов БДД")
     plan = commands.add_parser("verify-bdd-plan", help="сверить сетки и правила БДД до запуска")
     plan.add_argument("card", type=Path)
     plan.add_argument("check", type=Path)
@@ -101,7 +102,7 @@ def main() -> None:
             value = verify_equilibrium(args.card, args.results, restart=args.restart, free=args.free)
         elif args.command == "verify-modular":
             from .modular import verify_modular
-            value = verify_modular(args.card, args.result, restart=args.restart)
+            value = verify_modular(args.card, args.result, restart=args.restart, green=args.green)
         elif args.command == "verify-bdd-plan":
             from .equilibrium_bdd_layout import verify_bdd_plan
             value = verify_bdd_plan(args.card, args.check)

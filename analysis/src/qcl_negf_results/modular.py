@@ -223,7 +223,7 @@ def _restart(root, prior, t):
                 kernel_files_checked="kernel_witness" in old)
 
 
-def _read(card, root, prior):
+def _read(card, root, prior, *, green=False):
     t, digest = _summary(root)
     inputs, authors = _inputs(card, t)
     _axes(t)
@@ -233,6 +233,10 @@ def _read(card, root, prior):
     kernels = read_kernels(root, t) if "kernel_witness" in t else None
     earlier = _saved_free(root, t, kernels=kernels)
     result = replay(t, files)
+    if green:
+        from .modular_green import verify_green
+        # Выборочные срезы дополняют интегралы. Не объявляем все узлы проверенными.
+        result["green_samples"] = verify_green(t, files)
     if kernels is not None:
         measured = scatter(t, files, kernels)
         result["kernel_replay"] = measured
@@ -265,10 +269,10 @@ def _read(card, root, prior):
                 checked_arrays=len(files), author_chain=authors, history=steps, **result)
 
 
-def verify_modular(card: Path, result: Path, *, restart: Path | None = None) -> dict:
+def verify_modular(card: Path, result: Path, *, restart: Path | None = None, green: bool = False) -> dict:
     """Проверить диагностическую точку независимо от Runner, в том числе при смене поля."""
     try:
         with np.errstate(over="raise", divide="raise", invalid="raise"):
-            return _read(card, result, restart)
+            return _read(card, result, restart, green=green)
     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as exc:
         raise ValueError(f"invalid modular result {exc}") from exc
