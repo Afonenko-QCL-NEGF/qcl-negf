@@ -15,6 +15,7 @@ from .modular_cell_moments import _EDGES, _MATRICES, verify_moments
 from .modular_cell_panels import candidate_plan
 from .modular_cell_support import EXTREMA, cell_storage, read_extrema, support_budget, support_failures, support_mode
 from .modular_observables import _change, metric_header, projector, replay
+from .modular_resolved_la import joint_la
 from .modular_scatter import scatter
 
 
@@ -37,6 +38,8 @@ def _subcell_plan(t):
     plan, req, op = t["plan"], t["request"], t["operator"]
     keys = {"nz", "nk", "ne", "shift", "voltage", "step", "periods", "modes", "matrix", "chain_bytes",
             "classes", "lengths", "kernel_bytes", "history", "pad", "required_bytes", "offgrid", "cell"}
+    if joint_la(t):
+        keys.update(("la_sampling", "joint_la"))
     _require(plan.keys() == keys and t["storage"].keys() == {"matrix", "kernel_bytes", "history", "required_bytes"}
              and identical(plan["modes"], 0) and identical(plan["history"], 0)
              and "offgrid" not in t["iteration"], "modular subcell plan fields")
@@ -341,6 +344,10 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
                   centre_fresh_relative=sc["fresh_relative"], weak=guard["weak"], empty_rings=empty)
     if "offgrid" in t["operator"]:
         result["centre_power_W_cm2"] = direct_result["metrics"]["fresh"]
+        if joint_la(t):
+            acoustic = sc["channels"]["acoustic"]
+            result["centre_la_power_W_cm2"] = acoustic["power"]
+            result["centre_la_pair_power_W_cm2"] = acoustic["pairs"]["power"]
     if moments is not None:
         result.update(moments=checked, checked_arrays=14+len(moments))
     if resonance:

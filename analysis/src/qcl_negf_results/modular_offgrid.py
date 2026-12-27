@@ -9,7 +9,7 @@ from .equilibrium import _EPS, _require, _same
 from .equilibrium_bdd_chain import _fermi
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _MATRIX, _gap
-from .modular_resolved_la import check_rebuilt, paired_la, resolved_la, resolved_shifts, verify_resolved_plan
+from .modular_resolved_la import check_rebuilt, joint_la, paired_la, resolved_la, resolved_shifts, verify_resolved_plan
 
 _MARKERS = {"offgrid", "offgrid_files", "offgrid_controls", "offgrid_resources"}
 
@@ -42,6 +42,17 @@ def offgrid_axis(t, en, step):
     return (centres[:, None]+offsets).ravel(), delta
 
 
+def _control_names(t):
+    names = {"centres", "transfer"}
+    if resolved_la(t):
+        names.add("rebuilt")
+    if paired_la(t):
+        names.add("retained")
+    if joint_la(t):
+        names.add("held")
+    return names
+
+
 def _controls(t, s):
     req, op, it = t["request"], t["operator"], t["iteration"]
     adaptive = op["quadrature"] == "adaptive"
@@ -57,7 +68,7 @@ def _controls(t, s):
              "modular offgrid operator or controls")
     if adaptive:
         free = it["free"]
-        forbidden = {"la_sampling", "phase_power", "phase_start", "group_start", "start_fraction",
+        forbidden = {"phase_power", "phase_start", "group_start", "start_fraction",
                      "anderson", "save_history", "mass_near"}
         _require(s in (3, 5) and t["model"]["id"] in ("M3", "M4", "M5", "M6", "M7", "M8")
                  and t["model"]["representation"] == "bdd_coordinates" and t["model"]["covariance"] == "D"
@@ -69,9 +80,7 @@ def _controls(t, s):
                  and (free == 1 or req.get("save_free") is True) and type(t["cell_files"]) is list
                  and len(t["cell_files"]) == free and identical(t["cell_files"][-1]["step"], free),
                  "modular offgrid subcell controls")
-    names = {"centres", "transfer", "rebuilt"} if resolved_la(t) else {"centres", "transfer"}
-    if paired_la(t):
-        names.add("retained")
+    names = _control_names(t)
     _require(_MARKERS <= t.keys() and t["offgrid_files"].keys() == t["offgrid_controls"].keys()
              == names, "modular offgrid references")
 
@@ -161,9 +170,10 @@ def _resources(t, coarse):
         # дуги и включённые проверки принадлежат каждому свободному шагу.
         _, per_copy, logs = cell_storage(t)
         disk += t["iteration"]["free"]*per_copy+2*logs
-        _require(0 < disk < 2**63 and identical(env["required_disk_bytes"], disk)
-                 and type(env["available_disk_bytes"]) is int and env["available_disk_bytes"] >= disk,
-                 "modular offgrid subcell disk budget")
+        if not resolved_la(t):
+            _require(0 < disk < 2**63 and identical(env["required_disk_bytes"], disk)
+                     and type(env["available_disk_bytes"]) is int and env["available_disk_bytes"] >= disk,
+                     "modular offgrid subcell disk budget")
     if resolved_la(t):
         verify_resolved_plan(t, coarse, disk)
     if "group_start" in req or "group_start" in p:
@@ -346,17 +356,20 @@ def _sources(t, files, centres, transfer, coarse, direct):
                 centre_green_relative=peak, centre_index_base=1)
 
 
-def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None, retained=None, direct=None):
+def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None, retained=None, direct=None, held=None):
     """Проверить последний вход и исходную меру на уже прочитанных комплектах.
 
     SHA, размер и конечность файлов проверяются общим читателем. Сравнение
     G на совпадающих узлах не заменяет прямое обращение на подцентрах.
     При adaptive direct — результат на центрах тонкой оси до усреднения.
+    При совместном разрешении LA retained и held относятся к прежнему
+    ядру на центрах и на интегрированных матрицах соответственно.
     """
     try:
         s = offgrid_factor(t)
         _require(resolved_la(t) == (rebuilt is not None), "modular offgrid rebuilt presence")
         _require(paired_la(t) == (retained is not None), "modular offgrid retained presence")
+        _require(joint_la(t) == (held is not None), "modular offgrid held presence")
         if s == 1:
             _require(centres is None and transfer is None and direct is None, "unexpected modular offgrid controls")
             return None
@@ -373,7 +386,9 @@ def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None, retai
             if rebuilt is not None:
                 check_rebuilt(t, transfer, rebuilt)
             if retained is not None:
-                check_rebuilt(t, retained, files, actual=True)
+                check_rebuilt(t, retained, files if direct is None else direct, actual=True)
+            if held is not None:
+                check_rebuilt(t, held, files, integrated=True)
             replay = _sources(t, files, centres, transfer, coarse, direct)
             saved = t["offgrid"]["dispersion"]
             _require(type(saved) is float and 0. <= saved < math.inf, "modular offgrid dispersion")

@@ -7,6 +7,7 @@ import math
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
+from .modular_resolved_la import resolved_cost
 
 EXTREMA = {"high_min", "high_max", "union_min", "union_max"}
 _INVALID = ("invalid_low", "invalid_high", "invalid_values")
@@ -86,7 +87,20 @@ def _base_cost(t):
              and identical(p["chain_bytes"], chain), "modular cell support chain budget")
     # На штатном входе применяется локальная IFR. Оси файлов и состав
     # каналов сверяются отдельно в read_kernels на каждом прочитанном входе.
+    # В совместном режиме план и storage относятся к исходным ядрам.
+    # Новые оболочки оплачиваются отдельно через la_sampling.
     kernels = t["kernel_witness"]
+    if "joint_la" in p:
+        kernels = t["inherited_kernels"]
+        expected = {"LO": 3, "acoustic": 1}
+        for channel in ("impurity", "alloy", "IFR"):
+            if t["model"][channel.lower()]:
+                expected[channel] = 1
+        shells = t["passport"]["acoustic"]["shifts"]+1
+        _require(kernels.keys() == t["kernel_witness"].keys() == expected.keys()
+                 and all(identical(kernels[name]["covariance"]["shape"],
+                                   [z, 1, shells if name == "acoustic" else 1, pairs])
+                         for name, pairs in expected.items()), "modular cell inherited kernel plan")
     raw = 0
     for spec in kernels.values():
         shape = spec["covariance"]["shape"]
@@ -159,6 +173,10 @@ def support_budget(t, extra, logs):
     planned = base+more+extra+3*logs
     fill = 2*matrix+8*z if "start_fraction" in req else 0
     memory = planned+fill
+    if "joint_la" in p:
+        # Исполняется один контроль на последнем шаге даже при save_free.
+        # Резерв совместного контроля входит только в лимит среды.
+        memory += resolved_cost(t, p["offgrid"])[0]
     _require(actual <= base and identical(storage["required_bytes"], actual)
              and identical(p["required_bytes"], planned) and 0 < memory < 2**63
              and identical(env["required_memory_bytes"], memory)

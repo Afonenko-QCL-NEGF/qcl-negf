@@ -13,7 +13,7 @@ from .modular_cell_history import verify_cell_history
 from .modular_cell_support import support_mode
 from .modular_newton_score import direct_mode
 from .modular_radial_history import radial_controls, radial_history
-from .modular_resolved_la import resolved_la
+from .modular_resolved_la import joint_la, resolved_la
 from .modular_observables import _OPTIONAL, _REQUIRED, metric_header
 
 _HISTORY = {"request", "preparation", "checks"}
@@ -135,9 +135,9 @@ def _controls(t, mode, steps, free):
                      and req.get("backend", "band") == "band" and pairs
                      and identical(req.get("history", 0), 0)
                      and (free == 1 or req.get("save_free") is True)
-                     and not {"la_sampling", "phase_power", "phase_start", "group_start", "start_fraction",
+                     and not {"phase_power", "phase_start", "group_start", "start_fraction",
                               "anderson", "save_history", "radial_rule"} & req.keys()
-                     and not {"anderson", "history_window", "la_sampling"} & t["plan"].keys(),
+                     and not {"anderson", "history_window"} & t["plan"].keys(),
                      "modular adaptive subcell configuration")
         cell = dict(quadrature="adaptive", cell_level=level, guard_order=order)
         if "cell_rule" in req:
@@ -177,6 +177,8 @@ def _controls(t, mode, steps, free):
             expected["offgrid"] = req["offgrid"]
         if resolved_la(t):
             expected["la_sampling"] = "resolved"
+        _require(joint_la(t) == (bool(cell) and "la_sampling" in expected),
+                 "modular joint LA plan")
         _require(identical(t["operator"], expected), "modular operator")
         if "plan" in t:
             a = t["axes"]

@@ -163,7 +163,8 @@ def _signed(tmp_path, template, label="resolved", *, s=3, shift=1, model="M5", p
     return card, root
 
 
-@pytest.mark.parametrize("s,shift,model", [(3, 0, "M5"), (3, -1, "M8"), (5, 1, "M5"), (5, 0, "M8")])
+@pytest.mark.parametrize("s,shift,model", [(3, 0, "M5"), (3, -1, "M8"), (5, 1, "M5"), (5, 0, "M8"),
+                                          (3, 1, "M6"), (5, -1, "M7")])
 def test_three_anchors_and_two_acoustic_measures(tmp_path, s, shift, model):
     card, root = _signed(tmp_path, _template(tmp_path), s=s, shift=shift, model=model)
     checked = verify_modular(card, root)

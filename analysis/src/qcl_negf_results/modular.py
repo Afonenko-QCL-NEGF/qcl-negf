@@ -211,7 +211,7 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
                     from .modular_green import verify_green
 
                     result["green_samples"] = verify_green(point, files)
-            if green and ("phase_power" in t or resolved_la(t)):
+            if green and cells is None and ("phase_power" in t or resolved_la(t)):
                 from .modular_green import _selection, verify_green
 
                 # Для последнего шага подцентры дополнительно проверяет

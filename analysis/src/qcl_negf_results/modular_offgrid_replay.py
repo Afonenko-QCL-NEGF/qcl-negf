@@ -10,8 +10,8 @@ from .equilibrium import _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
 from .modular_observables import metric_header, replay
-from .modular_offgrid import offgrid_factor, verify_offgrid
-from .modular_resolved_la import paired_la, read_inherited, resolved_la
+from .modular_offgrid import _control_names, offgrid_factor, verify_offgrid
+from .modular_resolved_la import joint_la, paired_la, read_inherited, resolved_la
 from .modular_scatter import scatter
 
 
@@ -59,11 +59,11 @@ def _point(t, name, s):
              and item["channels"].keys() == t["channels"].keys(), "modular offgrid control "+name)
     metric_header(item["metrics"])
     point = dict(t, **item, mode_files=t["offgrid_files"][name])
-    if t.get("operator", {}).get("quadrature") == "adaptive":
+    if name != "held" and t.get("operator", {}).get("quadrature") == "adaptive":
         from .modular_cells import centre_operator
 
-        # Обе опоры получены прямым обращением при ψ=0. Средние по ψ
-        # существуют только на полном результате, не в offgrid/transfer.
+        # Все опоры, кроме held, получены прямым обращением при ψ=0.
+        # В held повторено рассеяние на средних по ψ из полного результата.
         point["operator"] = centre_operator(t)
     if name == "centres":
         base = t["plan"]["offgrid"]
@@ -71,6 +71,11 @@ def _point(t, name, s):
         point.update(axes=dict(t["axes"], ne=base["ne"], step=step, en=t["axes"]["en"][s//2::s]),
                      shift=shift, voltage=step*shift, plan=dict(t["plan"], pad=base["pad"]))
     return point
+
+
+def _acoustic(measured):
+    la = measured["channels"]["acoustic"]
+    return dict(la_power_W_cm2=la["power"], la_pair_power_W_cm2=la["pairs"]["power"])
 
 
 def _read_point(point, data, kernels, factor, green):
@@ -82,23 +87,26 @@ def _read_point(point, data, kernels, factor, green):
                   failures=result["diagnostic_failures"]+other["pair_failures"],
                   fresh_relative=other["fresh_relative"], power=result["metrics"]["fresh"])
     if resolved_la(point):
-        la = other["channels"]["acoustic"]
-        record.update(la_power_W_cm2=la["power"], la_pair_power_W_cm2=la["pairs"]["power"])
+        record.update(_acoustic(other))
     if green:
         from .modular_green import verify_green
         record["samples"] = verify_green(point, data)
     return record
 
 
-def _actual(report, measured):
-    """Два пути из унаследованного Y к уточнённому X. Мощности со знаком."""
+def _actual(report, final):
+    """Два пути от переноса к центрам и ещё два к средним. Мощности со знаком."""
     la = report["la_sampling"]
     before_y, after_y, before_x = (report[key+"_replay"] for key in ("transfer", "rebuilt", "retained"))
-    after_x = measured["channels"]["acoustic"]
-    for source, key, prefix in (("la_power_W_cm2", after_x, ""), ("la_pair_power_W_cm2", after_x["pairs"], "pair_")):
-        old_y, new_y, old_x, new_x = before_y[source], after_y[source], before_x[source], key["power"]
+    after_x = report.get("direct_replay", final)
+    for source, prefix in (("la_power_W_cm2", ""), ("la_pair_power_W_cm2", "pair_")):
+        old_y, new_y, old_x, new_x = before_y[source], after_y[source], before_x[source], after_x[source]
         shifts = dict(exchange=new_y-old_y, sources=new_x-new_y, sources_inherited=old_x-old_y,
                       exchange_actual=new_x-old_x)
+        if "held_replay" in report:
+            old_mean, new_mean = report["held_replay"][source], final[source]
+            shifts.update(within=new_mean-new_x, within_inherited=old_mean-old_x,
+                          exchange_integrated=new_mean-old_mean)
         _require(all(math.isfinite(v) for v in shifts.values()), "modular LA power differences")
         for name, value in shifts.items():
             la[prefix+name+"_W_cm2"] = value
@@ -107,14 +115,23 @@ def _actual(report, measured):
         la[prefix+"interaction_W_cm2"] = math.fsum((shifts["exchange_actual"], -shifts["exchange"]))
         la[prefix+"path_error_W_cm2"] = math.fsum((shifts["exchange"], shifts["sources"],
                                                    -shifts["sources_inherited"], -shifts["exchange_actual"]))
+        if "exchange_integrated" in shifts:
+            la[prefix+"interaction_integrated_W_cm2"] = shifts["exchange_integrated"]-shifts["exchange_actual"]
+            la[prefix+"path_error_integrated_W_cm2"] = math.fsum((
+                shifts["exchange_actual"], shifts["within"], -shifts["within_inherited"],
+                -shifts["exchange_integrated"]))
 
 
-def _subcell_replay(report, t, files, points, saved, kernels, green, cells, measured_power):
+def _subcell_replay(report, root, t, files, points, saved, kernels, green, cells, measured_power, final_scatter):
     """Разделить смену меры, передачу инжекций и интегрирование внутри подъячеек."""
     _require(kernels is not None, "modular offgrid subcell kernels")
     s = report["factor"]
+    joint = joint_la(t)
+    old = kernels
+    if joint:
+        old, report["la_sampling"] = read_inherited(root, t, kernels)
     powers = {}
-    for key in ("centres", "transfer", "direct"):
+    for key in points:
         if key == "direct" and cells is not None:
             # verify_cells уже выполнил replay и scatter на этих же центрах.
             _require(identical(cells["step"], t["iteration"]["free"]) and cells["status"] == "checked",
@@ -125,8 +142,28 @@ def _subcell_replay(report, t, files, points, saved, kernels, green, cells, meas
             powers[key] = cells["centre_power_W_cm2"]
             report["direct_replay"] = dict(source="cell_replay", step=cells["step"],
                                            power=powers[key], I=cells["centre_I"])
+            if joint:
+                la = points["direct"]["channels"]["acoustic"]
+                _gap(cells["centre_la_power_W_cm2"], la["power"], "modular subcell direct LA", _POWER)
+                _gap(cells["centre_la_pair_power_W_cm2"], la["pairs"]["power"],
+                     "modular subcell direct LA pairs", _POWER)
+                report["direct_replay"].update(la_power_W_cm2=cells["centre_la_power_W_cm2"],
+                                               la_pair_power_W_cm2=cells["centre_la_pair_power_W_cm2"],
+                                               fresh_relative=cells["centre_fresh_relative"])
         else:
-            item = _read_point(points[key], saved[key], kernels, s if key == "centres" else 1, green)
+            op = kernels if key in ("rebuilt", "direct") else old
+            # В held битово те же G,L,P, что на полном результате.
+            # Их нужно сверять по узлам ψ, прямые центры здесь неверны.
+            item = _read_point(points[key], saved[key], op, s if key == "centres" else 1,
+                               green and key in ("centres", "transfer", "direct"))
+            if green and key == "rebuilt":
+                item["green_reference"] = "transfer_replay.samples"
+            if green and key in ("held", "retained"):
+                anchor = "samples" if key == "held" else "centre_samples"
+                _require(cells is not None and cells[anchor]["status"] == "checked"
+                         and (key != "held" or cells[anchor]["quadrature"] == "adaptive"),
+                         "modular offgrid "+key+" requires cell Green replay")
+                item["green_reference"] = "cell_replay."+anchor
             report[key+"_replay"] = item
             powers[key] = item["power"]
     if measured_power is None:
@@ -138,10 +175,21 @@ def _subcell_replay(report, t, files, points, saved, kernels, green, cells, meas
     powers["result"] = measured_power
     states = dict(saved, result=files)
     records = dict(points, result=t)
+    comparisons = [("integral", "centres", "transfer", s),
+                   ("sources", "rebuilt" if joint else "transfer", "direct", 1),
+                   ("within", "direct", "result", 1)]
+    if joint:
+        comparisons.extend((("exchange", "transfer", "rebuilt", 1),
+                            ("sources_inherited", "transfer", "retained", 1),
+                            ("exchange_actual", "retained", "direct", 1),
+                            ("within_inherited", "retained", "held", 1),
+                            ("exchange_integrated", "held", "result", 1)))
+        final = report.get("result_replay")
+        if final is None:
+            final = _acoustic(final_scatter if final_scatter is not None else scatter(t, files, kernels))
+        _actual(report, final)
     changes = {}
-    for key, left, right, factor in (("integral", "centres", "transfer", s),
-                                     ("sources", "transfer", "direct", 1),
-                                     ("within", "direct", "result", 1)):
+    for key, left, right, factor in comparisons:
         a, b = records[left]["metrics"], records[right]["metrics"]
         row = t["offgrid"][key]
         # Число имеет знак. Сами вычитания двух сохранённых Float64
@@ -166,6 +214,7 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
     s = offgrid_factor(t)
     resolved = resolved_la(t)
     paired = paired_la(t)
+    joint = joint_la(t)
     raw = root/"la_pairs"
     _require(paired or (not raw.exists() and not raw.is_symlink()), "unexpected modular LA pairs directory")
     inherited = root/"inherited"
@@ -176,17 +225,17 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
                  not {"offgrid", "offgrid_controls", "offgrid_resources"}.intersection(t),
                  "unexpected modular offgrid directory or evidence")
         return None
-    names = {"centres", "transfer", "rebuilt"} if resolved else {"centres", "transfer"}
-    if paired:
-        names.add("retained")
+    names = _control_names(t)
     _require(area.is_dir() and not area.is_symlink() and {p.name for p in area.iterdir()} == names
              and t["offgrid_files"].keys() == t["offgrid_controls"].keys() == names,
              "modular offgrid directory")
     fields = {"sources", "integral", "dispersion"}
     adaptive = t["operator"]["quadrature"] == "adaptive"
     if adaptive:
-        _require(not resolved and s in (3, 5), "modular offgrid subcell configuration")
+        _require(resolved == joint and s in (3, 5), "modular offgrid subcell configuration")
         fields.add("within")
+    if joint:
+        fields.update(("within_inherited", "exchange_integrated"))
     if resolved:
         fields.add("exchange")
     if paired:
@@ -212,7 +261,8 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
     report = verify_offgrid(t, files, **saved)
     report["checked_arrays"] = 12*len(saved)
     if adaptive:
-        return _subcell_replay(report, t, files, points, saved, kernels, green, cells, measured_power)
+        return _subcell_replay(report, root, t, files, points, saved, kernels, green, cells, measured_power,
+                               final_scatter)
     comparisons = [("integral", "centres", "transfer", s)]
     if resolved:
         comparisons.append(("exchange", "transfer", "rebuilt", 1))
@@ -241,7 +291,7 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
         before, after = report["transfer_replay"], report["rebuilt_replay"]
         report["la_sampling"]["exchange_W_cm2"] = after["la_power_W_cm2"]-before["la_power_W_cm2"]
     if paired:
-        _actual(report, final_scatter if final_scatter is not None else scatter(t, files, kernels))
+        _actual(report, _acoustic(final_scatter if final_scatter is not None else scatter(t, files, kernels)))
     if green:
         # Обязательно проверяем энергию между прежними узлами.
         from .modular_green import verify_green

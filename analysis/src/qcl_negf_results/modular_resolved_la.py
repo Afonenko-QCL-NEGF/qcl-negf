@@ -11,8 +11,10 @@ from .equilibrium_bdd_energy_groups import _components
 
 _PROJECTION_LIMIT = 1.e-8
 _CONFLICT = {"group_start", "phase_start", "phase_power", "start_fraction", "save_history", "anderson",
-             "radial_rule", "radial_nodes", "radial_order", "radial_rank", "radial_inertia", "mass_near",
-             "cell_level", "guard_order", "cell_rule", "cell_moments"}
+             "radial_rule", "radial_nodes", "radial_order", "radial_rank", "radial_inertia", "mass_near"}
+_CELL_OPTIONS = {"cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support"}
+_MODELS = {"M5": (False, False, False), "M6": (True, False, False),
+           "M7": (True, True, False), "M8": (True, True, True)}
 _CHANGED = {"wn", "wp", "width", "psd", "psd_relative", "kms", "collision_fresh", "fresh", "field_plus_fresh"}
 _COMMON = ("number", "profile", "current", "potential", "G", "L", "P", "used_n", "used_p")
 
@@ -44,6 +46,26 @@ def resolved_la(t):
     return on
 
 
+def joint_la(t):
+    """Полная запись совместного контроля LA и адаптивных подъячеек."""
+    req, op, it, plan = (t.get(k, {}) for k in ("request", "operator", "iteration", "plan"))
+    fields = t.get("offgrid", {})
+    on = resolved_la(t) and req.get("quadrature") == "adaptive"
+    _require(on == ("joint_la" in plan) == ("held" in t.get("offgrid_files", {}))
+             == ("held" in t.get("offgrid_controls", {})) == ("exchange_integrated" in fields)
+             == ("within_inherited" in fields)
+             and not any("joint_la" in part for part in (req, op, it, t, t.get("storage", {}))),
+             "modular joint LA markers")
+    if on:
+        matrix = plan.get("matrix")
+        _require(paired_la(t) and op.get("quadrature") == it.get("quadrature") == "adaptive"
+                 and "cell" in plan and "within" in fields and "cell_files" in t
+                 and type(matrix) is int and matrix > 0 and 12*matrix+2**20 < 2**63
+                 and identical(plan["joint_la"], {"version": 1, "extra_bytes": 12*matrix+2**20}),
+                 "modular joint LA plan or controls")
+    return on
+
+
 def resolved_shifts(t):
     """Число положительных сдвигов определяется физической отсечкой."""
     a, la = t["axes"], t["passport"]["acoustic"]
@@ -55,31 +77,19 @@ def resolved_shifts(t):
     return count
 
 
-def verify_resolved_plan(t, coarse, base_disk):
-    """Стоимость новой опоры, второго набора ядер и построения обеих мер."""
-    req, op, it, p, env = (t[k] for k in ("request", "operator", "iteration", "plan", "environment"))
-    a, model, la = t["axes"], t["model"], t["passport"]["acoustic"]
-    _require(resolved_la(t) and model["id"] == req["model"] in ("M5", "M8")
-             and model["representation"] == "bdd_coordinates" and model["covariance"] == "D"
-             and model["groups"] == "two_lo_one_elsewhere" and model["la"] == "inelastic_paired"
-             and model["lo"] == "bulk_single_mode" and op["backend"] == req.get("backend", "band") == "band"
-             and it.get("accelerator", "none") == req.get("accelerator", "none") in ("none", "diagonal")
-             and it["prepare"] in ("none", "thermal", "damped", "charge", "transfer")
-             and not _CONFLICT.intersection(req) and not {"phase_power", "group_start", "history_window",
-                 "mass_near", "radial", "cell", "anderson"}.intersection(p)
-             and not {"fill_start", "group_start", "phase_start", "phase_power", "history_window"}.intersection(t),
-             "modular LA resolved operator")
-    _require(la["model"] == "inelastic" and la["elastic"] is False
-             and t["passport"]["voltage_per_period_V"] == 0.
-             and t["passport"]["lattice_K"] == t["passport"]["lo_K"] == la["temperature_K"] > 0.
-             and la["vertex"] == "cell" and type(la["nangle"]) is int and la["nangle"] > 0
-             and type(la["order"]) is int and 2 <= la["order"] <= 128 and 0. < la["phase_limit"] < math.inf
-             and identical(la["step"], coarse["step"]) and identical(la["kT"], a["kT"]),
-             "modular LA resolved passport")
-    _same(la["cutoff_meV"], la["cutoff"]*1.e3*a["energy_scale_eV"], "modular LA cutoff units")
-    c, n = math.ceil(la["cutoff"]/coarse["step"]), resolved_shifts(t)
-    _require(identical(la["shifts"], c) and 0 < c < coarse["ne"] and c <= n, "modular LA inherited shifts")
+def resolved_cost(t, coarse):
+    """Байты рабочих массивов и файлов LA сверх основной задачи и её квадратуры."""
+    a, p, la = t["axes"], t["plan"], t["passport"]["acoustic"]
+    joint = joint_la(t)
     z, e, k = (a[x] for x in ("nz", "ne", "nk"))
+    s = t["request"]["offgrid"]
+    _require(all(type(i) is int and i > 0 for i in (z, e, k, coarse["ne"]))
+             and k >= 2 and e == s*coarse["ne"] and identical(p["matrix"], 16*z*z*e*k)
+             and type(coarse["step"]) is float and 0. < coarse["step"] < math.inf
+             and identical(a["step"], coarse["step"]/s), "modular LA budget axes")
+    n = resolved_shifts(t)
+    c = math.ceil(la["cutoff"]/coarse["step"])
+    _require(identical(la["shifts"], c) and 0 < c < coarse["ne"] and c <= n, "modular LA inherited shifts")
     pairs, f = k*(k+1)//2, n+1
     extra = 12*p["matrix"]+8*z*(z+256+8*f*(pairs+1))+(8192+512*pairs)*f+128*e+2**21
     added_disk = 8*z*(f+6)+4096*f+2**20
@@ -91,9 +101,47 @@ def verify_resolved_plan(t, coarse, base_disk):
         extra += 12*p["matrix"]+2*(raw+metadata)
         added_disk += raw+metadata
         expected.update(pair_version=1, extra_bytes=extra, disk_bytes=added_disk)
-        record *= 2
-    memory, disk = p["required_bytes"]+extra, base_disk+record+added_disk
-    _require(identical(p["la_sampling"], expected) and 0 < memory < 2**63 and 0 < disk < 2**63
+        # rebuilt и retained сохраняются только на последнем шаге.
+        # Третья запись held соответствует уже усреднённым G,L,P.
+        record *= 3 if joint else 2
+    _require(identical(p["la_sampling"], expected), "modular LA resolved budget")
+    if joint:
+        extra += p["joint_la"]["extra_bytes"]
+        added_disk += 2**20
+    return extra, record+added_disk
+
+
+def verify_resolved_plan(t, coarse, base_disk):
+    """Стоимость новой опоры, второго набора ядер и построения обеих мер."""
+    req, op, it, p, env = (t[k] for k in ("request", "operator", "iteration", "plan", "environment"))
+    a, model, la = t["axes"], t["model"], t["passport"]["acoustic"]
+    joint = joint_la(t)
+    _require(resolved_la(t) and model["id"] == req["model"] in _MODELS
+             and all(model[key] is enabled for key, enabled in zip(
+                 ("impurity", "alloy", "ifr"), _MODELS[model["id"]], strict=True))
+             and model["representation"] == "bdd_coordinates" and model["covariance"] == "D"
+             and model["groups"] == "two_lo_one_elsewhere" and model["la"] == "inelastic_paired"
+             and model["lo"] == "bulk_single_mode" and op["backend"] == req.get("backend", "band") == "band"
+             and it.get("accelerator", "none") == req.get("accelerator", "none") in ("none", "diagonal")
+             and it["prepare"] in ("none", "thermal", "damped", "charge", "transfer")
+             and not _CONFLICT.intersection(req) and not {"phase_power", "group_start", "history_window",
+                 "mass_near", "radial", "anderson"}.intersection(p)
+             and not {"fill_start", "group_start", "phase_start", "phase_power", "history_window"}.intersection(t)
+             and joint == ("cell" in p) == ("cell_files" in t)
+             and (joint or (not any(_CELL_OPTIONS.intersection(x) for x in (req, op, it))
+                            and op["quadrature"] == req.get("quadrature", "centres") == "centres")),
+             "modular LA resolved operator")
+    _require(la["model"] == "inelastic" and la["elastic"] is False
+             and t["passport"]["voltage_per_period_V"] == 0.
+             and t["passport"]["lattice_K"] == t["passport"]["lo_K"] == la["temperature_K"] > 0.
+             and la["vertex"] == "cell" and type(la["nangle"]) is int and la["nangle"] > 0
+             and type(la["order"]) is int and 2 <= la["order"] <= 128 and 0. < la["phase_limit"] < math.inf
+             and identical(la["step"], coarse["step"]) and identical(la["kT"], a["kT"]),
+             "modular LA resolved passport")
+    _same(la["cutoff_meV"], la["cutoff"]*1.e3*a["energy_scale_eV"], "modular LA cutoff units")
+    extra, added = resolved_cost(t, coarse)
+    memory, disk = p["required_bytes"]+extra, base_disk+added
+    _require(0 < memory < 2**63 and 0 < disk < 2**63
              and identical(env["required_memory_bytes"], memory) and identical(env["required_disk_bytes"], disk)
              and type(env.get("additional_safe_bytes")) is int and env["additional_safe_bytes"] >= memory
              and type(env.get("available_disk_bytes")) is int and env["available_disk_bytes"] >= disk,
@@ -114,24 +162,38 @@ def _same_bits(x, y):
     return True
 
 
-def check_rebuilt(t, transfer, rebuilt, *, actual=False):
-    """При одних used, G, L, P меняются только две свежие инжекции и их производные."""
-    if actual:
-        left, right = t["offgrid_files"]["retained"], t["mode_files"]
-        a, b = t["offgrid_controls"]["retained"], t
+def check_rebuilt(t, transfer, rebuilt, *, actual=False, integrated=False):
+    """Замена LA на перенесённом входе, фактическом центре или средних по фазе.
+
+    На каждой из трёх опор фиксированы обе инжекции, G, L, P и геометрия.
+    Абсолютная разность свежих мощностей указана в Вт/см². Для средних
+    это мощность от произведений средних, отдельно от журнала фаз.
+    """
+    joint = joint_la(t)
+    _require(not (actual and integrated) and (not integrated or joint), "modular LA rebuilt comparison")
+    if integrated:
+        key, reference = "exchange_integrated", "held"
+        b = t
+    elif actual:
+        key, reference = "exchange_actual", "retained"
+        b = t["cell_files"][-1] if joint else t
+        _require(not joint or identical(b["step"], t["iteration"]["free"]), "modular LA final centre")
     else:
-        left, right = (t["offgrid_files"][key] for key in ("transfer", "rebuilt"))
-        a, b = (t["offgrid_controls"][key] for key in ("transfer", "rebuilt"))
+        key, reference = "exchange", "transfer"
+        b = t["offgrid_controls"]["rebuilt"]
+    a = t["offgrid_controls"][reference]
+    left = t["offgrid_files"][reference]
+    right = b["mode_files"] if actual or integrated else t["offgrid_files"]["rebuilt"]
     same = {"used_n", "used_p", "used_U", "G", "L", "P", "face_current", "profile", "current", "fresh_U"}
     _require(left.keys() == right.keys() == transfer.keys() == rebuilt.keys() == same | {"fresh_n", "fresh_p"},
              "modular LA rebuilt file set")
     # SHA каждого файла уже сверены в _arrays. На входе без диска также
     # проверяем побитовое равенство, не выделяя копий всего набора.
-    for key in sorted(same):
-        x, y = transfer[key], rebuilt[key]
-        _require(identical(left[key], right[key]) and x.dtype == y.dtype and x.shape == y.shape,
-                 "modular LA rebuilt record "+key)
-        _require(_same_bits(x, y), "modular LA rebuilt "+key)
+    for name in sorted(same):
+        x, y = transfer[name], rebuilt[name]
+        _require(identical(left[name], right[name]) and x.dtype == y.dtype and x.shape == y.shape,
+                 "modular LA rebuilt record "+name)
+        _require(_same_bits(x, y), "modular LA rebuilt "+name)
     _require(identical(a["window"], b["window"])
              and a["channels"].keys() == b["channels"].keys() == t["channels"].keys()
              and all(identical(a["channels"][k], b["channels"][k]) for k in a["channels"] if k != "acoustic")
@@ -139,7 +201,7 @@ def check_rebuilt(t, transfer, rebuilt, *, actual=False):
              and all(identical(a["metrics"][k], b["metrics"][k]) for k in a["metrics"].keys()-_CHANGED),
              "modular LA rebuilt common outputs")
     gaps = t["offgrid"]
-    exchange = gaps["exchange_actual" if actual else "exchange"]
+    exchange = gaps[key]
     _require(all(identical(exchange[k], 0.) for k in _COMMON), "modular LA exchange of unchanged observables")
     if paired_la(t):
         _require(identical(exchange["power"], abs(b["metrics"]["fresh"]-a["metrics"]["fresh"])),
@@ -147,6 +209,10 @@ def check_rebuilt(t, transfer, rebuilt, *, actual=False):
     if actual:
         _require(all(identical(gaps["sources"][k], gaps["sources_inherited"][k]) for k in _COMMON),
                  "modular LA sources common observables")
+    if integrated:
+        _require(all(identical(gaps["within"][k], gaps["within_inherited"][k]) for k in _COMMON)
+                 and all(identical(gaps["within"][k], 0.) for k in ("used_n", "used_p")),
+                 "modular LA within common observables")
 
 
 def _projection(coarse, fine, s):
