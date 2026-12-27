@@ -354,7 +354,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
         report["parent_phase_start"] = parent_phase
     if "phase_power" in old:
         report["parent_phase_power_unverified"] = True
-    if parent_anchors is not None and "la_sampling" in parent_anchors:
+    if parent_anchors is not None and {"la_sampling", "within"} & parent_anchors.keys():
         report["parent_offgrid_replay"] = parent_anchors
     return report
 
@@ -373,14 +373,19 @@ def _read(card, root, prior, *, green=False, offset=False):
     earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
     measured = scatter(t, files, kernels) if paired_la(t) else None
-    direct = offgrid_replay(root, t, files, _arrays, kernels=kernels, green=green, final_scatter=measured)
+    cells = verify_cells(root, t, files, steps.get("free", 1), _arrays, kernels=kernels, green=green)
+    direct = offgrid_replay(root, t, files, _arrays, kernels=kernels, green=green,
+                            final_scatter=measured, cells=cells, measured_power=result["metrics"]["fresh"])
     if direct is not None:
         result["offgrid_replay"] = direct
         result["unverified"].append("offgrid_subcell_resolution")
+        if "within" in direct:
+            result["unverified"].append("intra_subcell_injections")
+            if not t["shift"]:
+                result["unverified"].append("intra_subcell_fermi")
         if "la_sampling" in direct:
             result["diagnostic_failures"].extend(direct["la_sampling"]["diagnostic_failures"])
             result["unverified"].append("la_material_reconstruction")
-    cells = verify_cells(root, t, files, steps.get("free", 1), _arrays, kernels=kernels, green=green)
     if cells is not None:
         result["cell_replay"] = cells
         result["diagnostic_failures"].extend(cells["gates"])

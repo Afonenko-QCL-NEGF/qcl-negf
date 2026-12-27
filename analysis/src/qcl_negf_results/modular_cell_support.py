@@ -7,7 +7,6 @@ import math
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
-from .modular_offgrid import _point_disk
 
 EXTREMA = {"high_min", "high_max", "union_min", "union_max"}
 _INVALID = ("invalid_low", "invalid_high", "invalid_values")
@@ -79,7 +78,10 @@ def _base_cost(t):
     frames = [n+op["periods"]-1 for n in lengths]
     spaces = [_space_bytes(op, z, k, p["modes"], n) for n in frames]
     output = e*(48*z*z*k+8*k*(4*z+7)+32)
-    chain = output+sum(spaces)+min(workers, d*k)*(48*z*z*max(frames)+max(spaces))
+    # При делении каждой ячейки выходная ось растёт в s раз. Рабочие
+    # буферы и рамы остаются от исходной линии, как и число её потоков.
+    classes = p["offgrid"]["classes"] if "offgrid" in p else d
+    chain = output+sum(spaces)+min(workers, classes*k)*(48*z*z*max(frames)+max(spaces))
     _require(identical(p["classes"], d) and identical(p["lengths"], lengths)
              and identical(p["chain_bytes"], chain), "modular cell support chain budget")
     # На штатном входе применяется локальная IFR. Оси файлов и состав
@@ -102,6 +104,33 @@ def pilot_disk(t):
     return 8*(a["nz"]+1)*a["ne"]*a["nk"]*cell["pilot_nodes"]+48*cell["candidate_capacity"]+2**14
 
 
+def cell_storage(t):
+    """Рабочая память ячеек, файлы одной копии, один журнал всех шагов в байтах.
+
+    Все объёмы относятся к оси фактического оператора. На диске две
+    копии журнала, в памяти три, независимо от числа записанных матриц.
+    """
+    cell, it = t["plan"]["cell"], t["iteration"]
+    z, e, k = (t["axes"][key] for key in ("nz", "ne", "nk"))
+    matrix = 16*z*z*e*k
+    steps = it["steps"]+it["free"]
+    level = cell["level"]
+    saved = 9*matrix+8*(z+1)*e*k+32*z+2**16
+    logs = steps*(level+1)*2**14+it["free"]*cell["max_nodes"]*(2**14+256*z)
+    if "moment_bytes" in cell:
+        saved += 8*matrix+16*e*k+2**14
+        logs += steps*level*(4096+256*k)
+    if cell["rule"] == "resonance":
+        logs += steps*32768
+    if "cell_support" in cell:
+        saved += 32*(z+1)*e*k+2**14
+        logs += steps*2**14
+    if "pilot_nodes" in cell:
+        saved += pilot_disk(t)
+        logs += steps*(2**14+512*cell["pilot_nodes"])
+    return cell["extra_bytes"], saved, logs
+
+
 def support_budget(t, extra, logs):
     """Сверить стоимость отдельного контроля, журнала и всего сохранённого шага."""
     p, storage, cfg, env = (t[k] for k in ("plan", "storage", "configuration", "environment"))
@@ -121,28 +150,32 @@ def support_budget(t, extra, logs):
     # План строится раньше и содержит отдельную оценку и запас на геометрию.
     arrays = (15+2*len(t["kernel_witness"])+4*depth)*matrix
     arrays += 16*z*z*(e+2*p["pad"])*k + 8*e*k*(4*z+32)
-    actual = arrays+chain+storage["kernel_bytes"]
+    references = p.get("offgrid", {}).get("extra_bytes", 0)
+    actual = arrays+chain+storage["kernel_bytes"]+references
     geometry = 16*z*z*(2*(cfg["periods"]//2)+1)**2*12+64*z*cfg["qz_nodes"]
-    base = arrays+chain+p["kernel_bytes"]+geometry+2**20
+    base = arrays+chain+p["kernel_bytes"]+geometry+2**20+references
     window, mixing = p.get("history_window", {}), p.get("anderson", {})
     more = window.get("extra_bytes", 0)+mixing.get("extra_bytes", 0)
     planned = base+more+extra+3*logs
-    record = 7*matrix+8*(z+1)*e*k+32*z+2**16
-    saved = record+2*matrix+8*matrix+16*e*k+2**14+32*(z+1)*e*k+2**14
-    if req["cell_support"] == "refine":
-        saved += pilot_disk(t)
-    disk = _point_disk(t, None)+copies*saved+2*logs
-    disk += window.get("disk_bytes", 0)+2*mixing.get("log_bytes", 0)
     fill = 2*matrix+8*z if "start_fraction" in req else 0
-    if fill:
-        disk += fill+2**16
     memory = planned+fill
     _require(actual <= base and identical(storage["required_bytes"], actual)
-             and identical(p["required_bytes"], planned) and 0 < memory < 2**63 and 0 < disk < 2**63
-             and identical(env["required_memory_bytes"], memory) and identical(env["required_disk_bytes"], disk)
-             and type(env["additional_safe_bytes"]) is int and env["additional_safe_bytes"] >= memory
-             and type(env["available_disk_bytes"]) is int and env["available_disk_bytes"] >= disk,
+             and identical(p["required_bytes"], planned) and 0 < memory < 2**63
+             and identical(env["required_memory_bytes"], memory)
+             and type(env["additional_safe_bytes"]) is int and env["additional_safe_bytes"] >= memory,
              "modular cell support memory or disk budget")
+    if "offgrid" not in p:
+        # В совместном режиме полный диск с двумя опорами пересчитывает
+        # modular_offgrid, пользуясь тем же объёмом на один свободный шаг.
+        from .modular_offgrid import _point_disk
+
+        disk = _point_disk(t, None)+copies*cell_storage(t)[1]+2*logs
+        disk += window.get("disk_bytes", 0)+2*mixing.get("log_bytes", 0)
+        if fill:
+            disk += fill+2**16
+        _require(0 < disk < 2**63 and identical(env["required_disk_bytes"], disk)
+                 and type(env["available_disk_bytes"]) is int and env["available_disk_bytes"] >= disk,
+                 "modular cell support memory or disk budget")
 
 
 def read_extrema(area, records, axes):

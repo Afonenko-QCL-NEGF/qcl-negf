@@ -13,7 +13,7 @@ from .modular_cell_consistency import verify_cell_centre
 from .modular_cell_mass import count_weak_cells, verify_cell_mass
 from .modular_cell_moments import _EDGES, _MATRICES, verify_moments
 from .modular_cell_panels import candidate_plan
-from .modular_cell_support import EXTREMA, pilot_disk, read_extrema, support_budget, support_failures, support_mode
+from .modular_cell_support import EXTREMA, cell_storage, read_extrema, support_budget, support_failures, support_mode
 from .modular_observables import _change, metric_header, projector, replay
 from .modular_scatter import scatter
 
@@ -30,6 +30,37 @@ def _fft_size(length):
             g *= 3
         f *= 5
     return best
+
+
+def _subcell_plan(t):
+    """Опоры и рабочие массивы на старой и на уточнённой осях."""
+    plan, req, op = t["plan"], t["request"], t["operator"]
+    keys = {"nz", "nk", "ne", "shift", "voltage", "step", "periods", "modes", "matrix", "chain_bytes",
+            "classes", "lengths", "kernel_bytes", "history", "pad", "required_bytes", "offgrid", "cell"}
+    _require(plan.keys() == keys and t["storage"].keys() == {"matrix", "kernel_bytes", "history", "required_bytes"}
+             and identical(plan["modes"], 0) and identical(plan["history"], 0)
+             and "offgrid" not in t["iteration"], "modular subcell plan fields")
+    coarse, s = plan["offgrid"], req.get("offgrid")
+    _require(type(s) is int and s in (3, 5) and identical(op.get("offgrid"), s)
+             and type(coarse) is dict and identical(coarse.get("factor"), s)
+             and all(type(coarse.get(key)) is int for key in ("ne", "shift", "pad", "classes", "matrix"))
+             and coarse["ne"] > abs(coarse["shift"]) and coarse["ne"] >= 2
+             and coarse["classes"] == (abs(coarse["shift"]) or coarse["ne"])
+             and type(coarse["step"]) is float and 0. < coarse["step"] < math.inf
+             and identical(plan["step"], coarse["step"]/s) and identical(t["axes"]["step"], plan["step"])
+             and identical(coarse["shift"], req["shift"]) and identical(t["shift"], plan["shift"])
+             and coarse["pad"] == abs(req["shift"])*(op["periods"]//2)
+             and all(identical(plan[key], coarse[key]*s) for key in ("ne", "shift", "pad", "classes", "matrix")),
+             "modular subcell plan axes")
+    extra = 12*(plan["matrix"]+coarse["matrix"])+128*(plan["ne"]+coarse["ne"])*plan["nk"]*(plan["nz"]+4)+2**20
+    _require(identical(coarse["extra_bytes"], extra), "modular subcell reference budget")
+    # Каждая опора принадлежит своему свободному шагу. При единственном
+    # шаге free_files может не быть, опора всё равно должна быть записана.
+    steps = [*t.get("free_files", []), t["mode_files"]]
+    _require(len(steps) == t["iteration"]["free"] == len(t["cell_files"])
+             and all(identical(row["mode_files"][key], files[key])
+                     for row, files in zip(t["cell_files"], steps, strict=True)
+                     for key in ("used_n", "used_p", "used_U")), "modular subcell centre inputs")
 
 
 def verify_cell_plan(t):
@@ -63,32 +94,35 @@ def verify_cell_plan(t):
         cell.update(cell_moments=True, moment_bytes=moments, extra_bytes=extra)
     rows = t["cell_files"]
     count = t["iteration"]["free"]
-    logs = 0
+    subcells = "offgrid" in t["request"]
+    _require(subcells == ("offgrid" in op) == ("offgrid" in plan), "modular subcell plan selection")
+    audit = support_mode(t)
     if resonance:
         capacity, reserve = candidate_plan(z, e, k)
         extra += reserve
         cell.update(candidate_capacity=capacity, candidate_bytes=reserve, extra_bytes=extra,
                     max_real=1+5*(1 << (level-1)))
-        # У Runner учитываются три копии журнала в ОЗУ и две на диске.
-        steps = t["iteration"]["steps"]+count
-        logs = steps*(2**14+level*2**14+level*(4096+256*k)+32768)+count*cell["max_nodes"]*(2**14+256*z)
         _require(identical(plan["matrix"], 16*z*z*e*k), "modular cell panel matrix")
-    if support_mode(t):
+    if audit:
         support = 64*(z+1)*e*k+2**20
-        logs += (t["iteration"]["steps"]+count)*2**14
         extra += support
         cell.update(cell_support=op["cell_support"], support_bytes=support, extra_bytes=extra)
         if op["cell_support"] == "refine":
             nodes = (1 << (level-1))-1
             pilot = 16*(z+1)*e*k*nodes+256*cell["candidate_capacity"]+2**21
-            logs += (t["iteration"]["steps"]+count)*(2**14+512*nodes)
             extra += pilot
             cell.update(pilot_nodes=nodes, pilot_bytes=pilot, extra_bytes=extra)
             _require(identical(plan["cell"], cell), "modular cell pilot plan")
-            disk += pilot_disk(t)
+    _require(identical(plan["cell"], cell), "modular cell plan or memory")
+    logs = 0
+    if resonance or subcells:
+        _, saved, logs = cell_storage(t)
+        if subcells:
+            _subcell_plan(t)
+            disk = saved
+    if audit or subcells:
         support_budget(t, extra, logs)
-    _require(identical(plan["cell"], cell)
-             and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra+3*logs,
+    _require(env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra+3*logs,
              "modular cell plan or memory")
     expected = list(range(1, count+1)) if t["request"].get("save_free", False) else [count]
     _require(type(rows) is list and identical([row["step"] for row in rows], expected)
@@ -152,6 +186,69 @@ def _compare_mass(actual, mass, guard):
     _require(all(peak[k] == measured[k] for k in ("e", "k")), "modular cell peak position")
 
 
+def centre_operator(t):
+    """Прямые центры на той же сетке, включая все подцентры при дроблении."""
+    op = dict(t["operator"], quadrature="centres")
+    for key in ("cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support"):
+        op.pop(key, None)
+    return op
+
+
+def cell_centre(root, t, i, read_arrays):
+    """Прочитать подписанную опору центра свободного шага i в его каталоге."""
+    area = root/"cell"
+    centre = area/"centres"
+    saved = t["cell_files"]
+    pos = i-1 if "free_files" in t else 0
+    _require(type(i) is int and i >= 1 and type(saved) is list and pos < len(saved)
+             and identical(saved[pos]["step"], i) and area.is_dir() and not area.is_symlink()
+             and centre.is_dir() and not centre.is_symlink(), "modular cell centre directory or step")
+    record = saved[pos]
+    _require(record["metrics"].keys() == t["metrics"].keys() and record["channels"].keys() == t["channels"].keys(),
+             "modular cell file record")
+    metric_header(record["metrics"])
+    point = dict(t, operator=centre_operator(t),
+                 **{k: record[k] for k in ("mode_files", "metrics", "channels", "window")})
+    direct = read_arrays(centre, point)
+    _require({p.name for p in centre.iterdir()} == {k+".bin" for k in direct}
+             and all(identical(record["mode_files"][key], t["mode_files"][key])
+                     for key in ("used_n", "used_p", "used_U")), "modular cell changed centre input")
+    verify_cell_centre(t, t["checks"][i-1], direct, record)
+    return point, direct
+
+
+def _subcentre_probes(t, result, point, direct, files, info, low, high, moments):
+    """По обе стороны исходного центра у μ сверить прямой отклик, средние и дуги.
+
+    Пики из основной выборки сохраняются. Недостающие срезы обрабатываем
+    отдельно с теми же ограничениями памяти и работы на один вызов.
+    """
+    from .modular_cell_contour import verify_cell_contour
+    from .modular_cell_green import verify_cell_green_groups
+    from .modular_green import verify_green
+
+    a, s = t["axes"], t["operator"]["offgrid"]
+    _require(type(s) is int and s in (3, 5) and a["ne"] % s == 0 and t["shift"] % s == 0,
+             "modular subcell Green axes")
+    centre = min(range(s//2, a["ne"], s), key=lambda e: abs(a["en"][e]-t["mu"]))
+    probes = [(centre-1, 0), (centre+1, 0)]
+    report = {"index_base": 0, "centre": centre, "positions": probes}
+    for key in ("centre_samples", "samples", "contour_samples"):
+        done = {(row["e"], row["k"]) for row in result[key]["samples"]}
+        missing = [pair for pair in probes if pair not in done]
+        if not missing:
+            continue
+        if key == "centre_samples":
+            extra = verify_green(point, direct, samples=missing)
+        elif key == "samples":
+            extra = verify_cell_green_groups(t, files, info["nodes"], info["weights"], missing, moments=moments)
+        else:
+            extra = verify_cell_contour(t, files, low, high, samples=missing, moments=moments)
+        _require([(r["e"], r["k"]) for r in extra["samples"]] == missing, "modular subcell Green positions")
+        report[key] = extra
+    return report
+
+
 def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, parent=False):
     """Проверить привязку к входу, две дуги и прямой выход одного свободного шага."""
     area = root/"cell"
@@ -162,7 +259,6 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
                  "modular unexpected cell data")
         return None
     refine = t["operator"].get("cell_support") == "refine"
-    centre = area/"centres"
     expected = {"low.bin", "high.bin", "centres"}
     fields = {"step", "mode_files", "metrics", "channels", "window", "low", "high"}
     if "cell_moments" in t["operator"]:
@@ -175,28 +271,13 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     if refine:
         fields.add("pilot")
         expected.update(("pilot_candidates.bin", "pilot_values.bin"))
-    _require(area.is_dir() and not area.is_symlink() and centre.is_dir() and not centre.is_symlink()
-             and {p.name for p in area.iterdir()} == expected,
+    _require(area.is_dir() and not area.is_symlink() and {p.name for p in area.iterdir()} == expected,
              "modular cell directory")
+    point, direct = cell_centre(root, t, i, read_arrays)
     record = t["cell_files"][i-1 if "free_files" in t else 0]
-    _require(record.keys() == fields
-             and identical(record["step"], i) and record["metrics"].keys() == t["metrics"].keys()
-             and record["channels"].keys() == t["channels"].keys(), "modular cell file record")
-    metric_header(record["metrics"])
-    op = dict(t["operator"], quadrature="centres")
-    for key in ("cell_level", "guard_order"):
-        del op[key]
-    op.pop("cell_rule", None)
-    op.pop("cell_moments", None)
-    op.pop("cell_support", None)
-    point = dict(t, operator=op, **{k: record[k] for k in ("mode_files", "metrics", "channels", "window")})
-    direct = read_arrays(centre, point)
-    _require({p.name for p in centre.iterdir()} == {k+".bin" for k in direct}
-             and all(identical(record["mode_files"][key], t["mode_files"][key])
-                     for key in ("used_n", "used_p", "used_U")), "modular cell changed centre input")
+    _require(record.keys() == fields, "modular cell file record")
     low, high = (_mass_file(area, key, record[key], t["axes"]) for key in ("low", "high"))
     row = t["checks"][i-1]
-    verify_cell_centre(t, row, direct, record)
     info = row["cell"]
     _require(audit == ("support" in info) and refine == ("refinement" in info),
              "modular cell support witness")
@@ -258,6 +339,8 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
                   difference=error, centre_I=direct_result["metrics"]["I"], centre_J=direct_result["mean_current_A_cm2"],
                   centre_failures=direct_result["diagnostic_failures"]+sc["pair_failures"],
                   centre_fresh_relative=sc["fresh_relative"], weak=guard["weak"], empty_rings=empty)
+    if "offgrid" in t["operator"]:
+        result["centre_power_W_cm2"] = direct_result["metrics"]["fresh"]
     if moments is not None:
         result.update(moments=checked, checked_arrays=14+len(moments))
     if resonance:
@@ -280,4 +363,6 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
             result["samples"] = verify_cell_green_groups(t, files, info["nodes"], info["weights"], samples,
                                                           moments=moments)
             result["contour_samples"] = verify_cell_contour(t, files, low, high, samples=samples, moments=moments)
+        if "offgrid" in t["operator"]:
+            result["subcentre_samples"] = _subcentre_probes(t, result, point, direct, files, info, low, high, moments)
     return result

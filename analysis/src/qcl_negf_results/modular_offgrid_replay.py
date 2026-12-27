@@ -7,6 +7,7 @@ import math
 import numpy as np
 
 from .equilibrium import _require
+from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
 from .modular_observables import metric_header, replay
 from .modular_offgrid import offgrid_factor, verify_offgrid
@@ -58,6 +59,12 @@ def _point(t, name, s):
              and item["channels"].keys() == t["channels"].keys(), "modular offgrid control "+name)
     metric_header(item["metrics"])
     point = dict(t, **item, mode_files=t["offgrid_files"][name])
+    if t.get("operator", {}).get("quadrature") == "adaptive":
+        from .modular_cells import centre_operator
+
+        # Обе опоры получены прямым обращением при ψ=0. Средние по ψ
+        # существуют только на полном результате, не в offgrid/transfer.
+        point["operator"] = centre_operator(t)
     if name == "centres":
         base = t["plan"]["offgrid"]
         step, shift = base["step"], base["shift"]
@@ -102,7 +109,58 @@ def _actual(report, measured):
                                                    -shifts["sources_inherited"], -shifts["exchange_actual"]))
 
 
-def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, parent=False, final_scatter=None):
+def _subcell_replay(report, t, files, points, saved, kernels, green, cells, measured_power):
+    """Разделить смену меры, передачу инжекций и интегрирование внутри подъячеек."""
+    _require(kernels is not None, "modular offgrid subcell kernels")
+    s = report["factor"]
+    powers = {}
+    for key in ("centres", "transfer", "direct"):
+        if key == "direct" and cells is not None:
+            # verify_cells уже выполнил replay и scatter на этих же центрах.
+            _require(identical(cells["step"], t["iteration"]["free"]) and cells["status"] == "checked",
+                     "modular offgrid subcell step")
+            anchor = points["direct"]["metrics"]
+            _gap(cells["centre_power_W_cm2"], anchor["fresh"], "modular subcell direct power", _POWER)
+            _gap(cells["centre_I"], anchor["I"], "modular subcell direct number", _NUMBER)
+            powers[key] = cells["centre_power_W_cm2"]
+            report["direct_replay"] = dict(source="cell_replay", step=cells["step"],
+                                           power=powers[key], I=cells["centre_I"])
+        else:
+            item = _read_point(points[key], saved[key], kernels, s if key == "centres" else 1, green)
+            report[key+"_replay"] = item
+            powers[key] = item["power"]
+    if measured_power is None:
+        # При чтении предка нет отчёта основной точки. Проверить его на
+        # собственных осях, даже если у продолжения другой знак поля.
+        report["result_replay"] = _read_point(t, files, kernels, 1, False)
+        measured_power = report["result_replay"]["power"]
+    _gap(measured_power, t["metrics"]["fresh"], "modular subcell result power", _POWER)
+    powers["result"] = measured_power
+    states = dict(saved, result=files)
+    records = dict(points, result=t)
+    changes = {}
+    for key, left, right, factor in (("integral", "centres", "transfer", s),
+                                     ("sources", "transfer", "direct", 1),
+                                     ("within", "direct", "result", 1)):
+        a, b = records[left]["metrics"], records[right]["metrics"]
+        row = t["offgrid"][key]
+        # Число имеет знак. Сами вычитания двух сохранённых Float64
+        # воспроизводятся точно, включая малые отличия от нуля.
+        _require(identical(row["number"], b["I"]-a["I"])
+                 and identical(row["power"], abs(b["fresh"]-a["fresh"])),
+                 "modular offgrid subcell endpoints "+key)
+        changes[key] = float(powers[right]-powers[left])
+        values = _differences(t["axes"], states[left], states[right], factor, changes[key])
+        report[key] = _check(t["offgrid"], key, values)
+    # Это мощность по средним L,P и пересобранной свежей паре.
+    # Среднее пофазной мощности проверяется отдельно в журнале ячеек.
+    report["power_of_means_change_W_cm2"] = changes
+    report["within_reference"] = "cell/centres"
+    return report
+
+
+def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, parent=False, final_scatter=None,
+                   cells=None, measured_power=None):
     """Проверить опоры последнего шага и раздельные погрешности."""
     area = root/"offgrid"
     s = offgrid_factor(t)
@@ -125,6 +183,10 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
              and t["offgrid_files"].keys() == t["offgrid_controls"].keys() == names,
              "modular offgrid directory")
     fields = {"sources", "integral", "dispersion"}
+    adaptive = t["operator"]["quadrature"] == "adaptive"
+    if adaptive:
+        _require(not resolved and s in (3, 5), "modular offgrid subcell configuration")
+        fields.add("within")
     if resolved:
         fields.add("exchange")
     if paired:
@@ -143,8 +205,14 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
         saved[name] = read_arrays(directory, point)
         _require({p.name for p in directory.iterdir()} == {k+".bin" for k in saved[name]},
                  "modular offgrid binary files")
+    if adaptive:
+        from .modular_cells import cell_centre
+
+        points["direct"], saved["direct"] = cell_centre(root, t, t["iteration"]["free"], read_arrays)
     report = verify_offgrid(t, files, **saved)
-    report["checked_arrays"] = 12*len(names)
+    report["checked_arrays"] = 12*len(saved)
+    if adaptive:
+        return _subcell_replay(report, t, files, points, saved, kernels, green, cells, measured_power)
     comparisons = [("integral", "centres", "transfer", s)]
     if resolved:
         comparisons.append(("exchange", "transfer", "rebuilt", 1))

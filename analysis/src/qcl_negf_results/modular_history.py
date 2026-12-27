@@ -128,6 +128,17 @@ def _controls(t, mode, steps, free):
                  and req.get("dispersion", "causal") == "causal" and mode != "transfer_newton"
                  and req.get("offset", False) is False and identical(req.get("mass_order", 0), 0)
                  and not {"offset", "mass"} & t.keys(), "modular adaptive controls")
+        if "offgrid" in req:
+            _require(identical(req["model"], t["model"]["id"]) and coord
+                     and req["model"] in ("M3", "M4", "M5", "M6", "M7", "M8")
+                     and type(req["offgrid"]) is int and req["offgrid"] in (3, 5)
+                     and req.get("backend", "band") == "band" and pairs
+                     and identical(req.get("history", 0), 0)
+                     and (free == 1 or req.get("save_free") is True)
+                     and not {"la_sampling", "phase_power", "phase_start", "group_start", "start_fraction",
+                              "anderson", "save_history", "radial_rule"} & req.keys()
+                     and not {"anderson", "history_window", "la_sampling"} & t["plan"].keys(),
+                     "modular adaptive subcell configuration")
         cell = dict(quadrature="adaptive", cell_level=level, guard_order=order)
         if "cell_rule" in req:
             _require(req["cell_rule"] in ("fejer2", "edge_cubic")

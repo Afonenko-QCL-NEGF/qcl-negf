@@ -44,15 +44,31 @@ def offgrid_axis(t, en, step):
 
 def _controls(t, s):
     req, op, it = t["request"], t["operator"], t["iteration"]
+    adaptive = op["quadrature"] == "adaptive"
     _require(identical(op["offgrid"], s) and "offgrid" not in it
-             and op["quadrature"] == req.get("quadrature", "centres") == "centres"
+             and op["quadrature"] == req.get("quadrature", "centres") in ("adaptive", "centres")
              and op["dispersion"] == req.get("dispersion", "causal") == "causal"
              and it["prepare"] == req.get("prepare", "none") != "transfer_newton"
              and req.get("check_pairs", True) is True and it["check_pairs"] is True
              and req.get("offset", False) is False and identical(req.get("mass_order", 0), 0)
              and all("radial_rule" not in part for part in (req, it, op))
-             and not {"mass", "newton", "offset", "radial_files", "cell_files"}.intersection(t),
+             and not {"mass", "newton", "offset", "radial_files"}.intersection(t)
+             and adaptive == ("cell_files" in t) == ("cell" in t["plan"]) == ("within" in t["offgrid"]),
              "modular offgrid operator or controls")
+    if adaptive:
+        free = it["free"]
+        forbidden = {"la_sampling", "phase_power", "phase_start", "group_start", "start_fraction",
+                     "anderson", "save_history", "mass_near"}
+        _require(s in (3, 5) and t["model"]["id"] in ("M3", "M4", "M5", "M6", "M7", "M8")
+                 and t["model"]["representation"] == "bdd_coordinates" and t["model"]["covariance"] == "D"
+                 and op["backend"] == req.get("backend", "band") == "band"
+                 and it["quadrature"] == "adaptive" and req.get("accelerator", "none") in ("none", "diagonal")
+                 and identical(req.get("history", 0), 0) and identical(t["plan"]["history"], 0)
+                 and all(not forbidden.intersection(part) for part in (req, t, t["plan"]))
+                 and type(free) is int and 1 <= free <= 1050 and identical(req.get("free", 1), free)
+                 and (free == 1 or req.get("save_free") is True) and type(t["cell_files"]) is list
+                 and len(t["cell_files"]) == free and identical(t["cell_files"][-1]["step"], free),
+                 "modular offgrid subcell controls")
     names = {"centres", "transfer", "rebuilt"} if resolved_la(t) else {"centres", "transfer"}
     if paired_la(t):
         names.add("retained")
@@ -138,6 +154,16 @@ def _resources(t, coarse):
              and env["required_memory_bytes"] >= p["required_bytes"]+fill, "modular offgrid memory budget")
 
     disk = _point_disk(t, coarse)
+    if t["operator"]["quadrature"] == "adaptive":
+        from .modular_cell_support import cell_storage
+
+        # Обе опоры offgrid сохраняются один раз. Центры тонкой сетки,
+        # дуги и включённые проверки принадлежат каждому свободному шагу.
+        _, per_copy, logs = cell_storage(t)
+        disk += t["iteration"]["free"]*per_copy+2*logs
+        _require(0 < disk < 2**63 and identical(env["required_disk_bytes"], disk)
+                 and type(env["available_disk_bytes"]) is int and env["available_disk_bytes"] >= disk,
+                 "modular offgrid subcell disk budget")
     if resolved_la(t):
         verify_resolved_plan(t, coarse, disk)
     if "group_start" in req or "group_start" in p:
@@ -262,15 +288,18 @@ def _dispersion(t, files, transfer, *, max_bytes=64*2**20):
     return value, budget
 
 
-def _sources(t, files, centres, transfer, coarse):
+def _sources(t, files, centres, transfer, coarse, direct):
     a = t["axes"]
     nz, ne, nk, s = a["nz"], coarse["ne"], a["nk"], coarse["factor"]
-    for f, count in ((files, ne*s), (centres, ne), (transfer, ne*s)):
+    inputs = [(files, ne*s), (centres, ne), (transfer, ne*s)]
+    if direct is not None:
+        inputs.append((direct, ne*s))
+    for f, count in inputs:
         _require(f["used_U"].shape == (nz,) and f["used_U"].dtype == np.float64
                  and np.isfinite(f["used_U"]).all() and all(f[name].shape == (nz, nz, count, nk)
                  and f[name].dtype == np.complex128 for name in ("used_n", "used_p", "G")),
                  "modular offgrid source dimensions")
-    for ref in (centres, transfer):
+    for ref, _ in inputs[1:]:
         _bits(ref["used_U"], files["used_U"], "potential")
     zero = coarse["shift"] == 0
     if zero:
@@ -292,6 +321,8 @@ def _sources(t, files, centres, transfer, coarse):
                 base = centres[name][:, :, cells, k]
                 _require(np.isfinite(full).all(), "modular offgrid nonfinite source")
                 _bits(full[..., s//2], base, "centres "+name)
+                if direct is not None:
+                    _bits(full, direct[name][:, :, sub, k].reshape(shape), "subcell "+name)
                 if not zero:
                     _bits(transfer[name][:, :, sub, k].reshape(shape), base[..., None], "transfer "+name)
             if zero:
@@ -315,20 +346,26 @@ def _sources(t, files, centres, transfer, coarse):
                 centre_green_relative=peak, centre_index_base=1)
 
 
-def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None, retained=None):
+def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None, retained=None, direct=None):
     """Проверить последний вход и исходную меру на уже прочитанных комплектах.
 
     SHA, размер и конечность файлов проверяются общим читателем. Сравнение
     G на совпадающих узлах не заменяет прямое обращение на подцентрах.
+    При adaptive direct — результат на центрах тонкой оси до усреднения.
     """
     try:
         s = offgrid_factor(t)
         _require(resolved_la(t) == (rebuilt is not None), "modular offgrid rebuilt presence")
         _require(paired_la(t) == (retained is not None), "modular offgrid retained presence")
         if s == 1:
-            _require(centres is None and transfer is None, "unexpected modular offgrid controls")
+            _require(centres is None and transfer is None and direct is None, "unexpected modular offgrid controls")
             return None
         _controls(t, s)
+        _require((direct is not None) == ("within" in t["offgrid"]), "modular offgrid subcell centre")
+        if direct is not None:
+            within = t["offgrid"]["within"]
+            _require(all(identical(within[name], 0.) for name in ("used_n", "used_p")),
+                     "modular offgrid subcell changed source")
         with np.errstate(over="raise", divide="raise", invalid="raise", under="ignore"):
             coarse = _plan(t, s)
             partners = _partners(t, s, coarse["ne"])
@@ -337,7 +374,7 @@ def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None, retai
                 check_rebuilt(t, transfer, rebuilt)
             if retained is not None:
                 check_rebuilt(t, retained, files, actual=True)
-            replay = _sources(t, files, centres, transfer, coarse)
+            replay = _sources(t, files, centres, transfer, coarse, direct)
             saved = t["offgrid"]["dispersion"]
             _require(type(saved) is float and 0. <= saved < math.inf, "modular offgrid dispersion")
             value, budget = _dispersion(t, files, transfer)
