@@ -5,6 +5,7 @@ include("modular_checkpoint.jl")
 include("modular_witness.jl")
 include("modular_cell_moments.jl")
 include("modular_cell.jl")
+include("modular_cell_panels.jl")
 include("modular_inertia.jl")
 include("modular_radial.jl")
 include("modular_offgrid.jl")
@@ -151,6 +152,9 @@ end
 `cell_rule`, `cell_moments` и `guard_order` входят в оператор и сохраняются
 при рестарте. При `cell_moments=true` дополнительно сохраняются матрицы
 первых двух моментов L и P, обеих дуг и показатели концентрации на гранях.
+С `cell_rule="resonance"` при уровне 5…8 по этим моментам на каждой
+подстановке заново выбираются участки сгущения фаз. Сохраняются также
+отметки, границы, порядки и признаки недостаточного разрешения.
 При `radial_rule = "gauss"` или `"rational"` на центрах энергии два
 прямых расчёта и правила по площади кольца входят в ту же опись.
 При `radial_inertia=true` на гранях пересчитывается инерция, отдельно

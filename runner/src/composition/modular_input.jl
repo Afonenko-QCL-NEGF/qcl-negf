@@ -47,7 +47,10 @@ function _modular_request(card)
             throw(ArgumentError("cell_moments requires adaptive quadrature and true or omission"))
     end
     if quadrature===:adaptive
-        cell_rule in (:fejer2,:edge_cubic) || throw(ArgumentError("expected fejer2 or edge_cubic"))
+        cell_rule in (:fejer2,:edge_cubic,:resonance) ||
+            throw(ArgumentError("expected fejer2, edge_cubic or resonance"))
+        cell_rule!==:resonance || (get(r,"cell_moments",false)===true && cell_level isa Int && cell_level>=5) ||
+            throw(ArgumentError("resonance requires cell_moments=true and level 5:8"))
         cell_level isa Int && 2<=cell_level<=8 && guard_order isa Int && 2<=guard_order<=64 &&
             accelerator in (:none,:diagonal) && prepare!==:transfer_newton && dispersion===:causal &&
             !offset && iszero(mass_order) ||
@@ -184,6 +187,10 @@ function _modular_admission(request,output)
             # M₁, M₂ отдельно для L и P и на каждой дуге, две матрицы краёв.
             disk += copies*(8big(plan.matrix)+16big(plan.ne)*plan.nk+2^14)
             logs += (steps+free)*big(cell_level)*(4096+256big(plan.nk))
+        end
+        if cell.rule===:resonance
+            # Две сводки отбора, границы и порядки, до восьми выбранных фаз.
+            logs += (steps+free)*big(32768)
         end
         disk += copies*(record+2big(plan.matrix))+2logs
         memory += cell.extra_bytes+3logs

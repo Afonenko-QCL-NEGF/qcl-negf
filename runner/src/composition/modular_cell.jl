@@ -54,7 +54,7 @@ function _modular_cell_axes(t)
         all(>(0),a["wk"]) && all(>(0),diff(a["en"])) &&
         maximum(abs,diff(a["en"]).-step)<=128eps(Float64)*max(maximum(abs,a["en"]),step) ||
         throw(ArgumentError("invalid modular cell parent axes"))
-    return (;nz,ne,nk)
+    return (;nz,ne,nk,step)
 end
 
 function _modular_cell_peak(mass,axes,compact)
@@ -75,12 +75,14 @@ function _modular_cell_distance_record(record,compact)
     return _modular_cell_numbers(record,fields;positive=true)
 end
 
-function _modular_cell_history(info,axes,operator;free)
+function _modular_cell_history(info,axes,operator,plan;free)
     level,compact = info["level"],info["compact"]
     limit = operator["cell_level"]
     history,g = info["history"],info["guard"]
+    resonance = plan.rule===:resonance
     level isa Int && 2<=level<=limit && compact isa Bool && (!free || !compact) &&
-        info["coverage_verified"]===false && history isa AbstractVector && length(history)==level-1 &&
+        info["coverage_verified"]===false && history isa AbstractVector && haskey(info,"panels")==resonance &&
+        (resonance ? (level==limit && length(history)==1) : length(history)==level-1) &&
         g["points"]===6operator["guard_order"] && g["weak"] isa Int &&
         0<=g["weak"]<=axes.ne*axes.nk && g["empty_rings"] isa Int &&
         0<=g["empty_rings"]<=axes.nk && _modular_cell_real(g["minimum_psd"]) ||
@@ -90,10 +92,11 @@ function _modular_cell_history(info,axes,operator;free)
     guard = (;stats...,minimum_psd=g["minimum_psd"],weak=g["weak"],empty_rings=g["empty_rings"])
     _modular_cell_peak(info["centre_mass"],axes,compact)
     _modular_cell_distance_record(info["direct"],compact)
+    split = resonance ? _check_modular_cell_panels(info,plan,axes.ne,axes.nk,axes.nz,axes.step) : nothing
     count = 1
     for (j,h) in enumerate(history)
-        n = j+1
-        count += (1<<(n+1))-2
+        n = resonance ? level : j+1
+        count = resonance ? split.max_real : count+(1<<(n+1))-2
         h["level"]===n && h["count"]===count ||
             throw(ArgumentError("nonconsecutive modular cell rule"))
         mass = _modular_cell_peak(h["mass"],axes,compact)
@@ -103,6 +106,12 @@ function _modular_cell_history(info,axes,operator;free)
             distance = _modular_cell_distance_record(h[key],compact)
             LinkedCore._modular_cell_agree(distance) || push!(failed,reason)
         end
+        if resonance
+            panels = info["panels"]
+            if !iszero(panels["summary"]["status"]) || panels["reason"]!="planned"
+                push!(failed,:panel_resolution)
+            end
+        end
         h["failures"]==String.(failed) && (n==level || !isempty(failed)) ||
             throw(ArgumentError("inconsistent modular cell history"))
     end
@@ -110,16 +119,17 @@ function _modular_cell_history(info,axes,operator;free)
     info["count"]===count && (ok || level==limit) &&
         info["reason"]==(ok ? "consistent" : "level_limit") ||
         throw(ArgumentError("invalid modular cell stopping reason"))
-    return ok
+    return ok,split
 end
 
 const _MODULAR_CELL_BALANCE = (:spread,:seam_L1,:continuity_L1,:collision_used,:collision_fresh,
     :energy_continuity,:seam_power,:field,:used,:fresh,:field_plus_used,:field_plus_fresh)
 
-function _modular_cell_energy_record(info,axes,channels,consistent,operator)
+function _modular_cell_energy_record(info,axes,channels,consistent,operator,split)
     # Узлы и веса заданы уровнем и заменой переменной. Сверяем каждую
     # запись, чтобы перестановка фаз с прежней суммой не прошла проверку.
-    rule = LinkedCore._modular_cell_fejer(info["level"],Symbol(get(operator,"cell_rule","fejer2")))
+    rule = isnothing(split) ?
+        LinkedCore._modular_cell_fejer(info["level"],Symbol(get(operator,"cell_rule","fejer2"))) : split.high
     rows = info["rows"]
     n = length(rule.nodes)
     _modular_cell_vector(info["nodes"],n) && isequal(info["nodes"],rule.nodes) &&
@@ -158,7 +168,7 @@ function _modular_cell_energy_record(info,axes,channels,consistent,operator)
     return gates
 end
 
-function _modular_cell_log(t,axes,operator)
+function _modular_cell_log(t,axes,operator,plan)
     it,req,prep,checks = t["iteration"],t["request"],t["preparation"],t["checks"]
     free,steps,mode = it["free"],it["steps"],it["prepare"]
     accel = get(it,"accelerator","none")
@@ -175,7 +185,7 @@ function _modular_cell_log(t,axes,operator)
         r["step"]===i && r["mode"]==mode && cell["compact"]===(accel=="diagonal") &&
             _modular_cell_real(r["mu"]) && (mode=="thermal" && i<length(prep) || r["mu"]===t["mu"]) ||
             throw(ArgumentError("invalid modular cell preparation index or source"))
-        consistent = _modular_cell_history(cell,axes,operator;free=false)
+        consistent,_ = _modular_cell_history(cell,axes,operator,plan;free=false)
         m = r["metrics"]
         fields = (:wn,:wp,:width,:dU,:rP,:I)
         metrics = _modular_cell_numbers(m,haskey(m,"dmu") ? (fields...,:dmu) : fields)
@@ -191,8 +201,8 @@ function _modular_cell_log(t,axes,operator)
             _modular_cell_vector(r["current"],axes.nz+1) && _modular_cell_vector(r["profile"],axes.nz) &&
             haskey(r["metrics"],"kms")==iszero(t["shift"]) ||
             throw(ArgumentError("invalid modular cell free step"))
-        consistent = _modular_cell_history(r["cell"],axes,operator;free=true)
-        gates = _modular_cell_energy_record(r["cell"],axes,t["channels"],consistent,operator)
+        consistent,split = _modular_cell_history(r["cell"],axes,operator,plan;free=true)
+        gates = _modular_cell_energy_record(r["cell"],axes,t["channels"],consistent,operator,split)
         m = _modular_cell_numbers(r["metrics"],iszero(t["shift"]) ? (fields...,:kms) : fields)
         failed = append!(LinkedCore.linked_modular_failures(m,t["shift"]),gates)
         tail = isempty(failed) ? tail+1 : 0
@@ -286,7 +296,8 @@ function _modular_check_cell_records(directory,t)
         level isa Int && 2<=level<=8 && order isa Int && 2<=order<=64 && save isa Bool &&
         all(r->get(r,"quadrature","centres")==mode && get(r,"cell_level",4)===level &&
             get(r,"guard_order",8)===order && get(r,"cell_rule","fejer2")==rule &&
-            haskey(r,"cell_rule")==haskey(op,"cell_rule"),(it,req)) && rule in ("fejer2","edge_cubic") ||
+            haskey(r,"cell_rule")==haskey(op,"cell_rule"),(it,req)) &&
+        rule in ("fejer2","edge_cubic","resonance") ||
         throw(ArgumentError("inconsistent modular cell options"))
     get(req,"offset",false)===false && get(req,"mass_order",0)===0 &&
         !haskey(t,"offset") && !haskey(t,"mass") ||
@@ -298,7 +309,7 @@ function _modular_check_cell_records(directory,t)
     isequal(plan["cell"],_equilibrium_plain(actual)) &&
         plan["required_bytes"]>=big(t["storage"]["required_bytes"])+actual.extra_bytes ||
         throw(ArgumentError("invalid modular cell resource plan"))
-    free = _modular_cell_log(t,axes,op)
+    free = _modular_cell_log(t,axes,op,actual)
     records = t["cell_files"]
     expected = save ? (1:free) : (free:free)
     records isa AbstractVector && length(records)==length(expected) &&
