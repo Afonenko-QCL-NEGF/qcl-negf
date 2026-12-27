@@ -1,6 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order")
+    "accelerator","mass_order","start_fraction")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -35,6 +35,11 @@ function _modular_request(card)
     save_free,offset = get(r,"save_free",false),get(r,"offset",false)
     save_free isa Bool && offset isa Bool || throw(ArgumentError("Boolean save_free and offset required"))
     finite(v) = v isa Union{Int,Float64} && isfinite(v)
+    if haskey(r,"start_fraction")
+        f = r["start_fraction"]
+        finite(f) && 0<f<=1 && !iszero(shift) ||
+            throw(ArgumentError("start_fraction needs a field and a fraction in (0,1]"))
+    end
     all(x->x isa Int,(steps,free,history,phases,tails)) && phases>=1 && isodd(phases) && tails>=0 &&
         (model.representation!==:bdd_coordinates || iszero(tails)) &&
         backend in (:band,:direct) && dispersion in (:causal,:truncated) &&
@@ -117,6 +122,11 @@ function _modular_admission(request,output)
         # Подготовка и спектральная квадратура выполняются последовательно.
         extra = LinkedCore._modular_transfer_newton_bytes(nz,ne,plan.nk,request.iteration.steps)
         memory = max(memory,big(plan.required_bytes)+extra)
+    end
+    if haskey(request.r,"start_fraction")
+        extra = LinkedCore._modular_fill_start_bytes(plan.nz,plan.ne,plan.nk)
+        memory += extra
+        disk += extra+2^16
     end
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("modular data exceed address space"))
     environment = _admit_execution_resources(;memory_bytes=Int(memory),disk_bytes=Int(disk),directory)

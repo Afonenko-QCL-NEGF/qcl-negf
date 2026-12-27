@@ -1,6 +1,7 @@
 include("modular_input.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
+include("modular_fill_start.jl")
 
 export run_modular
 
@@ -57,6 +58,11 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         report["kernel_witness"]==parent.t["kernel_witness"] ||
             throw(ArgumentError("modular kernels differ on restart"))
     end
+    if haskey(request.r,"start_fraction")
+        fraction = Float64(request.r["start_fraction"])
+        start = LinkedCore.linked_modular_fill_start(q,start;fraction)
+        report["fill_start"] = _modular_fill_witness(directory,start,fraction)
+    end
     free_files = Any[]
     function save(i,r)
         i<iteration.free || return
@@ -94,7 +100,9 @@ end
 Проверить или выполнить диагностическую точку E0 либо M1…M10. Карточка
 задаёт путь к физическому входу, модель и целый сдвиг на решётке энергий.
 Для повтора последнего свободного шага выберите его вход `from=:used`,
-для продолжения — пересобранную пару и потенциал `from=:fresh`. Проверка
+для продолжения — пересобранную пару и потенциал `from=:fresh`.
+В карточке перехода из нуля в поле `start_fraction` задаёт долю начального
+заполнения при той же ширине. Это отдельный старт до подготовки. Проверка
 `check=true` читает входы и рестарт, не создавая каталога результата.
 """
 function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
@@ -109,6 +117,10 @@ function run_modular(card::AbstractString,directory::AbstractString;check::Bool=
         admission = _modular_admission(request,output)
         report = _modular_report(request,admission)
         parent = isnothing(restart) ? nothing : _modular_parent(abspath(restart),report,admission.plan,from)
+        if haskey(request.r,"start_fraction")
+            !isnothing(parent) && from===:fresh && iszero(parent.t["shift"]) ||
+                throw(ArgumentError("start_fraction requires fresh data from zero bias"))
+        end
         check && return report
         return _modular_produce!(abspath(card),output,request,admission,report,parent,observe)
     end
