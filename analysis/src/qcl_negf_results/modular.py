@@ -102,6 +102,7 @@ def _inputs(card, t):
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
     _require("mass_near" not in request or "request" in t, "modular field mass near request")
+    _require(request.get("cell_rule") != "resonance" or "request" in t, "modular cell resonance request")
     _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
              or "request" in t, "modular radial request")
     _require("request" not in t or identical(t["request"], request), "modular request")
@@ -313,6 +314,10 @@ def _read(card, root, prior, *, green=False, offset=False):
         result["unverified"].extend(("quadrature_coverage", "contour_construction", "phase_scatter_matrices"))
         if "moments" in cells:
             result["unverified"].extend("moment_"+key for key in cells["moments"]["unverified"])
+        if "candidates" in cells:
+            result["unverified"].extend(("panel_candidate_completeness", "panel_shifted_values"))
+            if not cells["candidates"]["verification"]:
+                result["unverified"].append("panel_candidate_reproduction")
     if "external_used" in t:
         external = t["external_used"]
         _require(prior is None and not steps["prepared"] and steps["free"] == 1

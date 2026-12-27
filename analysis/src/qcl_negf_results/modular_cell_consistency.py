@@ -8,6 +8,7 @@ import numpy as np
 from .equilibrium import _current_profile, _require
 from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
 from .modular_cell_history import _cell_rule
+from .modular_cell_panels import panel_rules
 
 _WATTS = ("used", "fresh", "field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power")
 
@@ -85,6 +86,10 @@ def _means(cell, level, rule):
     stride = 1 << (cell["level"]-level)
     rows = cell["rows"][stride-1::stride]
     weights = (1.,) if level == 1 else tuple(w for _, w in _cell_rule(level, rule))
+    return _weighted(cell, rows, weights)
+
+
+def _weighted(cell, rows, weights):
     nodes = tuple(zip(weights, rows, strict=True))
 
     def vector(group, indices):
@@ -93,6 +98,22 @@ def _means(cell, level, rule):
     return dict(profile=vector("profile", range(len(rows[0]["profile"]))),
                 current=vector("current", range(len(rows[0]["current"]))),
                 power=vector("balance", _WATTS), channel=vector("powers", cell["energy"]["powers"]))
+
+
+def _panel_means(cell, report):
+    p = cell["panels"]
+    rules = panel_rules(p["bounds"], p["orders"], cell["level"])
+    rows = cell["rows"]
+    low = _weighted(cell, [rows[i] for i in rules.low_index], (w for _, w in rules.low))
+    high = _weighted(cell, rows, cell["weights"])
+    _compare(low, high, cell["history"][0]["change"], "cell panel nested")
+    centre = [row for row in rows if row["phase"] == 0.]
+    if centre:
+        _compare(_weighted(cell, centre, (1.,)), high, cell["direct"], "cell panel direct")
+    # У сдвинутого правила геометрия известна, значения узлов не записаны.
+    report.update(centre_in_rule=bool(centre), nested_nodes=len(rules.low),
+                  shifted_nodes=len(rules.shifted), shifted_values_verified=False)
+    return high
 
 
 def _compare(lo, hi, distance, label):
@@ -115,14 +136,17 @@ def verify_cell_consistency(t, row):
                  "modular cell free consistency")
         report = _balances(t, row)
         rule = t["operator"].get("cell_rule", "fejer2")
-        centre = previous = _means(cell, 1, rule)
-        for entry in cell["history"]:
-            mean = _means(cell, entry["level"], rule)
-            _compare(previous, mean, entry["change"], "cell nested "+str(entry["level"]))
-            previous = mean
+        if rule == "resonance":
+            mean = _panel_means(cell, report)
+        else:
+            centre = previous = _means(cell, 1, rule)
+            for entry in cell["history"]:
+                mean = _means(cell, entry["level"], rule)
+                _compare(previous, mean, entry["change"], "cell nested "+str(entry["level"]))
+                previous = mean
         _gap(row["profile"], mean["profile"], "cell profile L1", _NUMBER, summed=True)
         _gap(row["metrics"]["I"], math.fsum(mean["profile"]), "cell charge", _NUMBER)
-        if cell["level"] > 2:
+        if rule != "resonance" and cell["level"] > 2:
             _compare(centre, mean, cell["direct"], "cell direct")
             for name, tol in (("profile", _NUMBER), ("current", _CURRENT)):
                 # Замкнутый путь по уровням и назад к центру. Каждая
@@ -135,30 +159,40 @@ def verify_cell_consistency(t, row):
 
 
 def verify_cell_centre(t, row, direct, record):
-    """Сверить общую фазу 0 с файлами центров этого шага, в том числе у предка."""
+    """Сверить отдельную фазу 0 с прямыми файлами, в том числе у предка."""
     try:
-        nodes = row["cell"]["rows"]
-        v = nodes[len(nodes)//2]
+        cell = row["cell"]
+        nodes = cell["rows"]
+        v = next((node for node in nodes if node["phase"] == 0.), None)
         m, channels = record["metrics"], record["channels"]
-        _require(v["phase"] == 0. and v["dyson"] == m["dyson"], "modular cell centre Dyson")
-        for key in ("profile", "current"):
-            _require(np.array_equal(v[key], direct[key]), "modular cell centre "+key)
+        if v is not None:
+            _require(v["dyson"] == m["dyson"], "modular cell centre Dyson")
+            for key in ("profile", "current"):
+                _require(np.array_equal(v[key], direct[key]), "modular cell centre "+key)
+            for key, value in v["balance"].items():
+                _require(value == m[key], "modular cell centre balance "+key)
+            _require(v["powers"].keys() == channels.keys(), "modular cell centre channels")
+        else:
+            # Нет общей фазы 0. Сравнение строится только по прямому
+            # расчёту в собственном каталоге centres, не по ближайшему узлу.
+            _require(t["operator"].get("cell_rule") == "resonance" and "panels" in cell
+                     and channels.keys() == cell["energy"]["powers"].keys(), "modular cell centre missing")
+            centre = dict(profile=direct["profile"], current=direct["current"], power=[m[k] for k in _WATTS],
+                          channel=[channels[k]["power"] for k in cell["energy"]["powers"]])
+            _compare(centre, _weighted(cell, nodes, cell["weights"]), cell["direct"], "cell separate centre")
         # У предка читают прямые файлы без повторной свёртки их матриц.
-        cuts = _current_profile({"current_A_cm2": v["current"]}, t["axes"]["faces_nm"])
+        cuts = _current_profile({"current_A_cm2": list(direct["current"])}, t["axes"]["faces_nm"])
         _gap(m["current_mean"], cuts["mean_current_A_cm2"], "cell centre mean current", _CURRENT)
-        _gap(m["I"], math.fsum(v["profile"]), "cell centre charge", _NUMBER)
-        for key, value in v["balance"].items():
-            _require(value == m[key], "modular cell centre balance "+key)
-        _require(v["powers"].keys() == channels.keys(), "modular cell centre channels")
+        _gap(m["I"], math.fsum(direct["profile"]), "cell centre charge", _NUMBER)
         pairs = t["iteration"]["check_pairs"]
         maximum = 0.
         for key, data in channels.items():
-            _require(v["powers"][key] == data["power"] and ("pairs" in data) == pairs,
+            _require((v is None or v["powers"][key] == data["power"]) and ("pairs" in data) == pairs,
                      "modular cell centre power "+key)
             if pairs:
                 error = data["pairs"]["power_error"]
                 _require(error == data["power"]-data["pairs"]["power"], "modular cell centre pair "+key)
                 maximum = max(maximum, abs(error))
-        _require(v["pair_error"] == maximum, "modular cell centre pair maximum")
+        _require(v is None or v["pair_error"] == maximum, "modular cell centre pair maximum")
     except (KeyError, TypeError, ArithmeticError, IndexError) as exc:
         raise ValueError(f"invalid modular cell centre {exc}") from exc

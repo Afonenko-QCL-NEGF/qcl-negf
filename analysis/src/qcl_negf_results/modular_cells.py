@@ -12,6 +12,7 @@ from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
 from .modular_cell_consistency import verify_cell_centre
 from .modular_cell_mass import count_weak_cells, verify_cell_mass
 from .modular_cell_moments import _EDGES, _MATRICES, verify_moments
+from .modular_cell_panels import candidate_plan
 from .modular_observables import _change, metric_header, projector, replay
 from .modular_scatter import scatter
 
@@ -35,6 +36,11 @@ def verify_cell_plan(t):
     level, order = op["cell_level"], op["guard_order"]
     z, e, k, pad = a["nz"], a["ne"], a["nk"], plan["pad"]
     workers = env["julia_threads"]
+    resonance = op.get("cell_rule") == "resonance"
+    _require(type(level) is int and 2 <= level <= 8 and type(order) is int and 2 <= order <= 64
+             and (op.get("cell_rule", "fejer2") in ("fejer2", "edge_cubic") or
+                  (resonance and op.get("quadrature") == "adaptive" and level >= 5 and op.get("cell_moments") is True)),
+             "modular cell plan selection")
     _require(type(workers) is int and workers > 0 and min(z, e) >= 2 and k > 0, "modular cell workers")
     pairs = z*(z+1)//2
     slots = min(workers, max(e, pairs)*k)
@@ -54,14 +60,24 @@ def verify_cell_plan(t):
         extra += moments
         disk += 8*plan["matrix"]+16*e*k+2**14
         cell.update(cell_moments=True, moment_bytes=moments, extra_bytes=extra)
-    _require(identical(plan["cell"], cell)
-             and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra,
-             "modular cell plan or memory")
     rows = t["cell_files"]
     count = t["iteration"]["free"]
+    logs = 0
+    if resonance:
+        capacity, reserve = candidate_plan(z, e, k)
+        extra += reserve
+        cell.update(candidate_capacity=capacity, candidate_bytes=reserve, extra_bytes=extra,
+                    max_real=1+5*(1 << (level-1)))
+        # У Runner учитываются три копии журнала в ОЗУ и две на диске.
+        steps = t["iteration"]["steps"]+count
+        logs = steps*(2**14+level*2**14+level*(4096+256*k)+32768)+count*cell["max_nodes"]*(2**14+256*z)
+        _require(identical(plan["matrix"], 16*z*z*e*k), "modular cell panel matrix")
+    _require(identical(plan["cell"], cell)
+             and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra+3*logs,
+             "modular cell plan or memory")
     expected = list(range(1, count+1)) if t["request"].get("save_free", False) else [count]
     _require(type(rows) is list and identical([row["step"] for row in rows], expected)
-             and env["required_disk_bytes"] >= disk*len(rows), "modular cell files or disk")
+             and env["required_disk_bytes"] >= disk*len(rows)+2*logs, "modular cell files or disk")
 
 
 def _mass_file(root, label, record, axes):
@@ -83,18 +99,19 @@ def _distance(t, files, direct):
     charge = 0.
     empty = 0
     block = max(1, 2**16//z**2)
+
+    def pair(data, n, p, sl, ring):
+        return dict(n=data[n][:, :, sl, ring], p=data[p][:, :, sl, ring])
+
     for k, wk in enumerate(a["wk"]):
         weight = a["spin"]*a["step"]*wk/(2*math.pi)
         width = False
         for start in range(0, ne, block):
             sl = slice(start, min(start+block, ne))
 
-            def pair(data, n, p):
-                return dict(n=data[n][:, :, sl, k], p=data[p][:, :, sl, k])
-
-            x, y = (pair(data, "L", "P") for data in (files, direct))
+            x, y = (pair(data, "L", "P", sl, k) for data in (files, direct))
             _change(kinetic, x, y, wk)
-            _change(sources, *(pair(data, "fresh_n", "fresh_p") for data in (files, direct)), wk)
+            _change(sources, *(pair(data, "fresh_n", "fresh_p", sl, k) for data in (files, direct)), wk)
             if not width:
                 width = np.any(files["used_n"][:, :, sl, k]+files["used_p"][:, :, sl, k])
             diagonal = (x["n"]-y["n"]).real.diagonal(axis1=0, axis2=1)
@@ -123,8 +140,9 @@ def _compare_mass(actual, mass, guard):
 def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, parent=False):
     """Проверить привязку к входу, две дуги и прямой выход одного свободного шага."""
     area = root/"cell"
+    resonance = t.get("operator", {}).get("cell_rule") == "resonance"
     if t.get("operator", {}).get("quadrature", "centres") != "adaptive":
-        _require("cell_files" not in t and not area.exists() and not area.is_symlink(),
+        _require(not resonance and "cell_files" not in t and not area.exists() and not area.is_symlink(),
                  "modular unexpected cell data")
         return None
     centre = area/"centres"
@@ -157,12 +175,18 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     verify_cell_centre(t, row, direct, record)
     info = row["cell"]
     moments = None
+    _require(resonance == ("panels" in info) and (not resonance or "moments" in record),
+             "modular cell panel witness")
     if "moments" in record:
         saved = record["moments"]
         _require(type(saved) is dict and saved.keys() == _MATRICES | _EDGES, "modular cell moment manifest")
         moments = {name: _mass_file(area, name, meta, t["axes"]) for name, meta in saved.items()}
         checked = verify_moments(t, files, low, high, moments, info["history"][-1]["moments"],
                                  rows=info["rows"], direct=direct)
+    if resonance:
+        from .modular_cell_candidates import verify_candidates
+
+        candidates = verify_candidates(t, low, high, moments, info["panels"])
     if parent:
         return None
     _require(kernels is not None, "modular cell kernel witness")
@@ -191,6 +215,8 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
                   centre_fresh_relative=sc["fresh_relative"], weak=guard["weak"], empty_rings=empty)
     if moments is not None:
         result.update(moments=checked, checked_arrays=14+len(moments))
+    if resonance:
+        result["candidates"] = candidates
     if green:
         from .modular_cell_contour import verify_cell_contour
         from .modular_cell_green import verify_cell_green, verify_cell_green_groups

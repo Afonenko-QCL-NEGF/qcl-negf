@@ -117,7 +117,9 @@ def _controls(t, mode, steps, free):
                  and not {"offset", "mass"} & t.keys(), "modular adaptive controls")
         cell = dict(quadrature="adaptive", cell_level=level, guard_order=order)
         if "cell_rule" in req:
-            _require(req["cell_rule"] in ("fejer2", "edge_cubic"), "modular cell rule")
+            _require(req["cell_rule"] in ("fejer2", "edge_cubic")
+                     or (req["cell_rule"] == "resonance" and level >= 5 and req.get("cell_moments") is True),
+                     "modular cell rule")
             cell["cell_rule"] = req["cell_rule"]
         if "cell_moments" in req:
             _require(req["cell_moments"] is True, "modular cell moments")

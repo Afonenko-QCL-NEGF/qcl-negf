@@ -1,12 +1,12 @@
 """История выбора общей фазовой меры и независимые суммы по её узлам."""
 from __future__ import annotations
 
-from functools import lru_cache
 import math
 
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _AMPS, _CURRENT, _NUMBER, _POWER, _gap
+from .modular_cell_panels import check_panel_measure, open_fejer, verify_panels
 
 _WITNESS = {"level", "count", "compact", "reason", "coverage_verified", "guard", "centre_mass", "history", "direct"}
 _FREE = {"nodes", "weights", "energy", "rows", "roundoff", "gates"}
@@ -98,47 +98,47 @@ def _moment_gates(m, axes):
 
 def _history(cell, compact, limit, order, *, axes=None):
     level, guard, history = cell["level"], cell["guard"], cell["history"]
+    panels = cell.get("panels")
+    start = limit if "panels" in cell else 2
     _require(_integer(level, 2) and level <= limit and cell["compact"] is compact
-             and cell["coverage_verified"] is False and type(history) is list and len(history) == level-1,
+             and cell["coverage_verified"] is False and type(history) is list and 0 < len(history) == level-start+1
+             and ("panels" not in cell or type(panels) is dict),
              "modular cell history or coverage")
     permanent = _guard(guard, order)
     _mass(cell["centre_mass"], compact, guard["guard_error"])
     count = 1
-    for j, entry in enumerate(history, 2):
-        # Центр уже вычислен. Новая сумма Фейера требует 2^j−2
-        # откликов, обе независимые половины Гаусса вместе ещё 2^j.
-        count += (1 << (j+1))-2
+    rules = None
+    for j, entry in enumerate(history, start):
         expected = {"level", "count", "change", "shifted", "mass", "failures"}
         if axes is not None:
             expected.add("moments")
         _fields(entry, expected, "level fields")
-        _require(identical(entry["level"], j) and identical(entry["count"], count), "modular cell level count")
         failed = permanent+_mass(entry["mass"], compact, guard["guard_error"])
         if axes is not None:
             failed.extend(_moment_gates(entry["moments"], axes))
         for key, name in (("change", "nested"), ("shifted", "shifted")):
             if not _agree(entry[key], compact):
                 failed.append(name)
+        if panels is None:
+            count += (1 << (j+1))-2
+        else:
+            rules = verify_panels(panels, axes, level, moments=entry["moments"], guard=guard)
+            count = rules.max_real
+            if panels["summary"]["status"] or panels["reason"] != "planned":
+                failed.append("panel_resolution")
+        _require(identical(entry["level"], j) and identical(entry["count"], count), "modular cell level count")
         _require(identical(entry["failures"], failed), "modular cell level failures")
         _require((j == level) == (not failed or j == limit), "modular cell stopping level")
     _agree(cell["direct"], compact)
     _require(level != 2 or identical(cell["direct"], history[0]["change"]), "modular cell direct comparison")
     reason = "level_limit" if failed else "consistent"
     _require(cell["reason"] == reason and identical(cell["count"], count), "modular cell reason or count")
+    return rules
 
 
-@lru_cache(maxsize=7)
 def _fejer(level):
-    """Правило Фейера II. Сводим углы к первой четверти до вычисления синуса."""
-    n = 1 << level
-
-    def sine(j):
-        r = j % n
-        sign = -1 if (j//n) % 2 else 1
-        return sign*math.sin(math.pi*min(r, n-r)/n)
-
-    return tuple((.5*sine(j-n//2), (2./n)*sine(j)*math.fsum(sine(j*k)/k for k in range(1, n, 2)))
-                 for j in range(1, n))
+    """Правило Фейера II на всём интервале фаз."""
+    return open_fejer(1 << level)
 
 
 def _cell_rule(level, rule):
@@ -170,13 +170,16 @@ def _moments(row, channels):
              "modular cell balance")
 
 
-def _nodes(row, cell, operator):
-    rule, phases = _cell_rule(cell["level"], operator.get("cell_rule", "fejer2")), cell["rows"]
+def _nodes(row, cell, operator, rules):
+    phases = cell["rows"]
+    rule = _cell_rule(cell["level"], operator.get("cell_rule", "fejer2")) if rules is None else rules.high
     x, w = cell["nodes"], cell["weights"]
     _require(all(type(v) is list and len(v) == len(rule) for v in (phases, x, w))
              and all(type(v) is float and -.5 < v < .5 for v in x)
              and all(type(v) is float and v > 0 for v in w) and abs(math.fsum(w)-1.) < 2.e-13
-             and x[len(x)//2] == 0. and _nonnegative(cell["roundoff"]), "modular cell rule")
+             and (rules is not None or x[len(x)//2] == 0.) and _nonnegative(cell["roundoff"]), "modular cell rule")
+    if rules is not None:
+        check_panel_measure(cell["panels"], rule, x, w)
     energy = cell["energy"]
     _fields(energy, {"balance", "powers", "pair_error", "channel_gap"}, "energy fields")
     channels = set(energy["powers"])
@@ -226,23 +229,26 @@ def verify_cell_history(operator, row, *, free, compact):
     """Сверить выбор уровня и ограничения по фазам. Возвращает дополнение к отказам свободного шага."""
     try:
         level, order = operator["cell_level"], operator["guard_order"]
+        resonance = operator.get("cell_rule") == "resonance"
         _require(operator["quadrature"] == "adaptive" and _integer(level, 2) and level <= 8
-                 and operator.get("cell_rule", "fejer2") in ("fejer2", "edge_cubic")
+                 and (operator.get("cell_rule", "fejer2") in ("fejer2", "edge_cubic")
+                      or (resonance and level >= 5 and operator.get("cell_moments") is True))
                  and _integer(order, 2) and order <= 64 and type(free) is bool and type(compact) is bool
                  and not (free and compact), "modular cell operator")
         cell = row["cell"]
-        _fields(cell, _WITNESS | _FREE if free else _WITNESS, "witness fields")
+        expected = _WITNESS | _FREE if free else _WITNESS
+        _fields(cell, expected | {"panels"} if resonance else expected, "witness fields")
         axes = None
         if "cell_moments" in operator:
             _require(operator["cell_moments"] is True and type(operator.get("axes")) is dict,
                      "modular cell moment selection")
             axes = operator["axes"]
-        _history(cell, compact, level, order, axes=axes)
+        rules = _history(cell, compact, level, order, axes=axes)
         if "axes" in operator:
             _bounds(operator["axes"], cell)
         if not free:
             return []
-        _nodes(row, cell, operator)
+        _nodes(row, cell, operator, rules)
         energy, b = cell["energy"], cell["energy"]["balance"]
         failures = ["quadrature"] if cell["reason"] != "consistent" else []
         failures.extend("phase_"+key for key in _BALANCE_GATES if abs(b[key]) > 5.e-5)
