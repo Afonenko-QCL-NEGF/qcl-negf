@@ -185,6 +185,7 @@ include("equilibrium_causal_contour.jl")
 include("equilibrium_causal_width.jl")
 include("equilibrium_causal_mass.jl")
 include("equilibrium_causal_observable.jl")
+include("equilibrium_field_probe.jl")
 function _bdd_area_control(order,interpolation,rule,stencil)
     order===0 && return rule===:gauss && stencil===5
     return order isa Int && interpolation===:hermite5 && rule isa Symbol && rule in (:gauss,:midpoint) &&
@@ -242,7 +243,7 @@ function _bdd_causal_seal(t)
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
         "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","radial",
         "currents","preparation","transfer","frozen","potential_factors","potential_trace",
-        "source_preparation","energy_groups","contour")
+        "source_preparation","energy_groups","contour","field_probe")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -356,6 +357,7 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
     signature = bytes2hex(sha256(raw))
     transport && signature!=receipt["summary_sha256"] && throw(ArgumentError("changed BDD transport summary"))
     t = TOML.parse(String(raw))
+    haskey(t,"field_probe") && throw(ArgumentError("BDD field probe cannot be continued"))
     for k in ("schema","identities","input_sha256","configuration","source_identity","versions",
             "restart_sha256","mode_endian","bdd_layout","bdd_applied","rule","passport")
         get(t,k,nothing)==report[k] || throw(ArgumentError("different BDD causal restart $k"))
@@ -627,6 +629,12 @@ end
 По умолчанию требуются все массивы предшественника.
 При `check=true` проверить
 ресурсы и исходные массивы без записи и без подстановки.
+
+Для диагностики второго шага передайте исходный свободный нуль Z в
+`probe_zero`, его непосредственный полевой шаг A в `restart` и
+`probe_role=:pair` (свежая пара из A при потенциале из Z) либо
+`:potential` (потенциал из A при паре из Z). Требуется `:shared_paired`.
+Обе подстановки записываются с двумя подписями и исключаются из рестартов.
 """
 function causal_equilibrium_step(card::AbstractString,source::AbstractString,directory::AbstractString;
         subdivisions=1,mode=:neutral,interpolation=:linear,area_order=0,
@@ -634,18 +642,23 @@ function causal_equilibrium_step(card::AbstractString,source::AbstractString,dir
         limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width,
         prepare_charge=false,contour_charge=false,drive_boundary=:window,prepare_kinetic=false,prepare_constrained=false,packed_area::Bool=area_order!=0,
         source_steps=0,source_history=0,source_budget=source_steps,
-        restart=nothing,transport_sha256=nothing,check::Bool=false)
+        restart=nothing,transport_sha256=nothing,probe_role=nothing,probe_zero=nothing,check::Bool=false)
     return _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,area_rule,
         area_stencil,width_mix,thermal_scattering,limiter,area_refine,compare_refinement,prepare_steps,prepare_history,
         prepare_metric,prepare_charge,contour_charge,drive_boundary,prepare_kinetic,prepare_constrained,packed_area,
-        source_steps,source_history,source_budget,restart,transport_sha256,check)
+        source_steps,source_history,source_budget,restart,transport_sha256,probe_role,probe_zero,check)
 end
 
 function _causal_step(card,source,directory;subdivisions,mode,interpolation,area_order,
         area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,compare_refinement=false,
         prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,contour_charge=false,drive_boundary=:window,
         prepare_kinetic=false,prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps,
-        packed_area,restart,transport_sha256=nothing,check=false,mass=false,observable=nothing)
+        packed_area,restart,transport_sha256=nothing,probe_role=nothing,probe_zero=nothing,
+        check=false,mass=false,observable=nothing)
+    probe = _bdd_probe_control(probe_role,probe_zero,restart,mode,drive_boundary,
+        isnothing(transport_sha256) && !mass && isnothing(observable) &&
+        prepare_charge===false && prepare_kinetic===false && prepare_constrained===false &&
+        prepare_steps===0 && source_steps===0 && !contour_charge && thermal_scattering===:direct)
     if !isnothing(transport_sha256)
         _bdd_transport_hash(transport_sha256) && restart isa AbstractString &&
             (mode===:free || (mode===:neutral && prepare_metric===:root) ||
@@ -804,6 +817,9 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
             pad=rule.pad*m,step=rule.step/m,y=rule.y*m))
         mode===:driven && _bdd_drive!(report,initial,m)
         state = _bdd_causal_restart(restart,report;transport_sha256)
+        if probe
+            state = _bdd_probe_state(report,probe_zero,restart,probe_role,state)
+        end
         if !isnothing(observable)
             return _bdd_observable!(root,card,source,restart,observable,report,state,point,problem,
                 chain,thermal.thermal_energy;check)
@@ -847,7 +863,14 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
                 throw(ArgumentError("changed BDD source"))
             isnothing(restart) || _linked_file_digest(joinpath(restart,"summary.toml"))==
                 report["previous_sha256"] || throw(ArgumentError("changed BDD restart"))
-            if !isnothing(transport_sha256)
+            if probe
+                # После последнего чтения проверяем оба полных состояния и получившуюся смесь.
+                previous = copy(report)
+                _bdd_causal_restart(restart,previous)
+                previous["previous_sha256"]==report["previous_sha256"] ||
+                    throw(ArgumentError("changed BDD field probe first step"))
+                _bdd_probe_state(report,probe_zero,restart,probe_role,state;verify=true)
+            elseif !isnothing(transport_sha256)
                 # После последнего чтения повторно сверяем квитанцию,
                 # состав каталога, обе инжекции и потенциал.
                 _bdd_causal_restart(restart,report;transport_sha256)
@@ -879,7 +902,7 @@ function _equilibrium_causal_cli(args)
         "--area-rule","--area-stencil","--area-refine","--compare-refinement","--width-mix","--thermal-scattering","--limiter",
         "--prepare-steps","--prepare-history","--prepare-metric","--contour-charge","--prepare-charge","--prepare-kinetic",
         "--prepare-constrained","--source-steps","--source-history","--source-budget",
-        "--drive-boundary","--restart","--check"))
+        "--drive-boundary","--restart","--probe-role","--probe-zero","--check"))
     haskey(opts,"--drive-boundary") && get(opts,"--mode","neutral")!="driven" &&
         throw(ArgumentError("--drive-boundary requires --mode driven"))
     haskey(opts,"--contour-charge") && opts["--contour-charge"]!="true" &&
@@ -912,6 +935,8 @@ function _equilibrium_causal_cli(args)
         source_history=parse(Int,get(opts,"--source-history","0")),
         source_budget=parse(Int,get(opts,"--source-budget",get(opts,"--source-steps","0"))),
         limiter=Symbol(get(opts,"--limiter","dyadic")),
+        probe_role=haskey(opts,"--probe-role") ? Symbol(opts["--probe-role"]) : nothing,
+        probe_zero=get(opts,"--probe-zero",nothing),
         thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
     TOML.print(stdout,check ? report : report["metrics"];sorted=true)
     return 0

@@ -49,6 +49,12 @@ def main() -> None:
     for arg in ("card", "source", "step", "observable"):
         observable.add_argument(arg, type=Path, metavar=arg.upper())
     observable.add_argument("--restart", type=Path, metavar="PREVIOUS", required=True)
+    probe = commands.add_parser("verify-bdd-field-probe", help="разделить отклики пары и потенциала на двух шагах БДД")
+    for arg, label in (("card", "CARD"), ("source", "SOURCE"), ("zero", "Z"), ("first", "A"),
+                       ("repeat", "R"), ("pair", "B"), ("second", "C"), ("potential", "D")):
+        probe.add_argument(arg, type=Path, metavar=label)
+    probe.add_argument("--restart", type=Path, metavar="PREVIOUS", required=True, help="родитель нулевого шага Z")
+    probe.add_argument("--baseline", type=Path, metavar="ZERO_NEXT", help="свободный нулевой шаг из выхода Z")
     zero = commands.add_parser("verify-bdd-causal-zero", help="проверить нуль БДД от нижней линии до повтора")
     zero.add_argument("card", type=Path, metavar="CARD")
     zero.add_argument("results", type=Path, metavar="OUTPUT")
@@ -101,6 +107,10 @@ def main() -> None:
         elif args.command == "verify-bdd-observable":
             from .equilibrium_bdd_observable import verify_observable
             value = verify_observable(args.card, args.source, args.step, args.observable, restart=args.restart)
+        elif args.command == "verify-bdd-field-probe":
+            from .equilibrium_bdd_field_probe import verify_field_probe
+            value = verify_field_probe(args.card, args.source, args.zero, args.first, args.repeat, args.pair,
+                                       args.second, args.potential, restart=args.restart, baseline=args.baseline)
         elif args.command == "verify-bdd-causal-zero":
             from .equilibrium_bdd_causal_zero import verify_causal_zero
             value = verify_causal_zero(args.card, args.results)

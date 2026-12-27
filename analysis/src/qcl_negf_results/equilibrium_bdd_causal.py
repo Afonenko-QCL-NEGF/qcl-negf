@@ -224,9 +224,13 @@ def _header(t, src, digest, *, plan):
     return storage
 
 
-def _arrays(root, t):
+def _arrays(root, t, *, field_probe=None):
     seal, sha = _document(root, "causal.toml")
-    _require(t["causal_sha256"] == sha and identical(seal, {k: t[k] for k in _SEAL if k in t}),
+    # Смешанный вход B или D не является обычным свободным шагом или рестартом.
+    _require(("field_probe" in t) == (field_probe is not None) and identical(t.get("field_probe"), field_probe),
+             "BDD field probe identity")
+    keys = (*_SEAL, "field_probe") if field_probe is not None else _SEAL
+    _require(t["causal_sha256"] == sha and identical(seal, {k: t[k] for k in keys if k in t}),
              "BDD causal seal")
     _require(type(t["used_mu"]) is float and identical(t["fresh_mu"], t["used_mu"]), "BDD causal mu")
     metrics = t["metrics"]
@@ -335,7 +339,7 @@ def _previous(root, t, src, digest):
     return dict(state, mu=earlier["fresh_mu"])
 
 
-def _verify(card, source, step, restart, *, verified_source=None):
+def _verify(card, source, step, restart, *, verified_source=None, observer=None):
     _require(not source.is_symlink() and not step.is_symlink()
              and (restart is None or not restart.is_symlink()), "BDD causal symbolic link")
     src, digest = _document(source, "summary.toml")
@@ -393,7 +397,7 @@ def _verify(card, source, step, restart, *, verified_source=None):
                  for k in ("bdd_frame", "bdd_diagonal", "bdd_links", "bdd_lower")}
         measure = _measure(src["configuration"], src["passport"])
         out.update(checked_arrays=len(t["mode_files"]), used_mu_E0=t["used_mu"],
-                   result=causal_direct(src, t, measure, files, state, used, fresh, data))
+                   result=causal_direct(src, t, measure, files, state, used, fresh, data, observer=observer))
         if t["causal"].get("prepare_kinetic"):
             out["result"]["unverified"].extend(("kinetic_linear_solver", "kinetic_bound_optimizer"))
         if "source_preparation" in t:

@@ -362,13 +362,14 @@ def _root_search(t, earlier):
     return dict(status="fixed_mu", iterations=0)
 
 
-def causal_direct(src, t, measure, files, earlier, used, fresh, data):
+def causal_direct(src, t, measure, files, earlier, used, fresh, data, *, observer=None):
     """Из обеих резольвент и двух кинетик заново получить число и подстановку."""
     search = _root_search(t, earlier)
     evaluate = _quadrature if area_nodes(t) else _one
     terms, metrics, report, inj = evaluate(src, t, measure, files, earlier, used, fresh)
+    flow = report.get("currents")
     if "currents" in t:
-        report["currents"] = verify_flow(t["currents"], report["currents"])
+        report["currents"] = verify_flow(t["currents"], flow)
     names = ("T", "D", "I", "FA")
     errors = {key: _gap(data[key], value, key, _NUMBER, summed=True)
               for key, value in zip(names, terms, strict=True)}
@@ -394,6 +395,8 @@ def causal_direct(src, t, measure, files, earlier, used, fresh, data):
         _require(abs(metrics["I"]-1.) <= _NUMBER and abs(metrics["mean"]) <= _MATRIX
                  and metrics["rP"] <= _MATRIX+gauss["r_P_roundoff_bound"] and metrics["dU"] <= _MATRIX,
                  "BDD causal neutral root")
+    if observer is not None:
+        observer(terms, flow, used, fresh)
     return dict(report, metrics=metrics, direct_profile=profile.tolist(), potential_error_E0=potential,
                 measure_errors=errors, T_minus_FA=float((th-fa).sum()), T_minus_FA_L1=float(abs(th-fa).sum()),
                 D_plus_FA_minus_I_L1=float(abs(corr+fa-direct).sum()), injection=inj,
