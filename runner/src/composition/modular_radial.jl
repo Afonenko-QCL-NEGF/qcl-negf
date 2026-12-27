@@ -1,6 +1,6 @@
 function _modular_radial_options(r)
     if !haskey(r,"radial_rule")
-        any(k->haskey(r,k),("radial_order","radial_nodes","radial_rank")) &&
+        any(k->haskey(r,k),("radial_order","radial_nodes","radial_rank","radial_inertia")) &&
             throw(ArgumentError("radial parameters require radial_rule"))
         return nothing
     end
@@ -9,7 +9,10 @@ function _modular_radial_options(r)
     rule in ("gauss","rational") && all(v->v isa Int,(order,nodes,rank)) &&
         2<=order<=32 && order<=nodes<=1024 && 1<=rank<=4096 ||
         throw(ArgumentError("invalid radial_rule, radial_order, radial_nodes or radial_rank"))
-    return (;radial_rule=Symbol(rule),radial_order=order,radial_nodes=nodes,radial_rank=rank)
+    options = (;radial_rule=Symbol(rule),radial_order=order,radial_nodes=nodes,radial_rank=rank)
+    haskey(r,"radial_inertia") || return options
+    r["radial_inertia"]===true || throw(ArgumentError("expected radial_inertia = true or omission"))
+    return (;options...,radial_inertia=true)
 end
 
 # TOML не содержит комплексных чисел. Записываем пары в единицах t=(k∥ L₀)².
@@ -29,10 +32,16 @@ function _modular_write_radial(base,i,result,plan)
         mode_files = _modular_write_arrays(mkdir(joinpath(area,name)),r,plan)
         return (;mode_files,r.metrics,r.channels,r.window)
     end
-    tables = [(;r.search,rule=_modular_radial_table(r.rule),control=_modular_radial_table(r.control))
-        for r in rings]
-    return _equilibrium_plain((;step=i,rings=tables,
-        original=direct("original",original),control=direct("control",control)))
+    enabled = get(plan.radial,:radial_inertia,false)
+    tables = map(rings) do r
+        row = (;r.search,rule=_modular_radial_table(r.rule),control=_modular_radial_table(r.control))
+        enabled ? (;row...,r.inertia,r.subdivided) : row
+    end
+    record = (;step=i,rings=tables,original=direct("original",original),control=direct("control",control))
+    if enabled
+        record = (;record...,subdivided=direct("subdivided",result.radial.subdivided))
+    end
+    return _equilibrium_plain(record)
 end
 
 function _modular_read_poles(list,limit)
@@ -113,9 +122,12 @@ end
 
 function _modular_radial_record(base,record,axes,main,row,plan,i)
     area = joinpath(base,"radial")
-    _modular_cell_dir(area) && record["step"]===i && Set(readdir(area))==Set(["original","control"]) ||
+    enabled = get(plan,:radial_inertia,false)
+    names = enabled ? ("original","control","subdivided") : ("original","control")
+    _modular_cell_dir(area) && record["step"]===i && Set(readdir(area))==Set(names) &&
+        haskey(record,"subdivided")==enabled ||
         throw(ArgumentError("missing radial support"))
-    for name in ("original","control")
+    for name in names
         dir = joinpath(area,name)
         files = record[name]["mode_files"]
         _modular_cell_dir(dir) && all(k->files[k]==main[k],("used_n","used_p","used_U")) ||
@@ -125,13 +137,17 @@ function _modular_radial_record(base,record,axes,main,row,plan,i)
     rings = record["rings"]
     rings isa AbstractVector && length(rings)==axes.nk || throw(ArgumentError("missing radial rings"))
     points = 0
+    rows = NamedTuple[]
     for (k,r) in enumerate(rings)
         a,b = axes.faces[k],axes.faces[k+1]
         points = max(points,_modular_radial_ring(r,a,b,plan))
+        classes = _modular_inertia_ring(r,a,b,axes,plan)
+        enabled && push!(rows,classes)
     end
     info = row["radial"]
+    enabled && _modular_inertia_summary(rows,info)
     count(r->r["rule"]["mode"]=="direct",rings)==info["fallback"] &&
-        1+points+plan.control_order==info["evaluations"] ||
+        1+points+plan.control_order+get(plan,:subdivided_order,0)==info["evaluations"] ||
         throw(ArgumentError("inconsistent radial effort"))
     return nothing
 end
@@ -139,20 +155,23 @@ end
 function _modular_radial_info(row,plan,nk,free)
     info = row["radial"]
     fallback = info["fallback"]
+    effort = 3plan.radial_order+free+get(plan,:subdivided_order,0)
     info["coverage_verified"]===false && fallback isa Int && 0<=fallback<=nk &&
         (plan.radial_rule===:rational || iszero(fallback)) &&
         (plan.radial_rule===:gauss || plan.use_poles || fallback==nk) &&
         info["evaluations"] isa Int &&
-        (3plan.radial_order+free)<=info["evaluations"]<=plan.max_real-1+free &&
+        effort<=info["evaluations"]<=plan.max_real-1+free &&
         iszero(mod(info["evaluations"]-free,plan.radial_order)) &&
-        (fallback!=nk || info["evaluations"]==3plan.radial_order+free) ||
+        (fallback!=nk || info["evaluations"]==effort) ||
         throw(ArgumentError("invalid radial history"))
     change = _modular_cell_distance_record(info["change"],!free)
-    gates = LinkedCore._modular_radial_gates(plan.radial_rule,fallback,change)
+    inertia = _modular_inertia_info(info,plan,nk,free)
+    gates = LinkedCore._modular_radial_gates(plan.radial_rule,fallback,change,inertia)
     info["gates"]==String.(gates) || throw(ArgumentError("inconsistent radial criteria"))
     if free
         _modular_cell_distance_record(info["direct"],false)
-        all(k->(String(k) in row["failures"])==(k in gates),(:radial_fallback,:radial_order)) ||
+        all(k->(String(k) in row["failures"])==(k in gates),
+            (:radial_fallback,:radial_order,:radial_inertia,:radial_subdivided)) ||
             throw(ArgumentError("radial failure ignored"))
     end
     return nothing
@@ -197,7 +216,7 @@ function _modular_check_radial_records(directory,t)
     _modular_cell_vector(faces,nk+1) && iszero(first(faces)) &&
         all(>(0),diff(faces)) && all(isapprox.(diff(faces),4π.*a["wk"];rtol=1.e-11,atol=0.)) ||
         throw(ArgumentError("invalid radial faces"))
-    axes = (;nz,ne,nk,faces)
+    axes = (;nz,ne,nk,faces,modes=p["modes"],periods=p["periods"])
     for row in t["preparation"]
         _modular_radial_info(row,plan,nk,false)
     end

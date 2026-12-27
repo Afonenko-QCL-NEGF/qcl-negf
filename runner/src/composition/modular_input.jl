@@ -1,7 +1,7 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
     "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule",
-    "radial_rule","radial_order","radial_nodes","radial_rank","offgrid")
+    "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -155,6 +155,10 @@ function _modular_admission(request,output)
         # На каждом сохранённом шаге исходные радиусы и удвоенный
         # прямой порядок. Опись панелей и полюсов входит в оба TOML.
         logs = copies*big(plan.nk)*(2^14+1024big(radial.max_real))+(steps+free)*2^14
+        if get(radial,:radial_inertia,false)
+            logs += copies*big(plan.nk)*radial.classes*256
+            disk += copies*record
+        end
         disk += 2copies*record+2logs
         memory += radial.extra_bytes+3logs
         memory<=typemax(Int) || throw(ArgumentError("radial plan exceeds address space"))

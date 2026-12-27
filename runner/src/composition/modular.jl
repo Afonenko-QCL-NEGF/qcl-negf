@@ -2,6 +2,7 @@ include("modular_input.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
 include("modular_cell.jl")
+include("modular_inertia.jl")
 include("modular_radial.jl")
 include("modular_offgrid.jl")
 include("modular_fill_start.jl")
@@ -139,7 +140,9 @@ end
 `cell_rule` и `guard_order` входят в оператор и сохраняются при рестарте.
 При `radial_rule = "gauss"` или `"rational"` на центрах энергии два
 прямых расчёта и правила по площади кольца входят в ту же опись.
-Менять `radial_order`, `radial_nodes` или `radial_rank` при рестарте нельзя.
+При `radial_inertia=true` на гранях пересчитывается инерция, отдельно
+сохраняются интегралы по половинам колец. Правило, порядок, пределы
+числа узлов и ранга и выбор контроля инерции при рестарте сохраняются.
 Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
 Сдвиг в карточке относится к исходному шагу, в результате — к дроблёному.
 Сохраняются прямой контроль на старых центрах и его перенос в новую меру.
