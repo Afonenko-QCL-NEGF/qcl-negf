@@ -65,12 +65,17 @@ def contour_shapes(t, cfg, measure):
 
 def _regular(z, mu, omega, moment, matsubara):
     """Сумма пары ±iω. При комплексном z нельзя взять Re от одной ветви."""
+    _require(matsubara.shape[-2] == matsubara.shape[-1], "square Matsubara Green matrix")
+    return _regular_pair(z, mu, omega, moment, matsubara, matsubara.conj().swapaxes(-2, -1))
+
+
+def _regular_pair(z, mu, omega, moment, matsubara, adjoint):
+    """Два берега, уже умноженные справа на одну и ту же раму, если она задана."""
+    _require(matsubara.shape == adjoint.shape, "paired Matsubara projection")
+    nk, nw, rows, columns = matsubara.shape
     d = z[:, None]-mu
     weights = moment/(d*d+omega**2)
-    nk, nw, rows, columns = matsubara.shape
-    _require(rows == columns, "square Matsubara Green matrix")
-    # Эрмитовы части G нужны до свёртки по частоте, в том числе при комплексном z.
-    adjoint = matsubara.conj().swapaxes(-2, -1)
+    # Отражение выполняется до проекции и выбора строк.
     even = (.5*(matsubara+adjoint)).reshape(nk, nw, -1)
     odd = ((matsubara-adjoint)/(2j)).reshape(nk, nw, -1)
     result = (weights*d) @ even - (weights*omega) @ odd

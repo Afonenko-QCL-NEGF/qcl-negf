@@ -32,6 +32,24 @@ def test_complex_regular_pair_below_fermi_poles():
     assert np.max(abs(exact.imag)) > 1.
 
 
+@pytest.mark.parametrize("slice_rows", [slice(None), slice(1, 3)])
+def test_regular_projection_reflects_before_rows(slice_rows):
+    """Даже при квадратном блоке G†Q не равно (GQ)†."""
+    mu, omega, moment = .01, np.array([.1, .32]), np.array([.2, -.34])
+    z = np.array([.02, .17+.03j])
+    q = np.array([[.6, 0.], [0., 1.], [.8, 0.]])
+    h = np.array([[.01, .05j, .03], [-.05j, -.1, .02j], [.03, -.02j, .23]])
+    g, a = (np.linalg.inv((mu+sign*1j*omega[:, None, None])*np.eye(3)-h)[None]
+            for sign in (1, -1))
+    u, v = ((x @ q)[:, :, slice_rows] for x in (g, a))
+    got = contour._regular_pair(z, mu, omega, moment, u, v)
+    full = contour._regular(z, mu, omega, moment, g)
+    np.testing.assert_allclose(got, (full @ q)[:, :, slice_rows], atol=1e-13)
+    assert np.max(abs(got-contour._regular_pair(z, mu, omega, moment, u, u.conj()))) > 1e-3
+    with pytest.raises(ValueError, match="paired"):
+        contour._regular_pair(z, mu, omega, moment, u, v[:, :, :1])
+
+
 def _fresh(z):
     # Уровень в μ. Оба переноса имеют вероятность 1/2.
     step, length, energy, kt = .01, 2e-9, .2*_E, .02

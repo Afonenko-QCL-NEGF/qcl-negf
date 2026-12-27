@@ -6,7 +6,7 @@ import numpy as np
 from .equilibrium import _require
 from .equilibrium_bdd_chain import _adj, _central
 from .equilibrium_bdd_direct import _band, _cauchy
-from .equilibrium_contour import _regular
+from .equilibrium_contour import _regular_pair
 
 
 def _projection(actual, expected):
@@ -26,11 +26,13 @@ def _rows(k, b, files, used, geometry, green):
     result = {}
     gap = inverse = 0.
 
-    def reference(axis, sigma, expected):
+    def reference(axis, sigma, expected, *, reflected=None):
         nonlocal gap, inverse
         out = np.empty((len(axis), *q.shape), complex)
         for sl, g, _, err in _central(axis, zero[k], q, sigma, ends, radius, 0, step):
             out[sl] = g @ q
+            if reflected is not None:
+                reflected[sl] = _adj(g) @ q
             # Только в нуле второй ориентации соответствует сопряжение.
             gap = max(gap, _projection(out[sl], g.swapaxes(1, 2) @ q),
                       _projection(q.T @ out[sl], expected[sl]))
@@ -43,7 +45,8 @@ def _rows(k, b, files, used, geometry, green):
     result["G0"] = reference(z, ring(files["bdd_lower"]), green["G0"][k])
     result["Y0"] = reference(y, ring(files["contour_1_used"]), green["Y0"][k])
     sm = files["matsubara_used"][:, :, :, k].sum(axis=-1).transpose(2, 0, 1)
-    result["M"] = reference(poles, sm, ring(files["matsubara_G"]))
+    result["MA"] = np.empty((len(poles), *q.shape), complex)
+    result["M"] = reference(poles, sm, ring(files["matsubara_G"]), reflected=result["MA"])
 
     rates = ring(used["n"]), ring(used["p"])
     sigma = ring(used["r"])-.5j*(rates[0]+rates[1])
@@ -118,7 +121,8 @@ def _thermal_rows(rule, mu, omega, moment, weights, rows):
         for line, direct, adjoint, reference, kernels in (
                 (lower, "G", "A", "G0", low), (upper, "Y", "YA", "Y0", high)):
             axis, base, factor = line
-            ref = _regular(axis, mu, omega, moment, rows["M"][None, :, sl])[0]
+            ref = _regular_pair(axis, mu, omega, moment, rows["M"][None, :, sl],
+                                rows["MA"][None, :, sl])[0]
             ref = ref+base[:, None, None]*rows[reference][:, sl]
             c = (factor-.5)[:, None, None]
             w = ref+c*rows[direct][:, sl]+apply(kernels[0])
