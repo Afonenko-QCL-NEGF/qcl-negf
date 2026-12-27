@@ -54,7 +54,7 @@ function _modular_cell_axes(t)
     all(x->x isa Int,(nz,ne,nk,periods,shift)) && nz>=2 && ne>=2 && nk>=1 &&
         -ne<shift<ne && periods>=3 && isodd(periods) && _modular_cell_real(step) && step>0 &&
         all(k->a[k]===plan[k],("nz","ne","nk","step")) &&
-        plan["shift"]===shift===t["request"]["shift"] &&
+        plan["shift"]===shift && _modular_requested_shift(t) &&
         plan["voltage"]===t["voltage"]===step*shift &&
         plan["periods"]===periods && plan["pad"]==big(periods÷2)*abs(shift) &&
         plan["matrix"]==16big(nz)^2*ne*nk && plan["matrix"]<=typemax(Int) &&
@@ -347,7 +347,7 @@ function _modular_check_cell_records(directory,t)
         plan["required_bytes"]>=big(t["storage"]["required_bytes"])+actual.extra_bytes ||
         throw(ArgumentError("invalid modular cell resource plan"))
     free = _modular_cell_log(t,axes,op,actual)
-    support && _modular_envelope_cost(t,actual,free,save)
+    (support || haskey(plan,"offgrid")) && _modular_envelope_cost(t,actual,free,save)
     records = t["cell_files"]
     expected = save ? (1:free) : (free:free)
     records isa AbstractVector && length(records)==length(expected) &&

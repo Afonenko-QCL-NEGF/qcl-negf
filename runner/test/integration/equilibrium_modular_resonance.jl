@@ -54,7 +54,7 @@ end
         dry = joinpath(root,"unused")
         check(c;restart=nothing) = R.run_modular(c,dry;restart,check=true)
         for args in ((;level=4),(;level=9),(;moments=nothing),(;moments=false),
-                (;quadrature="centres"),(;accelerator="block"),(;offset=true),(;offgrid=3))
+                (;quadrature="centres"),(;accelerator="block"),(;offset=true),(;offgrid=7))
             @test_throws ArgumentError check(card(root,"bad",0;args...))
         end
         init = (;prepare="thermal",steps=1,accelerator="diagonal")

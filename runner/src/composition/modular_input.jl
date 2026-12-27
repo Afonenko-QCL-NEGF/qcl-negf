@@ -83,10 +83,11 @@ function _modular_request(card)
     end
     radial = _modular_radial_options(r)
     if haskey(r,"offgrid")
-        r["offgrid"] isa Int && r["offgrid"] in 3:2:15 && quadrature===:centres &&
+        r["offgrid"] isa Int && r["offgrid"] in 3:2:15 &&
             check_pairs===true && dispersion===:causal && prepare!==:transfer_newton &&
             isnothing(radial) && !offset && iszero(mass_order) ||
             throw(ArgumentError("offgrid needs odd subdivision 3:15, causal dispersion, direct pairs and the original radii"))
+        quadrature===:adaptive && _modular_subcell_options(r,model)
     end
     if !isnothing(radial)
         quadrature===:centres && accelerator===:none && prepare!==:transfer_newton &&

@@ -331,7 +331,7 @@ end
         for bad in ((;cell_support=false),(;cell_support="none"),(;cell_support="Audit"),
                 (;cell_rule=nothing),(;cell_rule="fejer2"),(;cell_rule="edge_cubic"),(;cell_level=4),
                 (;cell_moments=nothing),(;cell_moments=false),(;quadrature="centres"),
-                (;offgrid=3),(;radial_rule="gauss"),(;dispersion="truncated"))
+                (;offgrid=7),(;radial_rule="gauss"),(;dispersion="truncated"))
             @test_throws ArgumentError check(card(root,"bad",1;bad...))
         end
         opts = (;prepare="damped",steps=1,accelerator="diagonal",free=2,save_free=true)

@@ -140,6 +140,8 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     if hasproperty(plan,:offgrid)
         witness = @timed if resolved
             LinkedCore.linked_modular_resolved_control(base,inherited,q,stats.value.result)
+        elseif adaptive
+            LinkedCore.linked_modular_subcell_control(base,q,stats.value.result)
         else
             LinkedCore.linked_modular_offgrid_control(base,q,stats.value.result)
         end
@@ -206,6 +208,12 @@ end
 сохраняются интегралы по половинам колец. Правило, порядок, пределы
 числа узлов и ранга и выбор контроля инерции при рестарте сохраняются.
 Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
+На БДД M3…M8 при 3 или 5 частях и `quadrature = "adaptive"` сохраняются
+обе инжекции каждой части при единой внутренней мере. Сравнение `within`
+показывает переход от центра к интегралу при фиксированном входе.
+Внутри части n и p постоянны, в нуле это требует отдельной проверки KMS.
+Нужны исходные передачи LA, ленточная цепь и отсутствие истории.
+При нескольких свободных шагах укажите `save_free=true`.
 На БДД M5 и M8 при дроблении на 3 или 5 частей `la_sampling="resolved"`
 пересобирает акустические переходы на шаге подузлов. Исходная дискретизация
 и её перенос сохраняются для сравнения с подстановкой новой LA на двух

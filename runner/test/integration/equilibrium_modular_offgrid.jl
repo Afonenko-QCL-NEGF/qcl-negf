@@ -193,7 +193,7 @@ end
         end
         for o in ((;offgrid=true),(;offgrid=3.),(;offgrid=1),(;offgrid=4),(;offgrid=17),
                 (;check_pairs=false),(;offset=true),(;mass_order=2),(;dispersion="truncated"),
-                (;quadrature="adaptive"),(;radial_rule="gauss"),
+                (;quadrature="adaptive",offgrid=7),(;radial_rule="gauss"),
                 (;accelerator="diagonal",prepare="transfer_newton",steps=250))
             @test_throws ArgumentError check(card(root,"bad","M5",1;o...))
         end

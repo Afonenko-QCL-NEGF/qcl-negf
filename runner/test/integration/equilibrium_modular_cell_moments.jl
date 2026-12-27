@@ -211,7 +211,7 @@ end
         check(c;restart=nothing,from=:fresh) = R.run_modular(c,unused;restart,from,check=true)
         for options in ((;moments=false),(;moments=1),(;moments="true"),
                 (;quadrature=nothing),(;quadrature="centres"),(;dispersion="truncated"),
-                (;offgrid=3),(;radial_rule="gauss"),(;mass_order=2),(;offset=true))
+                (;offgrid=7),(;radial_rule="gauss"),(;mass_order=2),(;offset=true))
             @test_throws ArgumentError check(card(root,"bad",1;options...))
         end
         thermal = (;prepare="thermal",steps=1,accelerator="diagonal")

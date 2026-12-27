@@ -1,3 +1,18 @@
+# Сетка подцентров задаёт состояние. Внутренние узлы интегрирования
+# переопределяются на каждом шаге и не становятся узлами следующего входа.
+function _modular_subcell_options(r,model)
+    free = get(r,"free",1)
+    r["offgrid"] isa Int && r["offgrid"] in (3,5) &&
+        r["quadrature"]=="adaptive" && get(r,"backend","band")=="band" &&
+        model.id in (:M3,:M4,:M5,:M6,:M7,:M8) && model.representation===:bdd_coordinates &&
+        get(r,"accelerator","none") in ("none","diagonal") && get(r,"history",0)===0 &&
+        free isa Int && 1<=free<=1050 && (free==1 || get(r,"save_free",false)===true) &&
+        !any(k->haskey(r,k),("la_sampling","phase_power","phase_start","group_start",
+            "start_fraction","anderson","save_history","radial_rule")) ||
+        throw(ArgumentError("adaptive offgrid needs 3 or 5 subcells, BDD M3…M8, band, inherited acoustic shifts, no history and all free steps saved"))
+    return nothing
+end
+
 function _modular_requested_shift(t)
     h = get(t["request"],"shift",nothing)
     s = get(t["request"],"offgrid",1)
@@ -83,13 +98,25 @@ function _modular_check_offgrid_records(directory,t,plan,la_input)
         throw(ArgumentError("incorrect offgrid witness set"))
     resolved = _modular_check_la_sampling(directory,t,plan,la_input)
     enabled || return nothing
-    op["quadrature"]==get(req,"quadrature","centres")=="centres" &&
+    adaptive = op["quadrature"]=="adaptive"
+    op["quadrature"]==get(req,"quadrature","centres") &&
+        (adaptive || op["quadrature"]=="centres") && haskey(t,"cell_files")==adaptive &&
+        haskey(t["plan"],"cell")==adaptive && (!adaptive || !resolved) &&
         it["prepare"]!="transfer_newton" && op["dispersion"]=="causal" &&
         it["check_pairs"]===get(req,"check_pairs",true)===true &&
-        !any(k->haskey(t,k),("cell_files","radial_files","mass","offset","newton")) &&
+        !any(k->haskey(t,k),("radial_files","mass","offset","newton")) &&
         get(req,"offset",false)===false && get(req,"mass_order",0)===0 ||
         throw(ArgumentError("incompatible offgrid checkpoint"))
     _modular_offgrid_check_grid(t,plan)
+    if adaptive
+        _modular_subcell_options(req,LinkedCore.linked_modular_model(req["model"]))
+        t["model"]["id"]==req["model"] && t["model"]["representation"]=="bdd_coordinates" &&
+            t["plan"]["history"]===0 && op["backend"]=="band" &&
+            it["quadrature"]=="adaptive" && it["free"]===get(req,"free",1) &&
+            get(it,"accelerator","none")==get(req,"accelerator","none") &&
+            all(k->!haskey(t["plan"],k),("anderson","history_window","la_sampling")) ||
+            throw(ArgumentError("inconsistent adaptive subcell configuration"))
+    end
     files,controls = t["offgrid_files"],t["offgrid_controls"]
     names = resolved ? ("centres","transfer","rebuilt","retained") : ("centres","transfer")
     isdir(root) && keys(files)==keys(controls)==Set(names)==Set(readdir(root)) ||
@@ -106,7 +133,7 @@ function _modular_check_offgrid_records(directory,t,plan,la_input)
     end
     info = t["offgrid"]
     gaps = resolved ? ("integral","exchange","sources","exchange_actual","sources_inherited") :
-        ("integral","sources")
+        adaptive ? ("integral","sources","within") : ("integral","sources")
     keys(info)==Set(("dispersion",gaps...)) && 0<=info["dispersion"]<Inf ||
         throw(ArgumentError("invalid offgrid dispersion"))
     for key in gaps
@@ -115,6 +142,23 @@ function _modular_check_offgrid_records(directory,t,plan,la_input)
             "used_n","used_p","fresh_n","fresh_p"]) &&
             all(k->r[k] isa Float64 && isfinite(r[k]) && (k=="number" || r[k]>=0),keys(r)) ||
             throw(ArgumentError("incomplete offgrid comparison"))
+    end
+    if adaptive
+        # Эти разности доступны и без повторного чтения тяжёлых матриц.
+        centre = last(t["cell_files"])
+        fixed = centre["mode_files"]
+        fine = centre["metrics"]
+        x = controls["centres"]["metrics"]
+        y = controls["transfer"]["metrics"]
+        all(k->fixed[k]==t["mode_files"][k],("used_n","used_p","used_U")) &&
+            centre["step"]===it["free"] && info["within"]["used_n"]===0.0 &&
+            info["within"]["used_p"]===0.0 ||
+            throw(ArgumentError("different inputs for the subcell centre and integral"))
+        for (name,a,b) in (("integral",x,y),("sources",y,fine),("within",fine,t["metrics"]))
+            info[name]["number"]===b["I"]-a["I"] &&
+                info[name]["power"]===abs(b["fresh"]-a["fresh"]) ||
+                throw(ArgumentError("changed subcell reference for $name"))
+        end
     end
     resolved && _modular_check_la_gaps(t)
     return nothing

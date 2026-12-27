@@ -121,7 +121,10 @@ function _modular_envelope_cost(t,actual,free,save)
         p["matrix"]===s["matrix"] && steps===get(req,"steps",0) && free===get(req,"free",1) ||
         throw(ArgumentError("invalid spectral support resource record"))
     base = LinkedCore._modular_storage(nz,ne,nk,p["pad"],length(t["kernel_witness"]),p["history"])
-    arrays = base.bytes+p["chain_bytes"]
+    # К памяти новой оси добавляются исходная сетка и оба прямых контроля.
+    extra = haskey(p,"offgrid") ? p["offgrid"]["extra_bytes"] : 0
+    extra isa Int && extra>=0 || throw(ArgumentError("invalid subcell storage cost"))
+    arrays = base.bytes+p["chain_bytes"]+big(extra)
     memory = arrays+p["kernel_bytes"]+LinkedCore._modular_plan_overhead(nz,cfg["periods"]÷2,cfg["qz_nodes"])
     s["required_bytes"]==arrays+s["kernel_bytes"]<=memory ||
         throw(ArgumentError("changed modular storage cost"))
