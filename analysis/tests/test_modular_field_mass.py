@@ -7,7 +7,7 @@ import pytest
 from qcl_negf_results.equilibrium import _measure
 from qcl_negf_results.equilibrium_matsubara import _bdd, _open_chain
 from qcl_negf_results.modular import _arrays, verify_modular
-from qcl_negf_results.modular_field_mass import verify_field_mass
+from qcl_negf_results.modular_field_mass import _hamiltonian_norm, verify_field_mass
 from qcl_negf_results.modular_field_mass_plan import _bands, _fixed_bytes
 from test_modular import _point, _publish, _read, _series, _sha, _toml
 from test_modular_kernels import _raw
@@ -63,7 +63,8 @@ def _level(t, root, pi, fixed, radii, name, order, *, negative, defect):
         right = fixed-ref-left+(defect if k == 1 else 0)*fixed
         if negative and k == 2 and name == "low":
             left[2, 2] = -.01
-        blocks.append({"node": node, "inner": inner, "reference_inner": ref, "reference_left": left, "reference_right": right})
+        blocks.append({"node": node, "inner": inner, "reference_inner": ref,
+                       "reference_left": left, "reference_right": right})
 
         def norm(matrix, divisor=pi):
             return float(np.linalg.norm(matrix)/np.linalg.norm(divisor))
@@ -124,8 +125,9 @@ def _mass(tmp_path, shift=-2, *, wannier=False, backend="band", negative=False, 
     t.update(input_sha256=_sha(card.read_bytes()), base_sha256=_sha(base.read_bytes()), mass={},
              operator={"periods": 3, "quadrature": "centres", "dispersion": "causal", "tails": int(wannier),
                        "phases": 17, "backend": backend},
-             plan={"nz": nz, "nk": 2, "ne": 5, "step": t["axes"]["step"], "periods": 3, "modes": modes, "matrix": 16*nz**2*5*2,
-                   "shift": shift, "voltage": t["voltage"], "pad": stride, "classes": stride, "lengths": counts, "history": 0},
+             plan={"nz": nz, "nk": 2, "ne": 5, "step": t["axes"]["step"], "periods": 3, "modes": modes,
+                   "matrix": 16*nz**2*5*2, "shift": shift, "voltage": t["voltage"], "pad": stride,
+                   "classes": stride, "lengths": counts, "history": 0},
              storage={"required_bytes": 12345}, environment={"julia_threads": 3, "additional_safe_bytes": 10**7})
     pi = np.eye(nz, dtype=complex)
     if wannier:
@@ -176,6 +178,16 @@ def test_negative_coarse_mass_stays_visible(tmp_path):
     assert result["reference_minimum_psd"] == pytest.approx(-.01)
     assert result["minimum_psd"] > 0.
     assert "field_mass_reference_psd" in result["diagnostic_failures"]
+
+
+@pytest.mark.parametrize("h", [1, 2, 5])
+@pytest.mark.parametrize("voltage", [-.4, .4])
+def test_fixed_bound_accounts_for_period_tilt_and_end_walls(h, voltage):
+    diagonal, links = np.array([-.8, .2, .5]), np.array([-.7, -.35])
+    ends = np.array([-.6, .77, -.31])
+    direct = _open_chain(diagonal, links, ends, 2*h+1)
+    direct -= np.diag(voltage*np.repeat(np.arange(-h, h+1), len(diagonal)))
+    assert _hamiltonian_norm(diagonal, links, ends, h, voltage) == pytest.approx(np.linalg.norm(direct, np.inf))
 
 
 @pytest.mark.parametrize("shift", [-27, -2, -1, 1, 2, 27])
