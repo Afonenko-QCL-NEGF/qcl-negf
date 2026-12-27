@@ -157,6 +157,7 @@ const _CLI_COMMANDS = Dict{String,Function}(
     "equilibrium" => _equilibrium_cli,
     "equilibrium-replay" => _equilibrium_replay_cli,
     "equilibrium-causal" => _equilibrium_causal_cli,
+    "equilibrium-bdd-observable" => _equilibrium_observable_cli,
     "equilibrium-causal-zero" => _equilibrium_zero_cli,
     "equilibrium-pair" => _equilibrium_pair_cli,
     "equilibrium-profile" => _equilibrium_profile_cli,
@@ -176,6 +177,7 @@ usage: qcl-negf COMMAND
     equilibrium CARD OUTPUT [--check true] [--restart RESULT]
     equilibrium-replay CARD RESULT OUTPUT [--mode step] [--state prepared] [--step N] [--probes FILE] [--control FILE] [--check true]
     equilibrium-causal-zero CARD OUTPUT [--prepare-history 0|3] [--check true]
+    equilibrium-bdd-observable CARD SOURCE STEP OUTPUT --restart PREVIOUS [--check true]
     equilibrium-causal CARD RESULT OUTPUT [--subdivisions M] [--mode neutral|free|driven] [--interpolation linear|hermite5] [--area-order N] [--area-rule gauss|midpoint] [--area-stencil 5|7] [--area-refine true] [--compare-refinement true] [--width-mix ALPHA] [--prepare-steps N] [--prepare-history D] [--prepare-metric width|joint|guarded|root] [--prepare-charge true|--prepare-kinetic true|--prepare-constrained true] [--drive-boundary window|shared|window_paired|shared_paired] [--thermal-scattering direct|real] [--limiter dyadic|continuous] [--restart PREVIOUS] [--check true]
     equilibrium-pair CARD OUTPUT [--check true] [--evidence true]
     equilibrium-profile CARD PRIMARY OUTPUT [--check true] [--evidence true]

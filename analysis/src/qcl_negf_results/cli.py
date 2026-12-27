@@ -45,6 +45,10 @@ def main() -> None:
     for arg in ("card", "source", "step"):
         causal.add_argument(arg, type=Path, metavar=arg.upper())
     causal.add_argument("--restart", type=Path, metavar="PREVIOUS", help="каталог предыдущего шага БДД")
+    observable = commands.add_parser("verify-bdd-observable", help="сверить заряд и массу БДД на трёх сетках в нуле")
+    for arg in ("card", "source", "step", "observable"):
+        observable.add_argument(arg, type=Path, metavar=arg.upper())
+    observable.add_argument("--restart", type=Path, metavar="PREVIOUS", required=True)
     zero = commands.add_parser("verify-bdd-causal-zero", help="проверить нуль БДД от нижней линии до повтора")
     zero.add_argument("card", type=Path, metavar="CARD")
     zero.add_argument("results", type=Path, metavar="OUTPUT")
@@ -94,6 +98,9 @@ def main() -> None:
         elif args.command == "verify-bdd-causal":
             from .equilibrium_bdd_causal import verify_causal_step
             value = verify_causal_step(args.card, args.source, args.step, restart=args.restart)
+        elif args.command == "verify-bdd-observable":
+            from .equilibrium_bdd_observable import verify_observable
+            value = verify_observable(args.card, args.source, args.step, args.observable, restart=args.restart)
         elif args.command == "verify-bdd-causal-zero":
             from .equilibrium_bdd_causal_zero import verify_causal_zero
             value = verify_causal_zero(args.card, args.results)

@@ -20,7 +20,8 @@ end
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
         area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false,driven::Bool=false,
         prepare_charge::Bool=false,drive_boundary=:window,prepare_kinetic::Bool=false,prepare_constrained::Bool=false,
-        source_steps=0,source_history=0,source_budget=source_steps,contour_charge::Bool=false)
+        source_steps=0,source_history=0,source_budget=source_steps,contour_charge::Bool=false,
+        observable::Bool=false)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
     _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule)
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
@@ -30,6 +31,9 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
     pairs = z*(z+1)÷2
     groups = div(la.kernel,8z^2*(k*(k+1)÷2))+1
     full = n+2pad
+    if observable
+        return _bdd_observable_storage(n,full,z,r,k,2area_order,threads)
+    end
     rows = min(n,max(256,2pad))+2pad
     matrix = 16r^2*k*n
     # Обе ветви начинают с прямоугольных ядер линейных шапок.
@@ -180,6 +184,7 @@ include("equilibrium_causal_lines.jl")
 include("equilibrium_causal_contour.jl")
 include("equilibrium_causal_width.jl")
 include("equilibrium_causal_mass.jl")
+include("equilibrium_causal_observable.jl")
 function _bdd_area_control(order,interpolation,rule,stencil)
     order===0 && return rule===:gauss && stencil===5
     return order isa Int && interpolation===:hermite5 && rule isa Symbol && rule in (:gauss,:midpoint) &&
@@ -640,7 +645,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         area_rule,area_stencil,width_mix=1.,thermal_scattering,limiter,area_refine,compare_refinement=false,
         prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,contour_charge=false,drive_boundary=:window,
         prepare_kinetic=false,prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps,
-        packed_area,restart,transport_sha256=nothing,check=false,mass=false)
+        packed_area,restart,transport_sha256=nothing,check=false,mass=false,observable=nothing)
     if !isnothing(transport_sha256)
         _bdd_transport_hash(transport_sha256) && restart isa AbstractString &&
             (mode===:free || (mode===:neutral && prepare_metric===:root) ||
@@ -713,7 +718,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     report = _run_equilibrium(card,root;check=true,
         causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
             prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge,drive_boundary,
-            prepare_kinetic,prepare_constrained,source_steps,source_history,source_budget,contour_charge))
+            prepare_kinetic,prepare_constrained,source_steps,source_history,source_budget,contour_charge,!isnothing(observable)))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
@@ -799,6 +804,10 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
             pad=rule.pad*m,step=rule.step/m,y=rule.y*m))
         mode===:driven && _bdd_drive!(report,initial,m)
         state = _bdd_causal_restart(restart,report;transport_sha256)
+        if !isnothing(observable)
+            return _bdd_observable!(root,card,source,restart,observable,report,state,point,problem,
+                chain,thermal.thermal_energy;check)
+        end
         check && return report
         cfg = report["configuration"]
         mkpath(dirname(root))

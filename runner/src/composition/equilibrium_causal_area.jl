@@ -3,7 +3,7 @@
 const _BDD_AREA_NAMES = (:r,:n,:p,:h,:fresh_n,:fresh_p)
 _bdd_area_file(name) = name in (:fresh_n,:fresh_p) ? "bdd_$name" : "bdd_used_$name"
 
-function _bdd_area_store(root,shape;previous=false,mixed=false,packed::Bool=false)
+function _bdd_area_store(root,shape;previous=false,mixed=false,packed::Bool=false,used_only=false)
     r,c,n,nk,q = shape
     r==c && all(>(0),shape) && 16prod(big,shape)<=typemax(Int) ||
         throw(ArgumentError("invalid BDD area dimensions"))
@@ -32,7 +32,8 @@ function _bdd_area_store(root,shape;previous=false,mixed=false,packed::Bool=fals
         return a
     end
     readable = mixed ? (:n,:p,:fresh_n,:fresh_p) : (:fresh_n,:fresh_p)
-    names = previous ? readable : _BDD_AREA_NAMES
+    used_only && (!previous || mixed) && throw(ArgumentError("BDD used blocks are read-only"))
+    names = used_only ? (:n,:p,:r,:h) : previous ? readable : _BDD_AREA_NAMES
     written = Dict(name=>fill(previous,nk,q) for name in names)
     # На QC расширение сразу до полной длины может приводить к записи
     # нулей по всему файлу до первой позиции. Отслеживаем конец записи

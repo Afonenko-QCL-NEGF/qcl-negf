@@ -877,4 +877,62 @@ end
     delete!(op,"prepare_constrained")
     @test_throws ArgumentError Runner._bdd_charge_report(t)
 end
+
+@testset "Тепловое измерение на сохранённом свободном шаге" begin
+    @test_throws ArgumentError Runner._equilibrium_observable_cli(["a","b","c","d"])
+    @test_throws ArgumentError Runner._equilibrium_observable_cli(
+        ["a","b","c","d","--restart","r","--check","false"])
+    est = Runner._bdd_observable_storage(1920,2176,72,23,4,4,6)
+    @test est.observable_arrays==358848
+    @test est.observable_buffers==1384247296
+    @test est.memory==est.observable_buffers+est.disk
+    @test_throws ArgumentError Runner._bdd_observable_storage(big(2)^80,2176,72,23,4,48,6)
+    mktempdir() do directory
+        step,prior = mkdir(joinpath(directory,"step")),mkdir(joinpath(directory,"prior"))
+        op = Dict{String,Any}("mode"=>"free","area_order"=>2,"area_rule"=>"midpoint")
+        prev = repeat("a",64)
+        report = Dict{String,Any}("causal"=>op,"previous_sha256"=>prev)
+        files,before = Dict{String,Any}(),Dict{String,Any}()
+        for k in ("n","p","U")
+            files["bdd_used_"*k] = Runner._equilibrium_binary(step,"bdd_used_"*k,[1.,2.])
+            before["bdd_fresh_"*k] = Runner._equilibrium_binary(prior,"bdd_fresh_"*k,[1.,2.])
+        end
+        transfer = Dict{String,Any}("passed"=>true,"correction"=>false,"stride"=>0)
+        t = merge(report,Dict{String,Any}("metrics"=>Dict("roots"=>0),"transfer"=>transfer,
+            "used_mu"=>.2,"mode_files"=>files))
+        previous = (;root=prior,t=Dict{String,Any}("mode_files"=>before,"fresh_mu"=>.2),digest=prev)
+        check(data) = Runner._bdd_observable_transfer((;root=step,t=data),previous,report)
+        @test isnothing(check(t))
+        for (k,v) in (("passed",false),("stride",1),("correction",true),("kinetic",Dict()))
+            @test_throws ArgumentError check(merge(t,Dict("transfer"=>merge(transfer,Dict(k=>v)))))
+        end
+        for (k,v) in (("previous_sha256",repeat("c",64)),("used_mu",nextfloat(.2)),
+                ("preparation",Dict()),("metrics",Dict("roots"=>1)),("causal",merge(op,Dict("mode"=>"neutral"))))
+            @test_throws ArgumentError check(merge(t,Dict(k=>v)))
+        end
+        for field in ("n","p","U")
+            bad = deepcopy(t)
+            bad["mode_files"]["bdd_used_"*field]["sha256"] = repeat("b",64)
+            @test_throws ArgumentError check(bad)
+        end
+        touch(joinpath(prior,"extra.bin"))
+        @test_throws ArgumentError check(t)
+        packed = mkdir(joinpath(directory,"packed"))
+        shape = (2,2,65,2,4)
+        src = Runner._bdd_area_store(packed,shape;packed=true)
+        a = [ComplexF64(100k+e+i+j,i-j) for i in 1:2,j in 1:2,e in 1:65,k in 1:2]
+        for field in (:n,:p,:r,:h)
+            src.put(field,2,0,a)
+            src.put(field,4,0,2a)
+        end
+        rd = Runner._bdd_area_store(packed,shape;previous=true,packed=true,used_only=true)
+        for field in (:n,:p,:r,:h)
+            @test rd(field,2,1)==a[:,:,:,1]
+            @test rd(field,4,2)==2a[:,:,:,2]
+        end
+        @test_throws ArgumentError rd(:fresh_n,1,1)
+        @test_throws ArgumentError Runner._bdd_area_store(packed,shape;used_only=true)
+        @test_throws ArgumentError Runner._bdd_area_store(packed,shape;used_only=true,previous=true,mixed=true)
+    end
+end
 end
