@@ -159,3 +159,40 @@ def test_exact_stop_and_direct_at_first_level():
     row["cell"]["direct"]["L"] = 0.
     with pytest.raises(ValueError, match="direct"):
         verify_cell_history(op, row, free=True, compact=False)
+
+
+def test_operator_bounds_channels_and_strict_types():
+    op, row = _sample()
+    for options in (dict(quadrature="centres"), dict(cell_level=True), dict(cell_level=9), dict(guard_order=1),
+                    dict(guard_order=65), dict(guard_order=8.), dict(channels={"acoustic": {}})):
+        with pytest.raises(ValueError, match="cell"):
+            verify_cell_history(dict(op, **options), row, free=True, compact=False)
+    minimal = {k: op[k] for k in ("quadrature", "cell_level", "guard_order")}
+    assert verify_cell_history(minimal, row, free=True, compact=False) == []
+    row["cell"]["rows"][1]["pair_error"] = 0
+    with pytest.raises(ValueError, match="cell"):
+        verify_cell_history(op, row, free=True, compact=False)
+
+
+def test_cannot_cancel_out_of_order_or_mutate_a_phase_pair():
+    op, row = _sample()
+    cell = row["cell"]
+    # Согласие сводной суммы с изменённой мощностью не подтверждает
+    # тождество field_plus_used для конкретного узла.
+    cell["rows"][0]["balance"]["field_plus_used"] += .25
+    cell["rows"][-1]["balance"]["field_plus_used"] -= .25
+    with pytest.raises(ValueError, match="phase field"):
+        verify_cell_history(op, row, free=True, compact=False)
+
+
+def test_thresholds_are_inclusive_without_extra_quadrature_gate():
+    op, row = _sample(2)
+    cell = row["cell"]
+    cell["guard"].update(guard_error=1.e-5, minimum_psd=-1.e-10, hermitian_error=1.e-10, dyson=1.e-8)
+    cell["history"][0]["mass"].update(mass_error=.001-1.e-5, green_error=.001-1.e-5)
+    for v in cell["rows"]:
+        v["pair_error"] = 5.e-5
+        v["balance"]["continuity_L1"] = .05
+    cell["energy"]["pair_error"] = 5.e-5
+    cell["energy"]["balance"]["continuity_L1"] = .05
+    assert verify_cell_history(op, row, free=True, compact=False) == []

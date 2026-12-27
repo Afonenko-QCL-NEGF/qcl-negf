@@ -274,7 +274,16 @@ function _modular_check_cell_records(directory,t)
         all(r->get(r,"quadrature","centres")==mode && get(r,"cell_level",4)===level &&
             get(r,"guard_order",8)===order,(it,req)) ||
         throw(ArgumentError("inconsistent modular cell options"))
+    get(req,"offset",false)===false && get(req,"mass_order",0)===0 &&
+        !haskey(t,"offset") && !haskey(t,"mass") ||
+        throw(ArgumentError("incompatible adaptive checkpoint diagnostics"))
     axes = _modular_cell_axes(t)
+    workers,plan = t["environment"]["julia_threads"],t["plan"]
+    actual = LinkedCore.linked_modular_cell_plan(axes.nz,axes.ne,axes.nk,plan["pad"],workers;
+        level,guard_order=order)
+    isequal(plan["cell"],_equilibrium_plain(actual)) &&
+        plan["required_bytes"]>=big(t["storage"]["required_bytes"])+actual.extra_bytes ||
+        throw(ArgumentError("invalid modular cell resource plan"))
     free = _modular_cell_log(t,axes,op)
     records = t["cell_files"]
     expected = save ? (1:free) : (free:free)

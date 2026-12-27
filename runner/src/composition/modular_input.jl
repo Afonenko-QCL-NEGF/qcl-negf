@@ -112,7 +112,7 @@ function _modular_admission(request,output)
     memory = big(plan.required_bytes)
     if hasproperty(request.iteration,:quadrature)
         (;cell_level,guard_order,steps,free) = request.iteration
-        cell = LinkedCore.linked_modular_cell_plan(nz,ne,plan.nk,plan.pad,options.workers;
+        cell = LinkedCore.linked_modular_cell_plan(plan.nz,plan.ne,plan.nk,plan.pad,options.workers;
             level=cell_level,guard_order)
         # На каждом сохранённом шаге отдельный прямой шаг и две матрицы
         # контурных масс. Числа и токи фаз входят в обе копии TOML.
