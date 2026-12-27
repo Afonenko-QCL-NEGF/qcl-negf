@@ -1,0 +1,196 @@
+"""Проверка карточки, меры, матриц и происхождения одной точки qcl-modular/v1."""
+from __future__ import annotations
+
+import hashlib
+import math
+from pathlib import Path
+import re
+import tomllib
+
+import numpy as np
+
+from .commits import safe_path
+from .equilibrium import _E, _EPS, _HBAR, _KB, _card, _measure, _require, _same
+from .equilibrium_bdd_charge import _document
+from .equilibrium_bdd_checkpoint import _PACKAGES, _PASSPORT, _digest, identical
+from .equilibrium_bdd_measurement import _array
+from .equilibrium_bdd_mesh import resolve_cells
+from .equilibrium_matsubara import _bdd
+from .modular_observables import metric_header, replay
+
+_UNSEALED = {"seal_sha256", "elapsed_seconds", "maxrss_bytes"}
+_MATRICES = ("used_n", "used_p", "fresh_n", "fresh_p", "G", "L", "P")
+
+
+def _model(name, representation=None):
+    """Раскрыть E0 и десять последовательных замен из спецификации modular27."""
+    model = dict(id="E0", representation="wannier_5", lo="off", la="elastic_cutoff",
+                 impurity=False, alloy=False, ifr=False, covariance="D", groups="one_per_channel")
+    changes = (("lo", "bulk_single_mode"), ("representation", "wannier_8"),
+               ("representation", "bdd_coordinates"), ("groups", "two_lo_one_elsewhere"),
+               ("la", "inelastic_paired"), ("impurity", True), ("alloy", True), ("ifr", True),
+               ("covariance", "full"), ("groups", "all_rings"))
+    for level, (key, value) in enumerate(changes, 1):
+        if model["id"] == name:
+            break
+        model.update(id=f"M{level}")
+        model[key] = value
+    _require(name == model["id"], "modular model id")
+    if representation is not None:
+        _require(name == "E0" and representation in ("wannier_5", "wannier_8", "bdd_coordinates"),
+                 "modular control representation")
+        model["representation"] = representation
+    return model
+
+
+def _sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _summary(root):
+    _require(root.is_dir() and not root.is_symlink(), "modular directory")
+    t, digest = _document(root, "summary.toml")
+    seal, sha = _document(root, "modular.toml")
+    _require(t["seal_sha256"] == sha and identical(seal, {k: v for k, v in t.items() if k not in _UNSEALED}),
+             "modular seal")
+    _require(t["schema"] == "qcl-modular/v1" and t["process"] == "completed" and t["diagnostic_only"] is True
+             and t["physical_validation"] == "pending" and t.get("mode_endian", "little") == "little",
+             "modular process or format")
+    elapsed, memory = t.get("elapsed_seconds", 0.), t.get("maxrss_bytes", 0)
+    _require(type(elapsed) in (float, int) and math.isfinite(elapsed) and elapsed >= 0
+             and type(memory) is int and memory >= 0, "modular resource counters")
+    for key in ("input_sha256", "base_sha256", "previous_sha256"):
+        if key != "previous_sha256" or key in t:
+            _digest(t[key])
+    v = t["versions"]
+    _require(v["tree_verified"] is True and v["runner"]["uuid"] == _PACKAGES["runner"]
+             and all(isinstance(s, str) and s for s in (v["julia"], v["runner"]["version"]))
+             and all(re.fullmatch("[0-9a-f]{40}", v[k]) for k in ("core_revision", "core_git_tree_sha1")),
+             "modular versions")
+    a = t["axes"]
+    _require(type(t["shift"]) is int and type(a["ne"]) is int and abs(t["shift"]) < a["ne"]
+             and type(t["mu"]) is float and math.isfinite(t["mu"]) and type(a["step"]) is float
+             and type(t["voltage"]) is float and t["voltage"] == t["shift"]*a["step"],
+             "modular voltage, shift or mu")
+    metric_header(t.get("metrics"))
+    return t, digest
+
+
+def _inputs(card, t):
+    raw = card.read_bytes()
+    request = tomllib.loads(raw.decode())
+    _require(hashlib.sha256(raw).hexdigest() == t["input_sha256"]
+             and request["schema"] == "qcl-modular-input/v1" and identical(request["shift"], t["shift"])
+             and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
+    _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
+    base = card.parent/request["base"]
+    data, _, cfg = _card(base)
+    cfg.setdefault("dump_sources", cfg["dump_modes"])
+    cfg = resolve_cells(cfg, t)
+    _require(hashlib.sha256(data).hexdigest() == t["base_sha256"] and cfg["schema"] == "qcl-negf-equilibrium/v1"
+             and identical(cfg, t["configuration"]), "modular base card or SHA-256")
+    p = t["passport"]
+    study = base.parent/cfg["study"]
+    _digest(p["device_sha256"])
+    _require(p["device_sha256"] == p["author_inputs"][-1]["sha256"]
+             and _sha(study) == p["study_sha256"], "modular device or study SHA-256")
+    return ((card, t["input_sha256"]), (base, t["base_sha256"]), (study, p["study_sha256"]))
+
+
+def _axes(t):
+    p, cfg, a = t["passport"], t["configuration"], t["axes"]
+    measure = _measure(cfg, p, planned=True)
+    faces, _, step, weights = measure
+    nz, ne, nk = len(faces)-1, len(p["energy_meV"]), len(weights)
+    _require(all(identical(a[k], n) for k, n in (("nz", nz), ("ne", ne), ("nk", nk)))
+             and nz >= 3 and nk >= 2 and ne > 1, "modular dimensions")
+    modes = {"wannier_5": 5, "wannier_8": 8, "bdd_coordinates": nz}[t["model"]["representation"]]
+    _require(modes <= nz, "modular Wannier rank")
+    ev, length = p["E0_eV"], p["L0_m"]
+    factors = dict(step=step, kT=_KB*p["lattice_K"]/(_E*ev), spin=p["spin"], energy_scale_eV=ev,
+                   current_scale=_E**2*ev/(_HBAR*length**2*1e4), target_dimless=p["sheet_cm2"]*1e4*length**2)
+    for key, expected in factors.items():
+        _require(type(a[key]) in (int, float) and a[key] > 0, "modular scale "+key)
+        _same(a[key], expected, "modular scale "+key)
+    for key in ("en", "wk", "faces_nm", "links"):
+        _require(isinstance(a[key], list) and all(type(x) in (float, int) for x in a[key]), "modular "+key)
+    en = np.asarray(p["energy_meV"])/(1e3*ev)
+    tol = 64*_EPS*max(abs(en))
+    _same(a["en"], en, "modular energy nodes", atol=tol)
+    _same(np.diff(a["en"]), np.full(ne-1, step), "modular energy spacing", atol=tol)
+    _same(a["wk"], weights, "modular radial weights", rtol=32*nk*_EPS)
+    _same(a["faces_nm"], faces, "modular faces", rtol=0., atol=16*_EPS*faces[-1])
+    _same(a["links"], _bdd(p, measure)[2], "modular links", rtol=16*nz*_EPS)
+
+
+def _arrays(root, t):
+    a = t["axes"]
+    z, e, k = a["nz"], a["ne"], a["nk"]
+    shapes = {key: (z, z, e, k) for key in _MATRICES}
+    shapes.update(used_U=(z,), fresh_U=(z,), face_current=(z+1, e, k), profile=(z,), current=(z+1,))
+    records = t["mode_files"]
+    _require(set(records) == set(shapes) == {path.stem for path in root.glob("*.bin")}, "modular file set")
+    files = {}
+    for key, shape in shapes.items():
+        record = records[key]
+        element = "ComplexF64" if key in _MATRICES else "Float64"
+        _require(identical(record["shape"], list(shape)) and record["element"] == element,
+                 "modular binary shape or type "+key)
+        files[key] = _array(root, key, record, "little")
+    return files
+
+
+def _restart(root, prior, t):
+    _require(("previous_sha256" in t) == (prior is not None), "modular restart presence")
+    if prior is None:
+        return None
+    _require(root.resolve() != prior.resolve(), "modular restart directory")
+    old, digest = _summary(prior)
+    _require(digest == t["previous_sha256"], "modular restart SHA-256")
+    _require(old["input_sha256"] != t["input_sha256"] or old["shift"] == t["shift"],
+             "modular restart inconsistent shift")
+    for key in ("base_sha256", "configuration", "versions", "model", "axes"):
+        _require(identical(old[key], t[key]), "modular restart "+key)
+    for key in _PASSPORT:
+        _require(identical(old["passport"][key], t["passport"][key]), "modular restart passport "+key)
+    _axes(old)
+    _arrays(prior, old)
+    # Адаптивный метод вправе изменить вход. Совпадение показываем отдельно.
+    matches = {key: identical(old["mode_files"]["fresh_"+key], t["mode_files"]["used_"+key])
+               for key in ("n", "p", "U")}
+    return dict(summary_sha256=digest, seal_sha256=old["seal_sha256"],
+                previous_shift=old["shift"], same_bias=old["shift"] == t["shift"],
+                fresh_matches_input=matches)
+
+
+def _read(card, root, prior):
+    t, digest = _summary(root)
+    inputs = _inputs(card, t)
+    _axes(t)
+    restart = _restart(root, prior, t)
+    files = _arrays(root, t)
+    result = replay(t, files)
+    _require(all(_sha(path) == signature for path, signature in inputs)
+             and _sha(safe_path(root, "summary.toml")) == digest
+             and _sha(safe_path(root, "modular.toml")) == t["seal_sha256"]
+             and (prior is None or (_sha(safe_path(prior, "summary.toml")) == t["previous_sha256"]
+                                    and _sha(safe_path(prior, "modular.toml")) == restart["seal_sha256"])),
+             "modular input or summary changed")
+    a = t["axes"]
+    grid = dict(nz=a["nz"], ne=a["ne"], nk=a["nk"], first_E0=a["en"][0], step_E0=a["step"],
+                E0_eV=a["energy_scale_eV"], kT_E0=a["kT"])
+    return dict(kind="modular_point", diagnostic_only=True, physical_validation="pending", process=t["process"],
+                summary_sha256=digest, seal_sha256=t["seal_sha256"], input_sha256=t["input_sha256"],
+                base_sha256=t["base_sha256"], versions=t["versions"], model=t["model"], shift=t["shift"],
+                bias_mV=t["voltage"]*a["energy_scale_eV"]*1e3, mu_E0=t["mu"], restart=restart, grid=grid,
+                checked_arrays=len(files), **result)
+
+
+def verify_modular(card: Path, result: Path, *, restart: Path | None = None) -> dict:
+    """Проверить диагностическую точку независимо от Runner, в том числе при смене поля."""
+    try:
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            return _read(card, result, restart)
+    except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as exc:
+        raise ValueError(f"invalid modular result {exc}") from exc

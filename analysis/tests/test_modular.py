@@ -1,0 +1,390 @@
+"""Искусственные матрицы на сетке с ячейками разной ширины и двумя кольцами."""
+from copy import deepcopy
+import math
+
+import numpy as np
+import pytest
+from test_equilibrium_bdd_assess import _cli
+from test_equilibrium_bdd_export import _read, _sha, _toml
+
+from qcl_negf_results.equilibrium import _E, _EPS0, _HBAR, _KB, _M0
+from qcl_negf_results.modular import _model, verify_modular
+from qcl_negf_results.modular_observables import _failures, _minimum
+
+
+def _base(root, nz):
+    root.mkdir(exist_ok=True)
+    cfg = dict(schema="qcl-negf-equilibrium/v1", study="study.yaml", cells=[1, nz-1], rings=2,
+               energy_lo_min=-2, energy_lo_max=2, lo_steps=1, phase=0., kmax_nm_inv=.1,
+               donor_center_nm=.5, roughness="gaussian", acoustic_model="inelastic", la_cutoff_meV=36.7,
+               modes=1, rank=3, periods=3, angles=4, qz_nodes=3, qmax_nm_inv=1., projection_limit=.1,
+               eta_meV=0., seed_meV=.1, mix=.5, tolerance=1e-8, max_dress=16, free_steps=8, poisson_steps=8)
+    base = _toml(cfg)
+    (root/"equilibrium.toml").write_bytes(base)
+    (root/"study.yaml").write_bytes(b"synthetic: true\n")
+    cfg.update(fft=False, dump_modes=False, dump_sources=False, poisson_mix=.5, poisson_tolerance=1e-7)
+    second = f"{2*(nz-1)}e-9 m"
+    layers = [dict(thickness=w, longitudinal_relative_mass=m, transverse_relative_mass=m, doped=i == 0,
+                   conduction_band_edge=e, relative_permittivity=eps)
+              for i, (w, m, e, eps) in enumerate((("1e-9 m", .067, "0 eV", 12.), (second, .09, ".15 eV", 10.)))]
+    raw = dict(layers=layers, interfaces=["0 m", "1e-9 m"], reference_energy="0 eV", spin_degeneracy=2,
+               lattice_temperature="140 K", lo_temperature="140 K", lo_phonon_energy=".0367 eV",
+               voltage_per_period="0 V", ionization_fraction=1., donor_sheet_density="3e14 m^-2",
+               impurity_screening_wavenumber=".2 nm^-1", lo_screening_wavenumber=".4 nm^-1")
+    physics = dict(physical=raw, scales=dict(energy=".2 eV", length="1e-9 m"),
+                   physical_models=dict(screening_temperature_K=140., screening="fixed", lo_population="thermal"),
+                   scattering=dict(acoustic_phonon=True, alloy_disorder=True, ionized_impurity=True,
+                                   interface_roughness=True, lo_phonon=True))
+    step, kt, edges = .0367/.2, _KB*140/(_E*.2), np.r_[0., 1.+2*np.arange(nz)]
+    acoustic = dict(model="inelastic", elastic=False, cutoff=step, cutoff_meV=36.7, step=step, kT=kt, shifts=1,
+                    temperature_K=140., algorithm="direct", vertex="cell", nangle=32, order=16, phase_limit=8.)
+    wk = np.array([.0025, .0075])/(4*np.pi)
+    p = dict(study_sha256=_sha(b"synthetic: true\n"), device_sha256="b"*64, author_inputs=[dict(sha256="b"*64)],
+             cells=cfg["cells"], faces_nm=edges, required_faces_nm=[0., 1., edges[-1]], interfaces_nm=[0., 1.],
+             donor_cells_cm2=[3e10]+[0.]*(nz-1), sheet_cm2=3e10, donor_centroid_nm=.5, donor_center_nm=.5,
+             spin=2., E0_eV=.2, L0_m=1e-9, Eref_eV=0., lattice_K=140., lo_K=140., roughness="gaussian",
+             lo_meV=36.7, lo_steps=1, width_meV=36.7, energy_meV=36.7*np.arange(-2, 3), k_nm_inv=[0., .1],
+             radial_weights=wk, error_nm=0., tolerance_nm=16*edges[-1]*np.finfo(float).eps, resolved_physics=physics,
+             voltage_per_period_V=0., causal_anchor="zero", bose=1/math.expm1(step/kt), screening_model="fixed",
+             q_s_nm_inv=.2, q_lo_nm_inv=.4, acoustic=acoustic)
+    w, mw = np.diff(edges), np.array([.067]+[.18]*(nz-1))
+    links = -_HBAR**2/(_M0*_E*.2*1e-18)/(mw[:-1]+mw[1:])/np.sqrt(w[:-1]*w[1:])
+    axes = dict(nz=nz, ne=5, nk=2, en=step*np.arange(-2, 3), wk=wk, step=step, kT=kt, spin=2.,
+                target_dimless=3e-4, current_scale=_E**2*.2/(_HBAR*1e-14), energy_scale_eV=.2,
+                links=links, faces_nm=edges)
+    return cfg, _sha(base), p, axes
+
+
+def _poisson(profile):
+    # Проверим суммирование электрического смещения прямой линейной системой.
+    nz = len(profile)
+    w, eps = np.array([1.]+[2.]*(nz-1)), np.array([12.]+[10.]*(nz-1))
+    a = np.zeros((nz, nz))
+    for i in range(nz):
+        j = (i+1) % nz
+        h = 2/(w[i]/eps[i]+w[j]/eps[j])
+        a[i, i] -= h
+        a[j, j] -= h
+        a[i, j] = a[j, i] = h
+    u = np.array([.02, -.01]+[0.]*(nz-2))
+    coupling = _E/(_EPS0*.2*1e-9)
+    charge = coupling*3e-4*(np.array([1.]+[0.]*(nz-1))-profile)
+    rp = np.linalg.norm((a@u-charge)/w)/(np.linalg.norm(charge/w)+coupling*1e-14)
+    rhs = charge-w*sum(charge)/sum(w)
+    a[-1], rhs[-1] = w, 0.
+    fresh = np.linalg.solve(a, rhs)
+    return u, fresh, dict(rP=rp, mean=0., dU=max(abs(fresh-u)))
+
+
+def _matrices(axes, shift):
+    nz = axes["nz"]
+    eye = np.eye(nz, dtype=complex)
+    names = ("G", "L", "P", "used_n", "used_p", "fresh_n", "fresh_p")
+    values = {k: np.zeros((nz, nz, 5, 2), complex) for k in names}
+    face, profile = np.zeros((nz+1, 5, 2)), np.zeros(nz)
+    flow, collision = np.zeros((5, nz+1)), np.zeros((5, 2))
+    norms = np.zeros((3, 3))
+    minimum = relative = math.inf
+    for e, energy in enumerate(axes["en"]):
+        for k, weight in enumerate(axes["wk"]):
+            l = eye/(1+math.exp(energy/axes["kT"]))
+            n = l/2
+            change = 0.
+            if shift:
+                l = (.25+e/16+k/8)*eye
+                l[0, 1], l[1, 0] = 1j*(k+1)/128, -1j*(k+1)/128
+                l[1, 2], l[2, 1] = -1j*(e+1)/128, 1j*(e+1)/128
+                n = eye/4
+                n[1, 2], n[2, 1] = .01j, -.01j
+                change = eye*((k+1)/32)
+                face[0, e, k], face[-1, e, k] = .003*(e+1)*(k+1), .002*(e+2)*(k+1)
+            p, hole = eye-l, eye/2-n
+            blocks = dict(L=l, P=p, used_n=n, used_p=hole, fresh_n=n+change, fresh_p=hole-change)
+            for key, block in blocks.items():
+                values[key][:, :, e, k] = block
+                vals = np.linalg.eigvalsh(block)
+                minimum = min(minimum, vals[0])
+                relative = min(relative, vals[0]/max(abs(vals)))
+            values["G"][:, :, e, k] = -.5j*eye
+            for j in range(nz-1):
+                face[j+1, e, k] = 2*axes["links"][j]*l[j, j+1].imag
+            a = weight*axes["step"]/np.pi
+            profile += a*np.diag(l).real/axes["target_dimless"]
+            flow[e] += a*axes["current_scale"]*face[:, e, k]
+            for i, (x, y) in enumerate(((n, hole), (n+change, hole-change))):
+                collision[e, i] += a*axes["current_scale"]*(np.vdot(x, p)-np.vdot(y, l)).real
+            for i, (x, y) in enumerate(((n, n+change), (hole, hole-change), (n+hole, n+hole))):
+                norms[i] += weight*np.array([np.linalg.norm(z)**2 for z in (x-y, x, y)])
+    current = flow.sum(0)
+    voltage = shift*axes["step"]
+    field = voltage*.2*current[0]
+    energies = .2*(axes["en"]-voltage/2)
+    used, fresh = energies@collision
+    seam = sum(abs((flow[i, -1] if 0 <= i < 5 else 0.)-(flow[i+shift, 0] if 0 <= i+shift < 5 else 0.))
+               for i in range(min(0, -shift), max(5, 5-shift)))
+    diff = flow[:, -1]-flow[:, 0]
+    u, trial, gauss = _poisson(profile)
+    widths = np.diff(axes["faces_nm"])
+    metrics = dict(gauss, I=sum(profile), jump=0., psd=minimum, psd_relative=relative,
+                   current_mean=widths@(current[1:]+current[:-1])/(2*sum(widths)),
+                   window=abs(1.-5*axes["step"]/(2*np.pi)),
+                   spread=np.ptp(current), seam_L1=seam,
+                   continuity_L1=sum(abs(diff-collision[:, 0])), collision_used=sum(collision[:, 0]),
+                   collision_fresh=sum(collision[:, 1]), field=field, used=used, fresh=fresh,
+                   energy_continuity=energies@diff-used, seam_power=field+energies@diff,
+                   field_plus_used=field+used, field_plus_fresh=field+fresh)
+    if not shift:
+        metrics["kms"] = 0.
+    for key, (d, x, y) in zip(("wn", "wp", "width"), norms, strict=True):
+        metrics[key] = math.sqrt(d/max(x, y))
+    values.update(used_U=u, fresh_U=trial, face_current=face, profile=profile, current=current)
+    return values, metrics
+
+
+def _publish(root, t):
+    seal = _toml({k: v for k, v in t.items() if k not in ("seal_sha256", "elapsed_seconds", "maxrss_bytes")})
+    (root/"modular.toml").write_bytes(seal)
+    t["seal_sha256"] = _sha(seal)
+    (root/"summary.toml").write_bytes(_toml(t))
+
+
+def _point(tmp_path, shift=1, previous=None, *, model="M3", nz=3):
+    cfg, base_sha, passport, axes = _base(tmp_path/"base", nz)
+    card, root = tmp_path/f"card{shift}.toml", tmp_path/f"point{shift}"
+    root.mkdir()
+    request = dict(schema="qcl-modular-input/v1", base="base/equilibrium.toml", shift=shift, model=model)
+    card.write_bytes(_toml(request))
+    versions = dict(tree_verified=True, core_revision="1"*40, core_git_tree_sha1="2"*40, julia="1.13.4",
+                    runner=dict(uuid="5a147728-d76f-4a23-a474-c91379216907", version="0.1.0"))
+    values, metrics = _matrices(axes, shift)
+    records = {}
+    for name, value in values.items():
+        raw = value.astype("<c16" if np.iscomplexobj(value) else "<f8").tobytes(order="F")
+        (root/(name+".bin")).write_bytes(raw)
+        records[name] = dict(element="ComplexF64" if np.iscomplexobj(value) else "Float64",
+                             sha256=_sha(raw), shape=list(value.shape))
+    t = dict(schema="qcl-modular/v1", process="completed", diagnostic_only=True, physical_validation="pending",
+             input_sha256=_sha(card.read_bytes()), base_sha256=base_sha, versions=versions, configuration=cfg,
+             passport=passport, model=_model(model), shift=shift, voltage=shift*axes["step"], axes=axes, mu=0.,
+             mode_files=records, metrics=metrics, window=dict(by_ring=[metrics["window"]]*2, variation=0., trace=nz),
+             elapsed_seconds=1., maxrss_bytes=42, additional=dict(step=1))
+    if previous is not None:
+        t["previous_sha256"] = _sha((previous/"summary.toml").read_bytes())
+    _publish(root, t)
+    return card, root
+
+
+@pytest.mark.parametrize("shift", [-1, 0, 1])
+def test_modular_cli(tmp_path, monkeypatch, capsys, shift):
+    card, root = _point(tmp_path, shift)
+    report = _cli(monkeypatch, capsys, "verify-modular", card, root)
+    assert report["kind"] == "modular_point" and report["diagnostic_only"]
+    assert report["physical_validation"] == "pending" and report["checked_arrays"] == 12
+    assert report["bias_mV"] == pytest.approx(shift*36.7) and report["restart"] is None
+    assert report["metrics"]["width"] == 0. and report["metrics"]["jump"] < 1e-14
+    assert ("kms" in report["metrics"]) == (shift == 0)
+    if shift:
+        assert report["metrics"]["wn"] > 0. and report["metrics"]["wp"] > 0.
+        assert report["metrics"]["seam_L1"] > 0. and report["metrics"]["field"]*shift > 0.
+        assert report["metrics"]["collision_used"] != report["metrics"]["collision_fresh"]
+    else:
+        assert report["metrics"]["kms"] < 1e-14
+    assert "direct_number" in report["diagnostic_failures"]
+    current = report["current_A_cm2"]
+    assert report["mean_current_A_cm2"] == pytest.approx((current[0]+3*current[1]+4*current[2]+2*current[3])/10)
+    assert report["replay_errors"]["fresh_U_E0"] < 1e-13
+    assert report["metrics"]["current_mean"] == report["mean_current_A_cm2"]
+    assert report["window"]["independent"] and not report["unverified_metrics"]
+
+
+def test_model_ladder():
+    last = _model("E0")
+    assert last["lo"] == "off" and last["representation"] == "wannier_5"
+    for j, key in enumerate(("lo", "representation", "representation", "groups", "la", "impurity", "alloy",
+                             "ifr", "covariance", "groups"), 1):
+        step = _model(f"M{j}")
+        assert {k for k in step if step[k] != last[k]} == {"id", key}
+        last = step
+    assert last["covariance"] == "full" and last["groups"] == "all_rings"
+    with pytest.raises(ValueError, match="model id"):
+        _model("M11")
+    for basis in ("wannier_5", "wannier_8", "bdd_coordinates"):
+        assert _model("E0", basis) == dict(_model("E0"), representation=basis)
+        with pytest.raises(ValueError, match="control representation"):
+            _model("M1", basis)
+
+
+def test_optional_diagnostics_and_coordinate_control(tmp_path):
+    card, root = _point(tmp_path, 0)
+    card.write_bytes(_toml(dict(schema="qcl-modular-input/v1", base="base/equilibrium.toml",
+                                 shift=0, model="E0", representation="bdd_coordinates")))
+    t = _read(root)
+    t.update(input_sha256=_sha(card.read_bytes()), model=dict(t["model"], id="E0", lo="off"))
+    t["metrics"]["kms"] = .01
+    _publish(root, t)
+    with pytest.raises(ValueError, match="modular kms"):
+        verify_modular(card, root)
+    for key in ("jump", "psd", "psd_relative", "kms", "energy_continuity", "seam_power", "window", "current_mean"):
+        del t["metrics"][key]
+    del t["window"]
+    _publish(root, t)
+    report = verify_modular(card, root)
+    assert report["model"]["id"] == "E0" and report["model"]["representation"] == "bdd_coordinates"
+    assert report["metrics"]["kms"] < 1e-14 and report["metrics"]["psd_relative"] == 1.
+    card.write_bytes(_toml(dict(schema="qcl-modular-input/v1", base="base/equilibrium.toml", shift=0, model="E0")))
+    t.update(input_sha256=_sha(card.read_bytes()), model=_model("E0"))
+    _publish(root, t)
+    with pytest.raises(ValueError, match="Wannier rank"):
+        verify_modular(card, root)
+
+
+def test_window_requires_each_ring_and_distinguishes_projection(tmp_path):
+    card, root = _point(tmp_path)
+    t = _read(root)
+    t["metrics"]["dyson"] = 1e-15
+    _publish(root, t)
+    assert verify_modular(card, root)["unverified_metrics"] == ["dyson"]
+    for key, value in (("trace", 2.), ("variation", .01), ("by_ring", [0., t["metrics"]["window"]])):
+        changed = deepcopy(t)
+        changed["window"][key] = value
+        _publish(root, changed)
+        with pytest.raises(ValueError, match="modular window "+key):
+            verify_modular(card, root)
+
+
+@pytest.mark.parametrize("model, rank", [("M1", 5), ("M2", 8)])
+def test_wannier_measurement_cannot_use_identity_as_local_projector(tmp_path, model, rank):
+    card, root = _point(tmp_path, nz=9, model=model)
+    t = _read(root)
+    t["window"] = dict(by_ring=[.11, .12], variation=.01, trace=float(rank))
+    t["metrics"]["window"] = .12
+    _publish(root, t)
+    report = verify_modular(card, root)
+    assert report["model"]["representation"] == f"wannier_{rank}"
+    assert report["window"] == dict(independent=False, reason="wannier_projector_unavailable")
+    assert report["unverified_metrics"] == ["window"] and "window" not in report["metrics"]
+
+
+def test_relative_psd_uses_scale_of_each_matrix(tmp_path):
+    _, root = _point(tmp_path, 0)
+    blocks = np.stack((np.eye(3), np.diag([1e-12, 0., -1e-14])))
+    absolute, relative = _minimum(blocks, "L")
+    assert absolute == -1e-14 and relative == pytest.approx(-.01)
+    metrics = dict(_read(root)["metrics"], psd=absolute, psd_relative=relative)
+    assert "psd" in _failures(metrics, 0.)
+
+
+def test_drive_sign_checked_against_card_and_shifted_seam(tmp_path):
+    card, root = _point(tmp_path)
+    t = _read(root)
+    t.update(shift=-1, voltage=-t["voltage"])
+    _publish(root, t)
+    with pytest.raises(ValueError, match="modular input"):
+        verify_modular(card, root)
+    card.write_bytes(_toml(dict(schema="qcl-modular-input/v1", base="base/equilibrium.toml", shift=-1, model="M3")))
+    t["input_sha256"] = _sha(card.read_bytes())
+    _publish(root, t)
+    with pytest.raises(ValueError, match="modular seam_L1"):
+        verify_modular(card, root)
+
+
+def test_bad_axes_controls_or_metrics_even_after_resealing(tmp_path):
+    card, root = _point(tmp_path)
+    original = _read(root)
+    for key, value, reason in (("shift", True, "shift"), ("voltage", -original["voltage"], "voltage"),
+                               ("process", "started", "process"), ("physical_validation", "accepted", "process"),
+                               ("model.lo", "off", "model"), ("axes.links", [1., 2.], "links"),
+                               ("axes.en", [0.]*5, "energy nodes"), ("axes.wk", [.1, .2], "radial weights"),
+                               ("axes.faces_nm", [0., 1., 3.1, 5.], "faces"), ("axes.current_scale", 1., "scale"),
+                               ("axes.kT", 2., "scale"), ("axes.spin", True, "scale"), ("axes.nz", 3., "dimensions"),
+                               ("versions.tree_verified", False, "versions"), ("configuration.mix", .8, "base card"),
+                               ("passport.interfaces_nm", [0., .5], "interfaces_nm"),
+                               ("mode_files.G.element", "Float64", "binary shape"),
+                               ("mode_files.profile.shape", [1, 3], "binary shape")):
+        t = deepcopy(original)
+        *parents, field = key.split(".")
+        dst = t
+        for name in parents:
+            dst = dst[name]
+        dst[field] = value
+        _publish(root, t)
+        with pytest.raises(ValueError, match=reason):
+            verify_modular(card, root)
+    for key in original["metrics"]:
+        t = deepcopy(original)
+        t["metrics"][key] += 1.
+        _publish(root, t)
+        with pytest.raises(ValueError, match="modular "+key):
+            verify_modular(card, root)
+
+
+@pytest.mark.parametrize("name, reason", [("profile", "profile"), ("current", "current"),
+                                          ("face_current", "internal current"), ("fresh_U", "fresh U"),
+                                          ("used_n", "Hermitian"), ("G", "jump")])
+def test_resealed_binary_tampering(tmp_path, name, reason):
+    card, root = _point(tmp_path)
+    t = _read(root)
+    path = root/(name+".bin")
+    data = np.fromfile(path, dtype="<f8")
+    data[1] += .125
+    if name == "G":
+        # Уничтожаем изменение интеграла по окну, оставляя локальный скачок.
+        data[1+2*3*3] -= .125
+    path.write_bytes(data.tobytes())
+    t["mode_files"][name]["sha256"] = _sha(path.read_bytes())
+    _publish(root, t)
+    with pytest.raises(ValueError, match=reason):
+        verify_modular(card, root)
+
+
+def test_seal_file_set_and_input_identity(tmp_path):
+    card, root = _point(tmp_path)
+    original = _read(root)
+    (root/"summary.toml").write_bytes(_toml(dict(original, additional=dict(step=2))))
+    with pytest.raises(ValueError, match="seal"):
+        verify_modular(card, root)
+    _publish(root, original)
+    for path in (card, tmp_path/"base/equilibrium.toml", tmp_path/"base/study.yaml", root/"modular.toml",
+                 root/"fresh_p.bin"):
+        raw = path.read_bytes()
+        path.write_bytes(bytes([raw[0] ^ 1])+raw[1:] if path.suffix == ".bin" else raw+b"\n")
+        with pytest.raises(ValueError, match="seal|SHA-256"):
+            verify_modular(card, root)
+        path.write_bytes(raw)
+    (root/"L.bin").rename(root/"other.bin")
+    with pytest.raises(ValueError, match="file set"):
+        verify_modular(card, root)
+
+
+def test_restart_allows_changed_bias_and_adaptive_input(tmp_path):
+    _, parent = _point(tmp_path, 0)
+    card, root = _point(tmp_path, 1, parent)
+    result = verify_modular(card, root, restart=parent)
+    assert not result["restart"]["same_bias"] and not any(result["restart"]["fresh_matches_input"].values())
+    with pytest.raises(ValueError, match="restart presence"):
+        verify_modular(card, root)
+    t, old = _read(root), _read(parent)
+    for name, key in (("versions", "julia"), ("model", "lo"), ("axes", "spin"), ("passport", "lattice_K")):
+        changed = deepcopy(old)
+        changed[name][key] = "changed"
+        _publish(parent, changed)
+        with pytest.raises(ValueError, match="restart SHA-256"):
+            verify_modular(card, root, restart=parent)
+        t["previous_sha256"] = _sha((parent/"summary.toml").read_bytes())
+        _publish(root, t)
+        with pytest.raises(ValueError, match="restart "+name):
+            verify_modular(card, root, restart=parent)
+
+
+def test_restart_requires_complete_previous_files(tmp_path):
+    _, parent = _point(tmp_path, 0)
+    card, root = _point(tmp_path, -1, parent)
+    (parent/"fresh_p.bin").rename(parent/"missing")
+    with pytest.raises(ValueError, match="modular file set"):
+        verify_modular(card, root, restart=parent)
+    old = _read(parent)
+    del old["metrics"]["wp"]
+    _publish(parent, old)
+    _publish(root, dict(_read(root), previous_sha256=_sha((parent/"summary.toml").read_bytes())))
+    with pytest.raises(ValueError, match="modular metrics"):
+        verify_modular(card, root, restart=parent)

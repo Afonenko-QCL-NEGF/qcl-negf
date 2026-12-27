@@ -34,6 +34,10 @@ def main() -> None:
     equilibrium.add_argument("--restart", type=Path, metavar="ORIGINAL",
                              help="compare a BDD field restart with its original checkpoint directory")
     equilibrium.add_argument("--free", type=Path, help="каталог промежуточных матриц свободных шагов БДД")
+    modular = commands.add_parser("verify-modular", help="сверить модульную точку по карточке и матрицам")
+    modular.add_argument("card", type=Path, metavar="CARD")
+    modular.add_argument("result", type=Path, metavar="RESULT")
+    modular.add_argument("--restart", type=Path, metavar="PREVIOUS", help="каталог предыдущей модульной точки")
     plan = commands.add_parser("verify-bdd-plan", help="сверить сетки и правила БДД до запуска")
     plan.add_argument("card", type=Path)
     plan.add_argument("check", type=Path)
@@ -95,6 +99,9 @@ def main() -> None:
         if args.command == "verify-equilibrium":
             from .equilibrium import verify_equilibrium
             value = verify_equilibrium(args.card, args.results, restart=args.restart, free=args.free)
+        elif args.command == "verify-modular":
+            from .modular import verify_modular
+            value = verify_modular(args.card, args.result, restart=args.restart)
         elif args.command == "verify-bdd-plan":
             from .equilibrium_bdd_layout import verify_bdd_plan
             value = verify_bdd_plan(args.card, args.check)
