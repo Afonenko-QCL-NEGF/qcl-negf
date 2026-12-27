@@ -4,10 +4,17 @@ import math
 
 import numpy as np
 import pytest
-
 from test_modular_green import _point
+
 from qcl_negf_results.modular import _model
-from qcl_negf_results.modular_cell_contour import _arc, _kernel, verify_cell_contour
+from qcl_negf_results.modular_cell_contour import (
+    _arc,
+    _kernel,
+    _plan,
+    _plans,
+    verify_cell_contour,
+    verify_cell_contour_groups,
+)
 from qcl_negf_results.modular_green import _geometry
 
 
@@ -348,3 +355,133 @@ def test_boundary_pole_contributes_to_nearest_node_without_quadrature_weight(tmp
         m["high_edge"][e, k] = bad
         with pytest.raises(ValueError, match="high_edge"):
             verify_cell_contour(t, files, low, high, [(e, k)], moments=m)
+
+
+@pytest.mark.parametrize("shift,diagonal,measure", [(0, True, False), (1, False, True), (-2, True, True)])
+def test_grouped_contour_preserves_order_and_all_moments(tmp_path, shift, diagonal, measure):
+    t, files = _sample(tmp_path, shift, diagonal=diagonal)
+    points = [(2, 1), (3, 0), (0, 0), (1, 1), (4, 1)]
+    moments = _blank_moments(files) if measure else None
+    low, high = _masses(t, files, points, moments=moments)
+    args = t, files, low, high
+    direct = verify_cell_contour(*args, points, moments=moments)
+    one = verify_cell_contour_groups(*args, points, moments=moments)
+    assert len(one["batches"]) == 1 and one["samples"] == direct["samples"]
+    assert one["estimated_bytes"] == direct["estimated_bytes"]
+    limit = max(_plan(*args, [point], 128*2**20, 2**32, moments)[-1]["estimated_work"] for point in points)
+    with pytest.raises(ValueError, match="work budget"):
+        verify_cell_contour(*args, points, moments=moments, max_work=limit)
+    result = verify_cell_contour_groups(*args, points, moments=moments, max_work=limit)
+    batches = result["batches"]
+    assert 1 < len(batches) <= len(points)
+    assert result["samples"] == direct["samples"]
+    assert result["orders"] == direct["orders"] == {"low": 4, "high": 8}
+    assert result["sample_coverage_verified"] and not result["coverage_verified"]
+    assert sorted(i for part in batches for i in part["positions"]) == list(range(len(points)))
+    assert result["work_limit_per_batch"] == limit < result["unsplit_estimated_work"] == direct["estimated_work"]
+    assert all(b["estimated_work"] <= limit and b["estimated_bytes"] <= result["byte_limit_per_batch"]
+               for b in batches)
+    assert result["estimated_work"] == sum(b["estimated_work"] for b in batches)
+    assert result["estimated_bytes"] == max(b["estimated_bytes"] for b in batches)
+    assert result["max_error"] == max(b["max_error"] for b in batches)
+    json.dumps(result, allow_nan=False)
+
+
+def test_grouped_contour_rejects_last_changed_slice(tmp_path):
+    t, files = _sample(tmp_path, -2, diagonal=True)
+    points = [(1, 1), (2, 0), (3, 1), (0, 0)]
+    moments = _blank_moments(files)
+    low, high = _masses(t, files, points, moments=moments)
+    args = t, files, low, high
+    # По две энергии в каждом из двух классов, перемежающиеся на входе.
+    limit = max(_plan(*args, points[j::2], 128*2**20, 2**32, moments)[-1]["estimated_work"] for j in (0, 1))
+    result = verify_cell_contour_groups(*args, points, moments=moments, max_work=limit)
+    assert [b["positions"] for b in result["batches"]] == [[3, 1], [0, 2]]
+    for key, array in (("low", low), ("high", high), *moments.items()):
+        if key.startswith("real_"):
+            continue
+        index = (3, 1) if key.endswith("_edge") else (0, 1, 3, 1)
+        old = array[index]
+        array[index] += .02
+        with pytest.raises(ValueError, match=key):
+            verify_cell_contour_groups(*args, points, moments=moments, max_work=limit)
+        array[index] = old
+
+
+def test_grouped_contour_rejects_unaffordable_single_cut_before_geometry(tmp_path, monkeypatch):
+    t, files = _sample(tmp_path, 2)
+    points = [(3, 1), (4, 0)]
+    low = high = np.zeros_like(files["G"])
+    args = t, files, low, high
+    limit = max(_plan(*args, [point], 128*2**20, 2**32)[-1]["estimated_work"] for point in points)
+    monkeypatch.setattr("qcl_negf_results.modular_cell_contour._geometry",
+                        lambda *_: pytest.fail("contour geometry reached before admission"))
+    for value in (1, limit-1, 2**32+1, True):
+        with pytest.raises(ValueError, match="work budget"):
+            verify_cell_contour_groups(*args, points, max_work=value)
+    with pytest.raises(ValueError, match="memory budget"):
+        verify_cell_contour_groups(*args, points, max_bytes=4096)
+    with pytest.raises(ValueError, match="indices"):
+        verify_cell_contour_groups(*args, points*2)
+
+
+def test_grouped_contour_requires_each_moment(tmp_path, monkeypatch):
+    from qcl_negf_results import modular_cell_contour as contour
+
+    t, files = _sample(tmp_path, 1)
+    points = [(1, 0), (3, 1)]
+    moments = _blank_moments(files)
+    low, high = _masses(t, files, points, moments=moments)
+    original = contour._integrals
+
+    def incomplete(*args, **kwargs):
+        for key, values in original(*args, **kwargs):
+            if key != "high_edge":
+                yield key, values
+
+    monkeypatch.setattr(contour, "_integrals", incomplete)
+    with pytest.raises(ValueError, match="incomplete orders or moments"):
+        verify_cell_contour_groups(t, files, low, high, points, moments=moments)
+
+
+def test_grouped_contour_keeps_implicit_peak_and_search_cost(tmp_path):
+    t, files = _sample(tmp_path, 2)
+    points = [(4, 1), (3, 1)]
+    low, high = _masses(t, files, points)
+    files["P"][1, 1, -1, 1] = 100.
+    args = t, files, low, high
+    direct = verify_cell_contour(*args)
+    search = 6*3*3*5*2
+    separate = [_plan(*args, [p], 128*2**20, 2**32)[-1]["estimated_work"] for p in points]
+    result = verify_cell_contour_groups(*args, max_work=search+max(separate))
+    assert len(result["batches"]) == 2 and result["samples"] == direct["samples"]
+    assert result["estimated_work"] == search+sum(separate)
+    assert result["unsplit_estimated_work"] == direct["estimated_work"]
+
+
+def test_joint_v843_four_classes_plan_without_inverse(monkeypatch):
+    # Нулевой скаляр задаёт все диагональные Γ через представление.
+    # Проверяем только размеры и доступность порций для двух дуг 32/64.
+    ne, nk, nz, step, shift = 10755, 4, 11, 2.**-12, 6
+    axes = {"nz": nz, "ne": ne, "nk": nk, "step": step, "en": np.arange(ne)*step}
+    op = {"quadrature": "adaptive", "dispersion": "causal", "guard_order": 32, "tails": 0,
+          "backend": "band", "periods": 9, "offgrid": 3, "la_sampling": "resolved"}
+    t = {"axes": axes, "shift": shift, "voltage": shift*step, "operator": op, "model": _model("M5"),
+         "configuration": {"bdd_periods": 9}, "plan": {"pad": 24, "cell": {"guard_order": 32}}}
+    matrix = np.broadcast_to(np.array(0j), (nz, nz, ne, nk))
+    files = dict.fromkeys(("L", "P", "used_n", "used_p"), matrix)
+    moments = dict.fromkeys(("low_m1", "low_m2", "high_m1", "high_m2",
+                             "real_L1", "real_L2", "real_P1", "real_P2"), matrix)
+    moments.update(low_edge=matrix[0, 0].real, high_edge=matrix[0, 0].real)
+    points = [(5501, 3), (12, 1), (17, 0), (455, 2)]
+    args = t, files, matrix, matrix, points, 128*2**20, 2**32, moments
+    monkeypatch.setattr("qcl_negf_results.modular_cell_contour._diagonal", lambda *_: True)
+    with pytest.raises(ValueError, match="work budget"):
+        _plan(*args)
+    whole, plans = _plans(*args)
+    assert len(whole[1]) == 4 and whole[-1]["estimated_work"] > 2**32
+    assert len(plans) == 2
+    assert sorted(pair for plan in plans for pair in plan[0]) == sorted(points)
+    for part in plans:
+        assert part[-1]["estimated_work"] <= 2**32 and part[-1]["estimated_bytes"] <= 128*2**20
+        assert part[3:6] == (32, 32768, 24)

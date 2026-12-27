@@ -13,7 +13,14 @@ from .modular_cell_consistency import verify_cell_centre
 from .modular_cell_mass import count_weak_cells, verify_cell_mass
 from .modular_cell_moments import _EDGES, _MATRICES, verify_moments
 from .modular_cell_panels import candidate_plan
-from .modular_cell_support import EXTREMA, cell_storage, read_extrema, support_budget, support_failures, support_mode
+from .modular_cell_support import (
+    EXTREMA,
+    cell_storage,
+    read_extrema,
+    support_budget,
+    support_failures,
+    support_mode,
+)
 from .modular_observables import _change, metric_header, projector, replay
 from .modular_resolved_la import joint_la
 from .modular_scatter import scatter
@@ -226,7 +233,7 @@ def _subcentre_probes(t, result, point, direct, files, info, low, high, moments)
     Пики из основной выборки сохраняются. Недостающие срезы обрабатываем
     отдельно с теми же ограничениями памяти и работы на один вызов.
     """
-    from .modular_cell_contour import verify_cell_contour
+    from .modular_cell_contour import verify_cell_contour_groups
     from .modular_cell_green import verify_cell_green_groups
     from .modular_green import verify_green
 
@@ -246,7 +253,7 @@ def _subcentre_probes(t, result, point, direct, files, info, low, high, moments)
         elif key == "samples":
             extra = verify_cell_green_groups(t, files, info["nodes"], info["weights"], missing, moments=moments)
         else:
-            extra = verify_cell_contour(t, files, low, high, samples=missing, moments=moments)
+            extra = verify_cell_contour_groups(t, files, low, high, samples=missing, moments=moments)
         _require([(r["e"], r["k"]) for r in extra["samples"]] == missing, "modular subcell Green positions")
         report[key] = extra
     return report
@@ -357,19 +364,20 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     if refine:
         result.update(refinement=pilot, checked_arrays=result["checked_arrays"]+2)
     if green:
-        from .modular_cell_contour import verify_cell_contour
+        from .modular_cell_contour import verify_cell_contour_groups
         from .modular_cell_green import verify_cell_green, verify_cell_green_groups
         from .modular_green import verify_green
 
         result["centre_samples"] = verify_green(point, direct)
         if moments is None:
             result["samples"] = verify_cell_green(t, files, info["nodes"], info["weights"])
-            result["contour_samples"] = verify_cell_contour(t, files, low, high)
+            result["contour_samples"] = verify_cell_contour_groups(t, files, low, high)
         else:
             samples = checked["samples"]
             result["samples"] = verify_cell_green_groups(t, files, info["nodes"], info["weights"], samples,
                                                           moments=moments)
-            result["contour_samples"] = verify_cell_contour(t, files, low, high, samples=samples, moments=moments)
+            result["contour_samples"] = verify_cell_contour_groups(t, files, low, high,
+                                                                  samples=samples, moments=moments)
         if "offgrid" in t["operator"]:
             result["subcentre_samples"] = _subcentre_probes(t, result, point, direct, files, info, low, high, moments)
     return result

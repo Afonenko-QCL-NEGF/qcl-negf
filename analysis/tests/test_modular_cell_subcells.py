@@ -207,7 +207,7 @@ def test_probe_both_sides_without_repeating_peak(monkeypatch, s, shift):
 
     monkeypatch.setattr("qcl_negf_results.modular_green.verify_green", probe_centre)
     monkeypatch.setattr("qcl_negf_results.modular_cell_green.verify_cell_green_groups", probe_real)
-    monkeypatch.setattr("qcl_negf_results.modular_cell_contour.verify_cell_contour", probe_contour)
+    monkeypatch.setattr("qcl_negf_results.modular_cell_contour.verify_cell_contour_groups", probe_contour)
     info = {"nodes": [-.2, 0., .2], "weights": [.25, .5, .25]}
     out = _subcentre_probes(t, result, point, direct, averaged, info, "low", "high", None)
     assert out["centre"] == centre and out["positions"] == [(centre-1, 0), (centre+1, 0)]

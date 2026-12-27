@@ -112,27 +112,61 @@ def _diagonal(files, k, ne, block):
     return True
 
 
-def _plan(t, files, low, high, samples, max_bytes, max_work, moments=None):
+def _plans(t, files, low, high, samples, max_bytes, max_work, moments=None, *, grouped=True):
     order, h, pad = _validate(t, files, low, high, max_bytes, max_work)
     _moment_arrays(moments, high.shape)
     nz, _, ne, nk = high.shape
     block = min(ne, max(1, 2**16//(nz*nz)), max_bytes//(128*nz*nz))
     _require(block >= 1, "modular cell contour memory budget")
-    work = 0
+    search = 0
     if samples is None:
-        work = 6*nz*nz*ne*nk
-        _require(work <= max_work, "modular cell contour peak work budget")
+        search = 6*nz*nz*ne*nk
+        _require(search <= max_work, "modular cell contour peak work budget")
         samples = _peak(files, high, t["axes"]["step"]/(2*np.pi), block)
     points = _selection(t, files, samples)
-    groups = _classes(points, ne, t["shift"], h)
-    rings = {k for k, _, _ in groups}
+    rings = {k for _, k in points}
+    scan = 4*ne*nz*nz
+    per_cut = 0 if moments is None else 6*order*(16*nz*nz+12)+64*nz*nz+4*nz
+    # До чтения Γ проверяем обязательную работу для одного среза
+    # либо всей выборки, если делить её запрещено.
+    initial = scan+per_cut if grouped else scan*len(rings)+per_cut*len(points)
+    _require(search+initial+9*order**3 <= max_work, "modular cell contour work budget")
+    diagonal = {k: _diagonal(files, k, ne, block) for k in rings}
+
+    def price(part, peak):
+        # Поиск пика один раз. Проверку диагональности кольца консервативно
+        # закладываем в каждую порцию, где оно встречается.
+        work = peak+scan*len({k for _, k in part})+per_cut*len(part)+9*order**3
+        groups = _classes(part, ne, t["shift"], h)
+        return _estimate(part, groups, diagonal, high.shape, block, pad, order, max_bytes, work, moments)
+
+    whole = price(points, search)
+    if whole[-1]["estimated_work"] <= max_work:
+        return whole, [whole]
+    _require(grouped, "modular cell contour work budget")
+    # Энергии одной цепи следуют подряд. Для ≤8 позиций перебираем
+    # границы порций до первого обращения, минимизируя сначала число
+    # порций, затем работу с учётом повторных БПФ и проходов по торцам.
+    stride = abs(t["shift"]) or ne
+    ordered = sorted(points, key=lambda p: (p[1], p[0] % stride, p[0]))
+    best = [(0, 0, [])]
+    for stop in range(1, len(points)+1):
+        choices = []
+        for start in range(stop):
+            part = price(ordered[start:stop], search if not start else 0)
+            work = part[-1]["estimated_work"]
+            if work <= max_work:
+                count, total, plans = best[start]
+                choices.append((count+1, total+work, plans+[part]))
+        _require(choices, "modular cell contour work budget")
+        best.append(min(choices, key=lambda item: item[:2]))
+    return whole, best[-1][2]
+
+
+def _estimate(points, groups, diagonal, shape, block, pad, order, max_bytes, work, moments):
+    nz, _, ne, nk = shape
     size = 1 << (2*(ne+pad)-2).bit_length()
     nodes = 6*order
-    work += 4*len(rings)*ne*nz*nz + 9*order**3
-    if moments is not None:
-        work += len(points)*(nodes*(16*nz*nz+12)+64*nz*nz+4*nz)
-    _require(work <= max_work, "modular cell contour work budget")
-    diagonal = {k: _diagonal(files, k, ne, block) for k in rings}
     fixed = 16*(20*order**2+4*nz*nk+16*len(points)*nz*nz+16*size)
     if moments is not None:
         # Обе дуги, дополнительные суммы, их антиэрмитовы части и веса.
@@ -156,8 +190,11 @@ def _plan(t, files, low, high, samples, max_bytes, max_work, moments=None):
         work += columns*fft_work+nodes*((columns+1)*fft_work+(columns+12)*size
                                        +blocks*(4*nz if diagonal[k] else nz**3)+len(cuts)*nz**3)
         plans[key] = diagonal[k], batch, group
-    _require(work <= max_work, "modular cell contour work budget")
     return points, groups, plans, order, size, pad, dict(estimated_bytes=peak_bytes, estimated_work=work)
+
+
+def _plan(t, files, low, high, samples, max_bytes, max_work, moments=None):
+    return _plans(t, files, low, high, samples, max_bytes, max_work, moments, grouped=False)[0]
 
 
 def _arc(order, step):
@@ -315,8 +352,12 @@ def verify_cell_contour(t, files, low, high, samples=None, *, moments=None, max_
     В память не входят отображённые файлы. Согласие на этих дугах не
     устанавливает полноту покрытия.
     """
-    points, groups, plans, order, size, pad, cost = _plan(t, files, low, high, samples, max_bytes, max_work, moments)
-    geometry = _geometry(t, files)
+    plan = _plan(t, files, low, high, samples, max_bytes, max_work, moments)
+    return _run(t, files, low, high, moments, _geometry(t, files), plan)
+
+
+def _run(t, files, low, high, moments, geometry, plan):
+    points, groups, plans, order, size, pad, cost = plan
     scale = math.sqrt(t["axes"]["nz"])
     weight = t["axes"]["step"]/(2*np.pi)
     checked = {}
@@ -346,3 +387,40 @@ def verify_cell_contour(t, files, low, high, samples=None, *, moments=None, max_
     return dict(status="checked", index_base=0, orders=dict(low=order, high=2*order), limit=_LIMIT,
                 samples=[checked[p] for p in points], coverage_verified=False,
                 max_error=max(max(row["errors"].values()) for row in checked.values()), **cost)
+
+
+def verify_cell_contour_groups(t, files, low, high, samples=None, *, moments=None,
+                               max_bytes=128*2**20, max_work=2**32):
+    """Проверить все срезы порциями с отдельным лимитом на каждую.
+
+    Каждая позиция целиком проходит оба порядка дуг и заданные моменты.
+    Оценка суммарной работы включает повторные проходы отдельных порций,
+    объём памяти соответствует пику. Проверка полноты выборки относится
+    только к списку срезов и не доказывает полноту покрытия спектра.
+    """
+    _require(type(max_work) is int and 0 < max_work <= 2**32, "modular cell contour group work budget")
+    whole, plans = _plans(t, files, low, high, samples, max_bytes, max_work, moments)
+    points, order = whole[0], whole[3]
+    positions = [[points.index(p) for p in plan[0]] for plan in plans]
+    _require(sorted(i for part in positions for i in part) == list(range(len(points))),
+             "modular cell contour group coverage")
+    expected = {"low", "high"}
+    if moments is not None:
+        expected.update(("low_m1", "low_m2", "high_m1", "high_m2", "low_edge", "high_edge"))
+    geometry = _geometry(t, files)
+    rows = [None]*len(points)
+    batches = []
+    for plan, indices in zip(plans, positions, strict=True):
+        result = _run(t, files, low, high, moments, geometry, plan)
+        for i, row in zip(indices, result["samples"], strict=True):
+            _require((row["e"], row["k"]) == points[i], "modular cell contour group position")
+            _require(row["errors"].keys() == expected, "modular cell contour incomplete orders or moments")
+            rows[i] = row
+        batches.append({**plan[-1], "positions": indices, "max_error": result["max_error"]})
+    return {"status": "checked", "index_base": 0, "limit": _LIMIT, "samples": rows,
+            "orders": {"low": order, "high": 2*order}, "max_error": max(part["max_error"] for part in batches),
+            "coverage_verified": False, "sample_coverage_verified": True,
+            "work_limit_per_batch": max_work, "byte_limit_per_batch": max_bytes, "batches": batches,
+            "unsplit_estimated_work": whole[-1]["estimated_work"],
+            "estimated_work": sum(part["estimated_work"] for part in batches),
+            "estimated_bytes": max(part["estimated_bytes"] for part in batches)}
