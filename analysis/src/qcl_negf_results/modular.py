@@ -18,7 +18,9 @@ from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_matsubara import _bdd
 from .modular_authors import author_chain
 from .modular_history import history
+from .modular_kernels import read_kernels
 from .modular_observables import metric_header, projector, replay
+from .modular_scatter import scatter
 
 _UNSEALED = {"seal_sha256", "elapsed_seconds", "maxrss_bytes"}
 _MATRICES = ("used_n", "used_p", "fresh_n", "fresh_p", "G", "L", "P")
@@ -148,6 +150,34 @@ def _arrays(root, t):
     return files
 
 
+def _saved_free(root, t, *, parent=False, kernels=None):
+    """По одному предшествующему шагу. Последний хранится в самом каталоге точки."""
+    rows = t.get("free_files", [])
+    expected = {f"free_{i}" for i in range(1, len(rows)+1)}
+    _require(expected == {p.name for p in root.glob("free_*")}, "modular free directories")
+    results = []
+    for i, records in enumerate(rows):
+        area = root/f"free_{i+1}"
+        _require(area.is_dir() and not area.is_symlink(), "modular free directory")
+        after = rows[i+1] if i+1 < len(rows) else t["mode_files"]
+        for key in ("n", "p", "U"):
+            _require(identical(records["fresh_"+key], after["used_"+key]), "modular free chain "+key)
+        row = t["checks"][i]
+        point = dict(t, mode_files=records, metrics=row["metrics"])
+        files = _arrays(area, point)
+        _require(all(np.array_equal(row[k], files[k]) for k in ("current", "profile")),
+                 "modular free recorded output")
+        if not parent:
+            result = replay(point, files, final=False)
+            if kernels is not None:
+                tested = scatter(point, files, kernels, final=False)
+                result["fresh_relative"] = tested["fresh_relative"]
+                result["diagnostic_failures"].extend(tested["pair_failures"])
+            results.append(dict(result, step=row["step"]))
+        del files
+    return results
+
+
 def _restart(root, prior, t):
     _require(("previous_sha256" in t) == (prior is not None), "modular restart presence")
     if prior is None:
@@ -170,20 +200,27 @@ def _restart(root, prior, t):
         _require(identical(old["passport"], t["passport"]), "modular restart passport")
     _axes(old)
     history(old, _arrays(prior, old))
+    _saved_free(prior, old, parent=True)
     projector(old)
+    if "kernel_witness" in old:
+        read_kernels(prior, old)
+        if "kernel_witness" in t:
+            _require(identical(old["kernel_witness"], t["kernel_witness"]), "modular restart kernels")
     # Без промежуточных шагов три входных файла обязаны совпасть с выбранной стороной предка.
     mode = t.get("restart_mode")
-    direct = mode is not None and not t["preparation"] and len(t["checks"]) == 1
+    direct = mode is not None and not t["preparation"] and (len(t["checks"]) == 1 or "free_files" in t)
+    first = t["free_files"][0] if t.get("free_files") else t["mode_files"]
     if direct:
         _require(identical(old["mu"], t["mu"]), "modular restart mu")
         for key in ("n", "p", "U"):
-            _require(identical(old["mode_files"][mode+"_"+key], t["mode_files"]["used_"+key]),
+            _require(identical(old["mode_files"][mode+"_"+key], first["used_"+key]),
                      "modular restart "+mode+" "+key)
-    matches = {key: identical(old["mode_files"]["fresh_"+key], t["mode_files"]["used_"+key])
+    matches = {key: identical(old["mode_files"]["fresh_"+key], first["used_"+key])
                for key in ("n", "p", "U")}
     return dict(summary_sha256=digest, seal_sha256=old["seal_sha256"],
                 previous_shift=old["shift"], same_bias=old["shift"] == t["shift"],
-                mode=mode, input_verified=direct, fresh_matches_input=matches)
+                mode=mode, input_verified=direct, fresh_matches_input=matches,
+                kernel_files_checked="kernel_witness" in old)
 
 
 def _read(card, root, prior):
@@ -193,14 +230,24 @@ def _read(card, root, prior):
     files = _arrays(root, t)
     steps = history(t, files)
     restart = _restart(root, prior, t)
+    kernels = read_kernels(root, t) if "kernel_witness" in t else None
+    earlier = _saved_free(root, t, kernels=kernels)
     result = replay(t, files)
+    if kernels is not None:
+        measured = scatter(t, files, kernels)
+        result["kernel_replay"] = measured
+        result["diagnostic_failures"].extend(measured["pair_failures"])
+        result["unverified"].remove("fresh_injections")
+        result["unverified"].append("kernel_construction")
     if authors["status"] != "checked":
         result["unverified"].append("author_chain")
     if restart is not None and not restart["input_verified"]:
         result["unverified"].append("initial_restart_state")
     if steps["status"] == "checked":
         result["unverified"].remove("free_tail")
-        if steps["free"] > 1 or steps["prepared"]:
+        if "free_files" in t:
+            steps.update(matrix_steps_checked=1+len(earlier), earlier_free=earlier)
+        if steps["free"] > steps["matrix_steps_checked"] or steps["prepared"]:
             result["unverified"].append("intermediate_step_matrices")
     _require(all(_sha(path) == signature for path, signature in inputs)
              and _sha(safe_path(root, "summary.toml")) == digest

@@ -178,7 +178,7 @@ def _failures(m, maximum):
     return [k for k, value, limit in checks if value > limit]
 
 
-def replay(t, files):
+def replay(t, files, *, final=True):
     """Проверить лист, немешаный шаг Пуассона, токи, столкновения и мощность."""
     reference = projector(t)
     profile, flow, metrics, window = _integrals(t, files, reference)
@@ -196,8 +196,12 @@ def replay(t, files):
                   "external_spectral_mass", "free_tail", "grid_refinement"]
     if t["model"]["representation"] != "bdd_coordinates":
         unverified.extend(("wannier_projector_construction", "window_variation"))
+    if not final:
+        # История содержит максимум по кольцам, только у последнего шага есть весь вектор.
+        return dict(replay_errors=errors, diagnostic_failures=failures)
     return dict(metrics=metrics, replay_errors=errors, diagnostic_failures=failures, gauss=gauss,
-                window=_window(t, window, reference), unverified_metrics=sorted(t["metrics"].keys()-errors["metrics"].keys()),
+                window=_window(t, window, reference),
+                unverified_metrics=sorted(t["metrics"].keys()-errors["metrics"].keys()),
                 profile_N0=profile.tolist(), sheet_cm2=t["passport"]["sheet_cm2"], faces_nm=a["faces_nm"],
                 current_A_cm2=flow["current"], mean_current_A_cm2=mean, current_profile=currents,
                 field_minus_mean_JV_W_cm2=metrics["field"]-mean*t["voltage"]*a["energy_scale_eV"],

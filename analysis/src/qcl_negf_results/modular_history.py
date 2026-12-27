@@ -90,7 +90,7 @@ def _controls(t, mode, steps, free):
 
 def history(t, files):
     """Сверить журнал с последним сохранённым выходом, включая счётчик удачных шагов."""
-    if not (_HISTORY | {"restart_mode", "iteration"}) & t.keys():
+    if not (_HISTORY | {"restart_mode", "iteration", "free_files"}) & t.keys():
         return dict(status="unavailable")
     _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")
     request, prep, checks = t["request"], t["preparation"], t["checks"]
@@ -100,11 +100,15 @@ def history(t, files):
              and ("restart_mode" not in request or request["restart_mode"] == t.get("restart_mode")),
              "modular restart mode")
     _require(type(steps) is int and type(free) is int and 0 <= steps <= 1049 and 1 <= free <= 1050-steps
-             and mode in ("none", "thermal", "charge", "damped") and (mode == "none") == (steps == 0)
-             and (mode != "thermal" or not t["shift"]) and (mode != "charge" or t["shift"] != 0)
+             and mode in ("none", "thermal", "charge", "transfer", "damped") and (mode == "none") == (steps == 0)
+             and (mode != "thermal" or not t["shift"]) and (mode not in ("charge", "transfer") or t["shift"] != 0)
              and type(prep) is list and len(prep) <= steps and bool(prep) == bool(steps)
              and type(checks) is list and len(checks) == free, "modular history plan")
     _controls(t, mode, steps, free)
+    save = request.get("save_free", False)
+    _require(type(save) is bool and save == ("free_files" in t) and
+             (not save or (isinstance(t["free_files"], list) and len(t["free_files"]) == free-1)),
+             "modular free file count")
     for i, row in enumerate(prep, 1):
         m = _row(row, i, mode)
         _require(isinstance(row["mixing"], dict) and
