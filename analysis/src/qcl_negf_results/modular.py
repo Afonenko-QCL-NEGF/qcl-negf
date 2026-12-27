@@ -295,6 +295,8 @@ def _read(card, root, prior, *, green=False, offset=False):
         result["cell_replay"] = cells
         result["diagnostic_failures"].extend(cells["gates"])
         result["unverified"].extend(("quadrature_coverage", "contour_construction", "phase_scatter_matrices"))
+        if "moments" in cells:
+            result["unverified"].extend("moment_"+key for key in cells["moments"]["unverified"])
         if "external_used" in t:
             external = t["external_used"]
             _require(prior is None and not steps["prepared"] and steps["free"] == 1

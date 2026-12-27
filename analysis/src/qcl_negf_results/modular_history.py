@@ -93,9 +93,13 @@ def _controls(t, mode, steps, free):
         if "cell_rule" in req:
             _require(req["cell_rule"] in ("fejer2", "edge_cubic"), "modular cell rule")
             cell["cell_rule"] = req["cell_rule"]
+        if "cell_moments" in req:
+            _require(req["cell_moments"] is True, "modular cell moments")
+            cell["cell_moments"] = True
         iteration.update(cell)
     else:
-        _require(req.get("quadrature", "centres") == "centres" and not {"cell_level", "guard_order", "cell_rule"} & req.keys()
+        _require(req.get("quadrature", "centres") == "centres"
+                 and not {"cell_level", "guard_order", "cell_rule", "cell_moments"} & req.keys()
                  and "cell_files" not in t and "cell" not in t.get("plan", {}), "modular centre controls")
     radial = radial_controls(t)
     iteration.update(radial)

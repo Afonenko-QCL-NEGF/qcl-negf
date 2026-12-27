@@ -11,6 +11,7 @@ from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
 from .modular_cell_consistency import verify_cell_centre
 from .modular_cell_mass import count_weak_cells, verify_cell_mass
+from .modular_cell_moments import _EDGES, _MATRICES, verify_moments
 from .modular_observables import _change, metric_header, projector, replay
 from .modular_scatter import scatter
 
@@ -46,6 +47,13 @@ def verify_cell_plan(t):
     cell = dict(level=level, guard_order=order, max_nodes=(1 << level)-1, max_complex=6*order,
                 max_real=1+sum((2 << j)-2 for j in range(2, level+1)),
                 extra_bytes=extra, rule=op.get("cell_rule", "fejer2"), check="split_gauss_7_16")
+    disk = 16*plan["matrix"]
+    if "cell_moments" in op:
+        _require(op["cell_moments"] is True, "modular cell moment selection")
+        moments = 28*16*z*z*e*k+32*e*k+128*k*(1+level)+16*z*z
+        extra += moments
+        disk += 8*plan["matrix"]+16*e*k+2**14
+        cell.update(cell_moments=True, moment_bytes=moments, extra_bytes=extra)
     _require(identical(plan["cell"], cell)
              and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra,
              "modular cell plan or memory")
@@ -53,14 +61,16 @@ def verify_cell_plan(t):
     count = t["iteration"]["free"]
     expected = list(range(1, count+1)) if t["request"].get("save_free", False) else [count]
     _require(type(rows) is list and identical([row["step"] for row in rows], expected)
-             and env["required_disk_bytes"] >= 16*plan["matrix"]*len(rows), "modular cell files or disk")
+             and env["required_disk_bytes"] >= disk*len(rows), "modular cell files or disk")
 
 
 def _mass_file(root, label, record, axes):
     z = axes["nz"]
     shape = [z, z, axes["ne"], axes["nk"]]
-    _require(record.keys() == {"shape", "element", "sha256"} and identical(record["shape"], shape)
-             and record["element"] == "ComplexF64", "modular cell mass axes "+label)
+    edge = label in _EDGES
+    _require(type(record) is dict and record.keys() == {"shape", "element", "sha256"}
+             and identical(record["shape"], shape[2:] if edge else shape)
+             and record["element"] == ("Float64" if edge else "ComplexF64"), "modular cell mass axes "+label)
     return _array(root, label, record, "little")
 
 
@@ -118,11 +128,17 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
                  "modular unexpected cell data")
         return None
     centre = area/"centres"
+    expected = {"low.bin", "high.bin", "centres"}
+    fields = {"step", "mode_files", "metrics", "channels", "window", "low", "high"}
+    if "cell_moments" in t["operator"]:
+        _require(t["operator"]["cell_moments"] is True, "modular cell moment selection")
+        expected.update(key+".bin" for key in _MATRICES | _EDGES)
+        fields.add("moments")
     _require(area.is_dir() and not area.is_symlink() and centre.is_dir() and not centre.is_symlink()
-             and {p.name for p in area.iterdir()} == {"low.bin", "high.bin", "centres"},
+             and {p.name for p in area.iterdir()} == expected,
              "modular cell directory")
     record = t["cell_files"][i-1 if "free_files" in t else 0]
-    _require(record.keys() == {"step", "mode_files", "metrics", "channels", "window", "low", "high"}
+    _require(record.keys() == fields
              and identical(record["step"], i) and record["metrics"].keys() == t["metrics"].keys()
              and record["channels"].keys() == t["channels"].keys(), "modular cell file record")
     metric_header(record["metrics"])
@@ -130,6 +146,7 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     for key in ("cell_level", "guard_order"):
         del op[key]
     op.pop("cell_rule", None)
+    op.pop("cell_moments", None)
     point = dict(t, operator=op, **{k: record[k] for k in ("mode_files", "metrics", "channels", "window")})
     direct = read_arrays(centre, point)
     _require({p.name for p in centre.iterdir()} == {k+".bin" for k in direct}
@@ -138,10 +155,17 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     low, high = (_mass_file(area, key, record[key], t["axes"]) for key in ("low", "high"))
     row = t["checks"][i-1]
     verify_cell_centre(t, row, direct, record)
+    info = row["cell"]
+    moments = None
+    if "moments" in record:
+        saved = record["moments"]
+        _require(type(saved) is dict and saved.keys() == _MATRICES | _EDGES, "modular cell moment manifest")
+        moments = {name: _mass_file(area, name, meta, t["axes"]) for name, meta in saved.items()}
+        checked = verify_moments(t, files, low, high, moments, info["history"][-1]["moments"],
+                                 rows=info["rows"], direct=direct)
     if parent:
         return None
     _require(kernels is not None, "modular cell kernel witness")
-    info = row["cell"]
     direct_result = replay(point, direct)
     sc = scatter(point, direct, kernels)
     actual = verify_cell_mass(t, files, low, high)
@@ -165,12 +189,20 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
                   difference=error, centre_I=direct_result["metrics"]["I"], centre_J=direct_result["mean_current_A_cm2"],
                   centre_failures=direct_result["diagnostic_failures"]+sc["pair_failures"],
                   centre_fresh_relative=sc["fresh_relative"], weak=guard["weak"], empty_rings=empty)
+    if moments is not None:
+        result.update(moments=checked, checked_arrays=14+len(moments))
     if green:
         from .modular_cell_contour import verify_cell_contour
-        from .modular_cell_green import verify_cell_green
+        from .modular_cell_green import verify_cell_green, verify_cell_green_groups
         from .modular_green import verify_green
 
         result["centre_samples"] = verify_green(point, direct)
-        result["samples"] = verify_cell_green(t, files, info["nodes"], info["weights"])
-        result["contour_samples"] = verify_cell_contour(t, files, low, high)
+        if moments is None:
+            result["samples"] = verify_cell_green(t, files, info["nodes"], info["weights"])
+            result["contour_samples"] = verify_cell_contour(t, files, low, high)
+        else:
+            samples = checked["samples"]
+            result["samples"] = verify_cell_green_groups(t, files, info["nodes"], info["weights"], samples,
+                                                          moments=moments)
+            result["contour_samples"] = verify_cell_contour(t, files, low, high, samples=samples, moments=moments)
     return result

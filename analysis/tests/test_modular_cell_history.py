@@ -216,3 +216,68 @@ def test_thresholds_are_inclusive_without_extra_quadrature_gate():
     cell["energy"]["pair_error"] = 5.e-5
     cell["energy"]["balance"]["continuity_L1"] = .05
     assert verify_cell_history(op, row, free=True, compact=False) == []
+
+
+def _with_moments(*, free=False, compact=False):
+    op, row = _sample(level=3, free=free, compact=compact, exhausted=True)
+    op["cell_moments"] = True
+    peak = dict(e=2, k=1, value=.0006)
+    for entry in row["cell"]["history"]:
+        arc = dict(peak=peak, rings=[.00099, .0003], guard_rings=[.00002, .00001], contour=.00002, kinetic=.00099)
+        edge = dict(peak=peak, rings=[.002, .001], risk=.002, low_height=.02, high_height=.01)
+        both = dict(L1=.001, L2=.00003, P1=.0, P2=.00101)
+        entry["moments"] = dict(m1=deepcopy(arc), m2=deepcopy(arc), edge=deepcopy(edge), nested=both, shifted=both.copy())
+        entry["failures"] = ["contour_m1", "moment_1", "contour_m2", "moment_2", "edge_risk",
+                             "kinetic_nested", "kinetic_shifted", "nested"]
+    return op, row
+
+
+@pytest.mark.parametrize(("free", "compact"), [(True, False), (False, False), (False, True)])
+def test_moment_selection_and_order_of_blocking_errors(free, compact):
+    op, row = _with_moments(free=free, compact=compact)
+    expected = ["quadrature"] if free else []
+    assert verify_cell_history(op, row, free=free, compact=compact) == expected
+    for value in (False, 1, None):
+        with pytest.raises(ValueError):
+            verify_cell_history(dict(op, cell_moments=value), row, free=free, compact=compact)
+    del op["cell_moments"]
+    with pytest.raises(ValueError):
+        verify_cell_history(op, row, free=free, compact=compact)
+
+
+@pytest.mark.parametrize("kind", ["early", "rings", "summary", "peak", "lower", "count", "hidden",
+                                  "height", "positive", "kinetic", "incomplete", "nan", "bool", "order"])
+def test_moment_corruption_between_levels(kind):
+    op, row = _with_moments()
+    entry = row["cell"]["history"][0]
+    m = entry["moments"]
+    if kind == "early":
+        del entry["moments"]
+    elif kind == "rings":
+        m["m2"]["rings"][1] = -.1
+    elif kind == "summary":
+        m["m1"]["contour"] = .1
+    elif kind == "peak":
+        m["m1"]["peak"]["k"] = 2
+    elif kind == "lower":
+        m["edge"]["peak"]["value"] = .00001
+    elif kind == "count":
+        m["m2"]["guard_rings"].append(0.)
+    elif kind == "hidden":
+        entry["failures"].remove("edge_risk")
+    elif kind == "height":
+        m["edge"]["low_height"] = .01
+    elif kind == "positive":
+        m["edge"]["high_height"] = 0.
+    elif kind == "kinetic":
+        m["nested"]["P2"] = .001
+    elif kind == "incomplete":
+        del m["shifted"]["L2"]
+    elif kind == "nan":
+        m["m2"]["kinetic"] = float("nan")
+    elif kind == "bool":
+        m["m2"]["peak"]["e"] = True
+    else:
+        entry["failures"].reverse()
+    with pytest.raises(ValueError):
+        verify_cell_history(op, row, free=False, compact=False)

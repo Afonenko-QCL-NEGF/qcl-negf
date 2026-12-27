@@ -14,6 +14,7 @@ from .modular_green import (
     _fft_work,
     _geometry,
     _layout,
+    _selection,
 )
 
 
@@ -45,56 +46,32 @@ def _diagonal_sources(files, rings):
     return True
 
 
-def _plan(t, files, samples, count, max_bytes, max_work, moments=None):
-    a, op = t["axes"], t["operator"]
-    _require(t["model"]["id"] in ("E0", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10")
-             and op["dispersion"] == "causal" and math.isfinite(a["step"]) and a["step"] > 0,
-             "modular cell Green causal BDD model")
-    # При автоматическом отборе один раз ищем максимум двух швов
-    # и ближайший к μ узел. Резервируем стоимость до чтения.
-    search = 4*a["ne"]*a["nk"] + 3*a["ne"] if samples is None else 0
-    _require(type(max_work) is int and max_work > search, "modular cell Green selection work budget")
-    layout = _layout(t, files, samples, max_bytes, max_work-search, "adaptive", defer_fft=True)
-    _moment_arrays(moments, files["L"].shape)
+def _estimate(a, layout, count, max_bytes, search, channels, scan_rings, diagonal):
     points, classes, pad, size, blocks, longest, fixed, column, work = layout
     nz, ne = a["nz"], a["ne"]
     # Обе кинетики, сборка блоков и накопление остаются полными.
     work += 4*len(points)*nz**3 + (blocks+16*len(points))*nz**2
     work = count*work + search
-    if moments is not None:
-        work += len(points)*(count*(12*nz*nz+8)+24*nz*nz)
+    if channels:
+        work += channels*len(points)*(count*(12*nz*nz+8)+24*nz*nz)
     # Один класс в памяти. Помимо общих рабочих массивов нужны
     # накопители с поправками, срезы Σ всех фаз пакета и их поверхности.
     fixed += 64*count + 16*len(points)*(12*nz**2+32*nz+32)
     phase = 16*((longest+32)*nz**2 + 24*len(points)+32*nz)
-    if moments is not None:
-        fixed += 16*len(points)*8*nz*nz
+    if channels:
+        # У каждой кинетики собственные M1 и M2 и поправки к ним.
+        fixed += 16*len(points)*channels*8*nz*nz
         phase += 16*(nz*nz+6)
     room = max_bytes-fixed-column
     _require(room >= phase, "modular cell Green memory budget")
 
-    def dispersion(diagonal):
-        pairs = nz if diagonal else nz*(nz+1)//2
-        # У диагонали два чтения одной пары в эрмитовой полусумме.
-        width = 4*ne*(2*nz if diagonal else nz*nz)
-        return count*len(classes)*(_fft_work(size, pairs)+width)
-
-    diagonal = False
-    scan = 0
-    # В плане только по размерам сохраняем полную цену. Ковариация D
-    # даёт повод проверить данные, сама по себе она не доказывает нули.
-    if t["model"].get("covariance") == "D" and all(
-            isinstance(files[name], np.ndarray) and files[name].dtype == np.complex128
-            for name in ("used_n", "used_p")):
-        rings = {k for k, _, _ in classes}
-        # Один проход по n,p и по их диагоналям, включая Re и Im.
-        scan = 4*len(rings)*ne*nz*(nz+1)
-        _require(work+scan+dispersion(True) <= max_work, "modular cell Green work budget")
-        diagonal = _diagonal_sources(files, rings)
-    work += scan + dispersion(diagonal)
-    _require(work <= max_work, "modular cell Green work budget")
-    phases = min(count, 32, max(1, room//(2*phase)))
+    # При делении сохраняем консервативную цену проверки n,p в каждой
+    # порции, даже если исходные кольца у двух порций общие.
+    scan = 4*len({k for k, _, _ in classes})*ne*nz*(nz+1) if scan_rings else 0
     pairs = nz if diagonal else nz*(nz+1)//2
+    width = 4*ne*(2*nz if diagonal else nz*nz)
+    work += scan + count*len(classes)*(_fft_work(size, pairs)+width)
+    phases = min(count, 32, max(1, room//(2*phase)))
     batch = min(64, pairs, (max_bytes-fixed-phases*phase)//column)
     cost = {"phase_batch": phases, "column_batch": batch, "estimated_bytes": fixed+phases*phase+batch*column,
             "estimated_work": work, "blocks_solved": count*blocks, "diagonal_dispersion": diagonal,
@@ -102,7 +79,83 @@ def _plan(t, files, samples, count, max_bytes, max_work, moments=None):
     return points, classes, pad, size, cost
 
 
-def _accumulate(acc, response, links, weights, nodes=None):
+def _combine(points, singles, nz, periods):
+    """Объединить уже проверенные классы без повторного чтения массивов."""
+    classes = {}
+    for point in points:
+        for key, cuts in singles[point][1].items():
+            classes.setdefault(key, {}).update(cuts)
+    # Память рабочего класса зависит от наибольшей длины, число блоков
+    # дополнительно зависит от расстояния между крайними срезами.
+    _, _, pad, size, _, longest, fixed, column, _ = max(
+        (singles[p] for p in points), key=lambda layout: layout[5])
+    blocks = sum(n+periods-2+max(cuts)-min(cuts)+len(cuts) for (_, _, n), cuts in classes.items())
+    return points, classes, pad, size, blocks, longest, fixed, column, blocks*nz**3
+
+
+def _plans(t, files, samples, count, max_bytes, max_work, moments, grouped):
+    a, op = t["axes"], t["operator"]
+    _require(t["model"]["id"] in ("E0", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10")
+             and op["dispersion"] == "causal" and math.isfinite(a["step"]) and a["step"] > 0,
+             "modular cell Green causal BDD model")
+    search = 4*a["ne"]*a["nk"] + 3*a["ne"] if samples is None else 0
+    _require(type(max_work) is int and max_work > search, "modular cell Green selection work budget")
+    if grouped:
+        _require(samples is not None, "modular cell Green explicit samples")
+        points = _selection(t, files, samples)
+        singles = {p: _layout(t, files, [p], max_bytes, max_work, "adaptive", defer_fft=True) for p in points}
+        layout = _combine(points, singles, a["nz"], op["periods"])
+    else:
+        layout = _layout(t, files, samples, max_bytes, max_work-search, "adaptive", defer_fft=True)
+        points = layout[0]
+    channels = len(_moment_arrays(moments, files["L"].shape))//2
+    # В плане только по размерам сохраняем полную цену. Ковариация D
+    # даёт повод проверить данные, сама по себе она не доказывает нули.
+    probe = t["model"].get("covariance") == "D" and all(
+        isinstance(files[name], np.ndarray) and files[name].dtype == np.complex128
+        for name in ("used_n", "used_p"))
+
+    def price(part, diagonal):
+        return _estimate(a, part, count, max_bytes, search, channels, probe, diagonal)
+
+    def work(plan):
+        return plan[-1]["estimated_work"]
+
+    # До просмотра инжекций проверяем, что даже при точных нулях
+    # обязательный объём работы не превышает лимит отдельного вызова.
+    if work(price(layout, probe)) > max_work:
+        _require(grouped and all(work(price(s, probe)) <= max_work for s in singles.values()),
+                 "modular cell Green work budget")
+    diagonal = probe and _diagonal_sources(files, {k for _, k in points})
+    whole = price(layout, diagonal)
+    if work(whole) <= max_work:
+        return whole, [whole]
+    _require(grouped, "modular cell Green work budget")
+
+    # Соседними делаем срезы одной и той же цепи. Для ≤8 позиций
+    # перебираем границы порций до решения. Сначала минимизируем число
+    # вызовов, при равенстве — суммарную стоимость повторных проходов.
+    stride = abs(t["shift"]) or a["ne"]
+    ordered = sorted(points, key=lambda p: (p[1], p[0] % stride, p[0]))
+    best = [(0, 0, [])]
+    for stop in range(1, len(points)+1):
+        options = []
+        for start in range(stop):
+            part = _combine(ordered[start:stop], singles, a["nz"], op["periods"])
+            plan = price(part, diagonal)
+            if work(plan) <= max_work:
+                n, total, plans = best[start]
+                options.append((n+1, total+work(plan), plans+[plan]))
+        _require(options, "modular cell Green work budget")
+        best.append(min(options, key=lambda item: item[:2]))
+    return whole, best[-1][2]
+
+
+def _plan(t, files, samples, count, max_bytes, max_work, moments=None):
+    return _plans(t, files, samples, count, max_bytes, max_work, moments, False)[0]
+
+
+def _accumulate(acc, response, links, weights, nodes=None, *, split=False):
     """Суммировать в порядке узлов с поправкой на потерю малых слагаемых."""
     face = np.empty((len(weights), len(links)+2))
     face[:, 0], face[:, -1] = response["left"], response["right"]
@@ -121,10 +174,12 @@ def _accumulate(acc, response, links, weights, nodes=None):
         add(name, response[name], weights)
     add("face_current", face, weights)
     if nodes is not None:
-        kinetic = response["L"]+response["P"]
         phase = 2*nodes
-        add("real_m1", kinetic, weights*phase)
-        add("real_m2", kinetic, weights*phase**2)
+        w1, w2 = weights*phase, weights*phase**2
+        for name in ("L", "P") if split else ("m",):
+            kinetic = response[name] if split else response["L"]+response["P"]
+            add(f"real_{name}1", kinetic, w1)
+            add(f"real_{name}2", kinetic, w2)
 
 
 def _result(t, files, e, k, acc, moments=None):
@@ -140,7 +195,7 @@ def _result(t, files, e, k, acc, moments=None):
     row["errors"]["internal"] = error
     a = t["axes"]
     if moments is not None:
-        for name in ("real_m1", "real_m2"):
+        for name in (key for key in moments if key.startswith("real_")):
             value = (a["step"]/(2*np.pi))*acc[name][0]
             row["errors"][name] = _moment_error(moments, name, e, k, value)
     scale = a["spin"]*a["wk"][k]*a["step"]*a["current_scale"]/(2*np.pi)
@@ -153,16 +208,22 @@ def verify_cell_green(t, files, nodes, weights, samples=None, *, moments=None, m
 
     Фазы смещают энергию в обращении цепи и в интеграле Коши. В обеих
     кинетиках инжекции остаются постоянными в своей ячейке даже при V=0.
-    При наличии moments оба момента L+P на шкале t=2φ включают dE/(2π).
+    При наличии moments оба момента на шкале t=2φ включают dE/(2π).
+    Старый формат хранит L+P, новый проверяет L и P по отдельности.
     Проверяется применение квадратуры. Полнота её узлов требует отдельного
     контроля. Бюджет памяти не включает отображённые файлы точки.
     При ковариации D проверяем обе инжекции до сокращения числа БПФ.
     source_scan_work учитывается один раз за все фазы и классы кольца.
     """
     x, w = _rule(nodes, weights, max_bytes)
-    points, classes, pad, size, cost = _plan(t, files, samples, len(x), max_bytes, max_work, moments)
-    geometry = _geometry(t, files)
+    plan = _plan(t, files, samples, len(x), max_bytes, max_work, moments)
+    return _run(t, files, x, w, moments, _geometry(t, files), plan)
+
+
+def _run(t, files, x, w, moments, geometry, plan):
+    points, classes, pad, size, cost = plan
     phases, batch = cost["phase_batch"], cost["column_batch"]
+    split = moments is not None and "real_L1" in moments
     checked = {}
     for key, cuts in classes.items():
         k, origin, count = key
@@ -172,7 +233,8 @@ def verify_cell_green(t, files, nodes, weights, samples=None, *, moments=None, m
             results = _class_response(t, files, geometry, key, cuts, pad, size, batch,
                                       phases=x[part], diagonal_sigma=cost["diagonal_dispersion"])
             for e, offset, response in results:
-                _accumulate(sums[e], response, geometry[1], w[part], x[part] if moments is not None else None)
+                _accumulate(sums[e], response, geometry[1], w[part],
+                            x[part] if moments is not None else None, split=split)
                 if start+phases >= len(x):
                     row = _result(t, files, e, k, sums[e], moments)
                     checked[e, k] = dict(row, origin=origin, offset=offset,
@@ -181,3 +243,38 @@ def verify_cell_green(t, files, nodes, weights, samples=None, *, moments=None, m
                 max_error=max(max(row["errors"].values()) for row in checked.values()),
                 dispersion="causal", quadrature="adaptive", node_count=len(x), weight_sum=math.fsum(w),
                 coverage_verified=False, **cost)
+
+
+def verify_cell_green_groups(t, files, nodes, weights, samples, *, moments,
+                             max_bytes=128*2**20, max_work=2**32):
+    """Проверить все заданные срезы порциями с явным лимитом на каждую.
+
+    Сначала проверяется общий план. При избытке работы делятся только
+    позиции выборки. Каждый срез проходит все фазы в исходном порядке.
+    Полнота списка проверенных позиций не означает полноты спектра.
+    """
+    _require(type(max_work) is int and 0 < max_work <= 2**32, "modular cell Green group work budget")
+    x, w = _rule(nodes, weights, max_bytes)
+    whole, plans = _plans(t, files, samples, len(x), max_bytes, max_work, moments, True)
+    points = whole[0]
+    positions = [[points.index(p) for p in plan[0]] for plan in plans]
+    _require(sorted(i for part in positions for i in part) == list(range(len(points))),
+             "modular cell Green group coverage")
+    geometry = _geometry(t, files)
+    rows = [None]*len(points)
+    batches = []
+    for plan, indices in zip(plans, positions, strict=True):
+        result = _run(t, files, x, w, moments, geometry, plan)
+        for i, row in zip(indices, result["samples"], strict=True):
+            _require((row["e"], row["k"]) == points[i], "modular cell Green group position")
+            rows[i] = row
+        batches.append({**plan[-1], "positions": indices, "max_error": result["max_error"]})
+    return {"status": "checked", "index_base": 0, "limit": _LIMIT, "samples": rows,
+            "max_error": max(part["max_error"] for part in batches),
+            "dispersion": "causal", "quadrature": "adaptive", "node_count": len(x), "weight_sum": math.fsum(w),
+            "coverage_verified": False, "sample_coverage_verified": True,
+            "work_limit_per_batch": max_work, "batches": batches,
+            "unsplit_estimated_work": whole[-1]["estimated_work"],
+            "estimated_work": sum(part["estimated_work"] for part in batches),
+            "estimated_bytes": max(part["estimated_bytes"] for part in batches),
+            "blocks_solved": sum(part["blocks_solved"] for part in batches)}

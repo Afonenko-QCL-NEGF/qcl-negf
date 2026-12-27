@@ -11,16 +11,19 @@ from .modular_green import _LIMIT, _geometry, _selection
 
 
 def _moment_arrays(moments, shape):
-    """Моменты дуг и вещественной меры используют одинаковые оси."""
+    """Моменты дуг и одна общая либо две раздельные вещественные меры."""
     if moments is None:
-        return
-    names = {f"{rule}_m{j}" for rule in ("low", "high", "real") for j in (1, 2)}
-    _require(isinstance(moments, dict) and moments.keys() == names | {"low_edge", "high_edge"},
+        return ()
+    arcs = {"low_m1", "low_m2", "high_m1", "high_m2", "low_edge", "high_edge"}
+    common = ("real_m1", "real_m2")
+    split = ("real_L1", "real_L2", "real_P1", "real_P2")
+    _require(isinstance(moments, dict) and moments.keys() in (arcs.union(common), arcs.union(split)),
              "modular cell moment file set")
     for key, x in moments.items():
-        dtype, dims = (complex, shape) if key in names else (float, shape[2:])
+        dtype, dims = (float, shape[2:]) if key.endswith("_edge") else (complex, shape)
         _require(isinstance(x, np.ndarray) and x.dtype == np.dtype(dtype) and x.shape == dims,
                  "modular cell moment axes or type "+key)
+    return common if "real_m1" in moments else split
 
 
 def _moment_error(moments, key, e, k, measured):
@@ -308,6 +311,7 @@ def verify_cell_contour(t, files, low, high, samples=None, *, moments=None, max_
     Индексы с нуля. По умолчанию выбираются наибольшая местная ошибка
     массы двух кинетик и соседняя ячейка. При наличии moments проверяются
     первые два момента на общей шкале t=2φ и сумма двух краевых откликов.
+    Моменты L и P на вещественной оси проверяет verify_cell_green.
     В память не входят отображённые файлы. Согласие на этих дугах не
     устанавливает полноту покрытия.
     """

@@ -67,7 +67,36 @@ def _agree(values, compact):
             and values.get("current", 0.) <= .05 and max(values.get("power", 0.), values.get("channel", 0.)) <= 5.e-5)
 
 
-def _history(cell, compact, limit, order):
+def _moment_gates(m, axes):
+    from .modular_cell_moments import validate_moment_summary
+
+    ne, nk = axes["ne"], axes["nk"]
+    validate_moment_summary(m, ne, nk)
+    gates = []
+    for j, name in enumerate(("m1", "m2", "edge"), 1):
+        row = m[name]
+        peak, rings = row["peak"], row["rings"]
+        _require(peak["value"] <= rings[peak["k"]-1] and max(rings) <= ne*peak["value"]*(1+4*ne*_EPS),
+                 "modular cell moment peak bound")
+        if name == "edge":
+            _require(row["risk"] == max(rings) and row["low_height"] > row["high_height"] > 0.,
+                     "modular cell moment edge consistency")
+            if row["risk"] > 1.e-3:
+                gates.append("edge_risk")
+        else:
+            _require(row["kinetic"] == max(rings) and row["contour"] == max(row["guard_rings"]),
+                     "modular cell moment ring consistency")
+            if row["contour"] > 1.e-5:
+                gates.append("contour_m"+str(j))
+            if row["contour"]+row["kinetic"] > 1.e-3:
+                gates.append("moment_"+str(j))
+    for label in ("nested", "shifted"):
+        if max(m[label].values()) > 1.e-3:
+            gates.append("kinetic_"+label)
+    return gates
+
+
+def _history(cell, compact, limit, order, *, axes=None):
     level, guard, history = cell["level"], cell["guard"], cell["history"]
     _require(_integer(level, 2) and level <= limit and cell["compact"] is compact
              and cell["coverage_verified"] is False and type(history) is list and len(history) == level-1,
@@ -79,9 +108,14 @@ def _history(cell, compact, limit, order):
         # Центр уже вычислен. Новая сумма Фейера требует 2^j−2
         # откликов, обе независимые половины Гаусса вместе ещё 2^j.
         count += (1 << (j+1))-2
-        _fields(entry, {"level", "count", "change", "shifted", "mass", "failures"}, "level fields")
+        expected = {"level", "count", "change", "shifted", "mass", "failures"}
+        if axes is not None:
+            expected.add("moments")
+        _fields(entry, expected, "level fields")
         _require(identical(entry["level"], j) and identical(entry["count"], count), "modular cell level count")
         failed = permanent+_mass(entry["mass"], compact, guard["guard_error"])
+        if axes is not None:
+            failed.extend(_moment_gates(entry["moments"], axes))
         for key, name in (("change", "nested"), ("shifted", "shifted")):
             if not _agree(entry[key], compact):
                 failed.append(name)
@@ -198,7 +232,12 @@ def verify_cell_history(operator, row, *, free, compact):
                  and not (free and compact), "modular cell operator")
         cell = row["cell"]
         _fields(cell, _WITNESS | _FREE if free else _WITNESS, "witness fields")
-        _history(cell, compact, level, order)
+        axes = None
+        if "cell_moments" in operator:
+            _require(operator["cell_moments"] is True and type(operator.get("axes")) is dict,
+                     "modular cell moment selection")
+            axes = operator["axes"]
+        _history(cell, compact, level, order, axes=axes)
         if "axes" in operator:
             _bounds(operator["axes"], cell)
         if not free:

@@ -88,3 +88,28 @@ def test_adaptive_directory_is_required_and_cannot_be_relabelled(tmp_path):
     (tmp_path/"cell").mkdir()
     with pytest.raises(ValueError, match="unexpected"):
         verify_cells(tmp_path, {}, {}, 1, None)
+
+
+@pytest.mark.parametrize("kind", ["memory", "disk", "switch", "missing", "extra"])
+def test_moments_consume_memory_and_disk_on_every_saved_step(kind):
+    t = _plan()
+    t["operator"]["cell_moments"] = True
+    nbytes = 28*1440+32*10+128*2*3+16*9
+    cell = t["plan"]["cell"]
+    cell.update(cell_moments=True, extra_bytes=cell["extra_bytes"]+nbytes, moment_bytes=nbytes)
+    need = cell["extra_bytes"]+32000
+    t["plan"]["required_bytes"] = need
+    t["environment"].update(required_memory_bytes=need, required_disk_bytes=2*(24*1440+16*10+2**14))
+    verify_cell_plan(t)
+    if kind == "memory":
+        t["plan"]["required_bytes"] -= 1
+    elif kind == "disk":
+        t["environment"]["required_disk_bytes"] -= 1
+    elif kind == "switch":
+        t["operator"]["cell_moments"] = 1
+    elif kind == "missing":
+        del cell["moment_bytes"]
+    else:
+        cell["extra_bytes"] -= 1
+    with pytest.raises(ValueError):
+        verify_cell_plan(t)

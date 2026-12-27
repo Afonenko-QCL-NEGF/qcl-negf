@@ -43,7 +43,7 @@ def _options(t):
              and req.get("accelerator", "none") == it.get("accelerator", "none") == "none"
              and req.get("prepare", "none") == it["prepare"] != "transfer_newton"
              and req.get("offset", False) is False and identical(req.get("mass_order", 0), 0)
-             and not {"cell_level", "guard_order", "cell_rule"}.intersection(req)
+             and not {"cell_level", "guard_order", "cell_rule", "cell_moments"}.intersection(req)
              and not {"cell_files", "newton", "offset", "mass"}.intersection(t) and "cell" not in plan,
              "modular incompatible radial options")
     return opts
