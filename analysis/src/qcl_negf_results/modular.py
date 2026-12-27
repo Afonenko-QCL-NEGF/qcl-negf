@@ -17,6 +17,7 @@ from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_matsubara import _bdd
 from .modular_authors import author_chain
+from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_history import history
 from .modular_kernels import read_kernels
 from .modular_observables import metric_header, projector, replay
@@ -92,6 +93,7 @@ def _inputs(card, t):
              and request["schema"] == "qcl-modular-input/v1" and identical(request["shift"], t["shift"])
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
+    _require("start_fraction" not in request or "request" in t, "modular fill_start request")
     _require("request" not in t or identical(t["request"], request), "modular request")
     base = card.parent/request["base"]
     data, _, cfg = _card(base)
@@ -198,6 +200,7 @@ def _mass(root, t, files):
 def _restart(root, prior, t):
     _require(("previous_sha256" in t) == (prior is not None), "modular restart presence")
     if prior is None:
+        verify_fill_start(root, t)
         return None
     _require(root.resolve() != prior.resolve(), "modular restart directory")
     old, digest = _summary(prior)
@@ -219,6 +222,8 @@ def _restart(root, prior, t):
     parent_files = _arrays(prior, old)
     history(old, parent_files)
     _mass(prior, old, parent_files)
+    parent_fill = verify_fill_start(prior, old)
+    fill = verify_fill_start(root, t, source=(old, parent_files))
     del parent_files
     _saved_free(prior, old, parent=True)
     projector(old)
@@ -226,21 +231,25 @@ def _restart(root, prior, t):
         read_kernels(prior, old)
         if "kernel_witness" in t:
             _require(identical(old["kernel_witness"], t["kernel_witness"]), "modular restart kernels")
-    # Без промежуточных шагов три входных файла обязаны совпасть с выбранной стороной предка.
+    # Без подготовки и изменения заполнения три входных файла совпадают с выбранной стороной предка.
     mode = t.get("restart_mode")
-    direct = mode is not None and not t["preparation"] and (len(t["checks"]) == 1 or "free_files" in t)
-    first = t["free_files"][0] if t.get("free_files") else t["mode_files"]
-    if direct:
+    first, direct = first_saved_input(t)
+    if direct and fill is None:
         _require(identical(old["mu"], t["mu"]), "modular restart mu")
         for key in ("n", "p", "U"):
             _require(identical(old["mode_files"][mode+"_"+key], first["used_"+key]),
                      "modular restart "+mode+" "+key)
     matches = {key: identical(old["mode_files"]["fresh_"+key], first["used_"+key])
                for key in ("n", "p", "U")}
-    return dict(summary_sha256=digest, seal_sha256=old["seal_sha256"],
-                previous_shift=old["shift"], same_bias=old["shift"] == t["shift"],
-                mode=mode, input_verified=direct, fresh_matches_input=matches,
-                kernel_files_checked="kernel_witness" in old)
+    report = dict(summary_sha256=digest, seal_sha256=old["seal_sha256"],
+                  previous_shift=old["shift"], same_bias=old["shift"] == t["shift"],
+                  mode=mode, input_verified=direct or fill is not None, fresh_matches_input=matches,
+                  kernel_files_checked="kernel_witness" in old)
+    if fill is not None:
+        report["fill_start"] = fill
+    if parent_fill is not None:
+        report["parent_fill_start"] = parent_fill
+    return report
 
 
 def _read(card, root, prior, *, green=False, offset=False):
@@ -286,8 +295,15 @@ def _read(card, root, prior, *, green=False, offset=False):
         result["unverified"].append("offset_replay")
     if authors["status"] != "checked":
         result["unverified"].append("author_chain")
-    if restart is not None and not restart["input_verified"]:
-        result["unverified"].append("initial_restart_state")
+    if restart is not None:
+        if not restart["input_verified"]:
+            result["unverified"].append("initial_restart_state")
+        if "parent_fill_start" in restart:
+            result["unverified"].append("parent_fill_start_source")
+        for key in ("fill_start", "parent_fill_start"):
+            fill = restart.get(key)
+            if fill and not fill["first_free_verified"] and not fill["first_free_after_preparation"]:
+                result["unverified"].append(key+"_first_free")
     if steps["status"] == "checked":
         result["unverified"].remove("free_tail")
         if "free_files" in t:
