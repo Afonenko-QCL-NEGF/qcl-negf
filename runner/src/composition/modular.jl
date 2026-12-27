@@ -9,6 +9,7 @@ include("modular_cell_panels.jl")
 include("modular_inertia.jl")
 include("modular_radial.jl")
 include("modular_offgrid.jl")
+include("modular_resolved_la.jl")
 include("modular_fill_start.jl")
 include("modular_group_start.jl")
 include("modular_phase.jl")
@@ -30,6 +31,7 @@ function _modular_report(request,admission)
         hasproperty(iteration,:cell_moments) && (operator = (;operator...,iteration.cell_moments))
     end
     haskey(r,"offgrid") && (operator=(;operator...,offgrid=r["offgrid"]))
+    haskey(r,"la_sampling") && (operator=(;operator...,la_sampling=r["la_sampling"]))
     radial = _modular_radial_options(r)
     isnothing(radial) || (operator = (;operator...,radial...))
     return _equilibrium_plain((;schema="qcl-modular/v1",process="checked",physical_validation="pending",
@@ -64,7 +66,9 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     (;p,n,s,g,profiles) = point
     t = time()
     base = LinkedCore.linked_modular_problem(p,n,s,g,profiles,model;options...,max_bytes)
-    q = hasproperty(plan,:offgrid) ? LinkedCore.linked_modular_offgrid(base,plan.offgrid.factor) : base
+    inherited = hasproperty(plan,:offgrid) ? LinkedCore.linked_modular_offgrid(base,plan.offgrid.factor) : base
+    resolved = hasproperty(plan,:la_sampling)
+    q = resolved ? LinkedCore.linked_modular_resolved_la(inherited,p;options.la_options) : inherited
     axes = _modular_axes!(report,q,plan)
     start = if isnothing(parent)
         LinkedCore.linked_modular_seed(q;width=request.width_meV/(1000s.E₀_eV))
@@ -74,6 +78,12 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     mkpath(dirname(directory))
     mkdir(directory)
     report["kernel_witness"] = _modular_kernel_witness(directory,q.op)
+    if resolved
+        old = _modular_kernel_witness(mkdir(joinpath(directory,"inherited")),inherited.op)
+        isnothing(parent) || isequal(parent.t["inherited_kernels"],old) ||
+            throw(ArgumentError("inherited modular kernels differ on restart"))
+        report["inherited_kernels"] = old
+    end
     if !isnothing(parent)
         report["kernel_witness"]==parent.t["kernel_witness"] ||
             throw(ArgumentError("modular kernels differ on restart"))
@@ -120,7 +130,11 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     end
     report["groups"] = _equilibrium_plain(LinkedCore.linked_modular_groups(q,stats.value.result))
     if hasproperty(plan,:offgrid)
-        witness = @timed LinkedCore.linked_modular_offgrid_control(base,q,stats.value.result)
+        witness = @timed if resolved
+            LinkedCore.linked_modular_resolved_control(base,inherited,q,stats.value.result)
+        else
+            LinkedCore.linked_modular_offgrid_control(base,q,stats.value.result)
+        end
         _modular_save_offgrid!(directory,report,witness.value,plan)
         report["offgrid_resources"] = _equilibrium_plain((;seconds=witness.time,bytes=witness.bytes,
             compile_seconds=witness.compile_time,gc_seconds=witness.gctime))
@@ -176,6 +190,10 @@ end
 сохраняются интегралы по половинам колец. Правило, порядок, пределы
 числа узлов и ранга и выбор контроля инерции при рестарте сохраняются.
 Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
+На БДД M5 и M8 при дроблении на 3 или 5 частей `la_sampling="resolved"`
+пересобирает акустические переходы на шаге подузлов. Исходная дискретизация
+и её перенос сохраняются для сравнения с подстановкой новой LA на той же паре.
+Для смены оператора нужен новый старт. Обычный рестарт требует прежний выбор.
 В поле на M3…M8 `phase_power=true` на свободном шаге сравнивает порядок
 усреднения мощности. При рестарте `from=:fresh` на прежнем поле
 `phase_start="resolved"` сохраняет обе инжекции. Варианты `"mean"`,

@@ -1,7 +1,7 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
     "accelerator","mass_order","mass_near","start_fraction","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments",
-    "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid","phase_power","phase_start")
+    "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid","phase_power","phase_start","la_sampling")
 
 function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,quadrature,check_pairs,shift)
     haskey(r,"group_start") || return nothing
@@ -117,6 +117,7 @@ function _modular_request(card)
     group_start = _modular_group_options(r,model,backend,dispersion,accelerator,prepare,
         quadrature,check_pairs,shift)
     _modular_phase_options(r,model)
+    _modular_la_sampling(r,model)
     base = abspath(dirname(card),r["base"])
     islink(base) && throw(ArgumentError("unexpected base symlink"))
     input = _equilibrium_card(base)
@@ -298,6 +299,13 @@ function _modular_admission(request,output)
         disk += data
         data<=typemax(Int) || throw(ArgumentError("group start exceeds address space"))
         plan = (;plan...,group_start=(;extra_bytes,disk_bytes=Int(data)))
+    end
+    if haskey(request.r,"la_sampling")
+        cost = LinkedCore.linked_modular_resolved_la_plan(plan,model,p,s,g;
+            options.la_options,options.workers,max_bytes)
+        memory += cost.extra_bytes
+        disk += record+big(cost.disk_bytes)
+        plan = (;plan...,la_sampling=cost)
     end
     if haskey(request.r,"phase_power")
         cost = LinkedCore.linked_modular_phase_plan(plan.nz,plan.ne,plan.nk,plan.offgrid.factor)

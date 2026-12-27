@@ -9,7 +9,8 @@ function _modular_save_offgrid!(directory,t,control,plan)
     root = mkdir(joinpath(directory,"offgrid"))
     files = Dict{String,Any}()
     measurements = Dict{String,Any}()
-    for key in (:centres,:transfer)
+    names = hasproperty(plan,:la_sampling) ? (:centres,:transfer,:rebuilt) : (:centres,:transfer)
+    for key in names
         name = String(key)
         r = control[key]
         dims = key===:centres ? (;plan.nz,ne=plan.offgrid.ne,plan.nk) : plan
@@ -51,7 +52,7 @@ function _modular_offgrid_check_grid(t,plan)
         isfinite(actual) && abs(actual-value)<=128eps(Float64)*max(1.,abs(value)) ||
             throw(ArgumentError("changed offgrid energy axis"))
     end
-    for (name,kernel) in t["kernel_witness"]
+    for (name,kernel) in get(t,"inherited_kernels",t["kernel_witness"])
         shifts = name=="LO" ? [s*base["lo_steps"]] :
             name=="acoustic" && t["model"]["la"]=="inelastic_paired" ?
             [s*j for j in 0:base["acoustic"]["shifts"]] : [0]
@@ -80,6 +81,7 @@ function _modular_check_offgrid_records(directory,t,plan)
         all(k->haskey(t,k)==enabled,("offgrid","offgrid_files","offgrid_controls","offgrid_resources")) &&
         ispath(root)==enabled && !islink(root) ||
         throw(ArgumentError("incorrect offgrid witness set"))
+    resolved = _modular_check_la_sampling(directory,t,plan)
     enabled || return nothing
     op["quadrature"]==get(req,"quadrature","centres")=="centres" &&
         it["prepare"]!="transfer_newton" && op["dispersion"]=="causal" &&
@@ -89,9 +91,10 @@ function _modular_check_offgrid_records(directory,t,plan)
         throw(ArgumentError("incompatible offgrid checkpoint"))
     _modular_offgrid_check_grid(t,plan)
     files,controls = t["offgrid_files"],t["offgrid_controls"]
-    isdir(root) && keys(files)==keys(controls)==Set(["centres","transfer"])==Set(readdir(root)) ||
+    names = resolved ? ("centres","transfer","rebuilt") : ("centres","transfer")
+    isdir(root) && keys(files)==keys(controls)==Set(names)==Set(readdir(root)) ||
         throw(ArgumentError("missing offgrid controls"))
-    for name in ("centres","transfer")
+    for name in names
         path = joinpath(root,name)
         isdir(path) && !islink(path) && files[name]["used_U"]==t["mode_files"]["used_U"] &&
             keys(controls[name]["channels"])==keys(t["channels"]) &&
@@ -102,9 +105,10 @@ function _modular_check_offgrid_records(directory,t,plan)
         _modular_check_arrays(path,files[name],dims)
     end
     info = t["offgrid"]
-    keys(info)==Set(["integral","sources","dispersion"]) && 0<=info["dispersion"]<Inf ||
+    gaps = resolved ? ("integral","exchange","sources") : ("integral","sources")
+    keys(info)==Set(("dispersion",gaps...)) && 0<=info["dispersion"]<Inf ||
         throw(ArgumentError("invalid offgrid dispersion"))
-    for key in ("integral","sources")
+    for key in gaps
         r = info[key]
         keys(r)==Set(["number","profile","current","power","potential","G","L","P",
             "used_n","used_p","fresh_n","fresh_p"]) &&
