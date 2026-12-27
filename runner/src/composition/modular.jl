@@ -11,6 +11,7 @@ include("modular_radial.jl")
 include("modular_offgrid.jl")
 include("modular_fill_start.jl")
 include("modular_group_start.jl")
+include("modular_phase.jl")
 
 export run_modular
 
@@ -87,6 +88,8 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         root = mkdir(joinpath(directory,"group_start"))
         files = Dict(k=>_equilibrium_binary(root,k,start[Symbol(k)]) for k in ("n","p","U"))
         report["group_start"] = Dict("info"=>_equilibrium_plain(group.info),"files"=>files)
+    elseif haskey(request.r,"phase_start")
+        start = _modular_phase_start!(report,parent,q,start)
     end
     free_files,cell_files,radial_files = Any[],Any[],Any[]
     adaptive = hasproperty(iteration,:quadrature)
@@ -121,6 +124,9 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         _modular_save_offgrid!(directory,report,witness.value,plan)
         report["offgrid_resources"] = _equilibrium_plain((;seconds=witness.time,bytes=witness.bytes,
             compile_seconds=witness.compile_time,gc_seconds=witness.gctime))
+    end
+    if haskey(request.r,"phase_power")
+        report["phase_power"] = _equilibrium_plain(LinkedCore.linked_modular_phase_power(q,stats.value.result))
     end
     if request.offset
         report["offset"] = _equilibrium_plain(LinkedCore.linked_modular_offset(q,stats.value.result))
@@ -170,6 +176,11 @@ end
 сохраняются интегралы по половинам колец. Правило, порядок, пределы
 числа узлов и ранга и выбор контроля инерции при рестарте сохраняются.
 Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
+В поле на M3…M8 `phase_power=true` на свободном шаге сравнивает порядок
+усреднения мощности. При рестарте `from=:fresh` на прежнем поле
+`phase_start="resolved"` сохраняет обе инжекции. Варианты `"mean"`,
+`"mean_n"`, `"mean_p"` усредняют по ячейке обе или указанную инжекцию
+только при входе. Для нескольких шагов необходимо `save_free=true`.
 Сдвиг в карточке относится к исходному шагу, в результате — к дроблёному.
 Сохраняются прямой контроль на старых центрах и его перенос в новую меру.
 Для проверки спектра в поле по центрам выберите `mass_order` от 2 до 64.
@@ -202,6 +213,10 @@ function run_modular(card::AbstractString,directory::AbstractString;check::Bool=
         if haskey(request.r,"start_fraction") || !isnothing(request.group_start)
             !isnothing(parent) && from===:fresh && iszero(parent.t["shift"]) ||
                 throw(ArgumentError("start_fraction and group_start require fresh data from zero bias"))
+        end
+        if haskey(request.r,"phase_start")
+            !isnothing(parent) && from===:fresh && parent.t["shift"]===admission.plan.shift ||
+                throw(ArgumentError("phase_start requires fresh offgrid data at the same bias"))
         end
         check && return report
         return _modular_produce!(abspath(card),output,request,admission,report,parent,observe)
