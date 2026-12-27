@@ -103,6 +103,8 @@ function _modular_parent(directory,report,plan,from)
     _modular_check_newton(t)
     _modular_check_anderson(t)
     _modular_check_steps(directory,t,plan)
+    _modular_check_window(directory,t)
+    from===:history && _modular_window_link(t,report)
     _modular_check_cells(directory,t)
     _modular_check_radial(directory,t)
     _modular_check_offgrid(directory,t,plan)
@@ -117,12 +119,16 @@ end
 function _modular_resume(parent,axes)
     (;t,summary,digest,from,directory,shapes) = parent
     isequal(t["axes"],axes) || throw(ArgumentError("modular axes differ on restart"))
+    first_step = from===:history && t["iteration"]["free"]>1
+    files = first_step ? first(t["free_files"]) : t["mode_files"]
+    area = first_step ? joinpath(directory,"free_1") : directory
+    source = from===:history ? :used : from
     function load_array(suffix)
-        name = String(from)*"_"*suffix
+        name = String(source)*"_"*suffix
         T,dims = shapes[name]
-        file = joinpath(directory,name*".bin")
+        file = joinpath(area,name*".bin")
         a = read!(file,Array{T}(undef,dims))
-        bytes2hex(sha256(reinterpret(UInt8,vec(a))))==t["mode_files"][name]["sha256"] &&
+        bytes2hex(sha256(reinterpret(UInt8,vec(a))))==files[name]["sha256"] &&
             all(isfinite,a) || throw(ArgumentError("invalid restart data for $name"))
         return a
     end
@@ -131,7 +137,7 @@ function _modular_resume(parent,axes)
     return state
 end
 
-function _modular_save!(directory,report,out,plan)
+function _modular_save!(directory,report,out,plan;prefix=nothing)
     r = out.result
     (;used,fresh,data,profile,metrics,channels,window) = r
     used.mu==fresh.mu || error("mu changed during a free step")
@@ -139,6 +145,10 @@ function _modular_save!(directory,report,out,plan)
     merge!(report,_equilibrium_plain((;process="completed",mode_files=files,used.mu,
         metrics,channels,window,out.steps,out.tail,out.preparation,out.checks)))
     hasproperty(out,:newton) && (report["newton"]=_equilibrium_plain(out.newton))
+    if !isnothing(prefix)
+        report["preparation"] = vcat(prefix,report["preparation"])
+    end
+    _modular_check_window(directory,report)
     _modular_check_newton(report)
     _modular_check_anderson(report)
     _modular_check_radial(directory,report)

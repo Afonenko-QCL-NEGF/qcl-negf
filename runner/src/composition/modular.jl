@@ -1,5 +1,6 @@
 include("modular_input.jl")
 include("modular_anderson.jl")
+include("modular_history_window.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
 include("modular_cell_moments.jl")
@@ -91,7 +92,12 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         radial && push!(radial_files,_modular_write_radial(folder,i,r,plan))
     end
     save_step = request.save_free ? save : nothing
-    stats = @timed LinkedCore.linked_modular_iterate(q,start;iteration...,observe,save_step)
+    resume_history = _modular_resume_window(parent)
+    save_history = if haskey(request.r,"save_history")
+        w->_modular_write_window!(directory,report,w,parent)
+    end
+    stats = @timed LinkedCore.linked_modular_iterate(q,start;iteration...,observe,save_step,
+        resume_history,save_history)
     request.save_free && (report["free_files"]=free_files)
     if adaptive
         push!(cell_files,_modular_write_cell(directory,"",iteration.free,stats.value.result))
@@ -121,7 +127,8 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         _linked_file_digest(input.study)==point.witness["study_sha256"] &&
         (isnothing(parent) || _linked_file_digest(parent.summary)==parent.digest) ||
         throw(ArgumentError("modular input changed during execution"))
-    _modular_save!(directory,report,stats.value,plan)
+    prefix = isnothing(resume_history) ? nothing : parent.t["preparation"]
+    _modular_save!(directory,report,stats.value,plan;prefix)
     report["elapsed_seconds"] = time()-t
     report["maxrss_bytes"] = Int(Sys.maxrss())
     _equilibrium_publish(directory,report)
@@ -154,7 +161,13 @@ end
 При `history >= 2` варианты `anderson = "joint"` и `"joint_floor"`
 записывают нормы шести невязок. Вторая схема ограничивает вес уже
 малых поправок U, профиля и числа. Рестарт проверяет прошлую историю.
-Следующая подготовка начинает новое окно с выбранным методом.
+При `from=:used` и `from=:fresh` следующая подготовка начинает новое окно.
+Для точного продолжения подготовки на том же поле запишите
+`save_history=true` в обеих карточках и выберите `from=:history`.
+При нескольких свободных шагах требуется `save_free=true`.
+Задайте увеличенную суммарную длину подготовки. Уже выполненные
+свободные пробы входят в бюджет 1050, новая свободная серия начинается
+заново. Изменять физические параметры или метрику при переносе нельзя.
 """
 function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
         restart=nothing,from=:fresh,observe=identity)
@@ -162,8 +175,8 @@ function run_modular(card::AbstractString,directory::AbstractString;check::Bool=
         Base.ENDIAN_BOM==0x04030201 || throw(ArgumentError("little endian required"))
         output = abspath(directory)
         !ispath(output) && !islink(output) || throw(ArgumentError("modular requires a new output directory"))
-        from in (:fresh,:used) && (from===:fresh || !isnothing(restart)) ||
-            throw(ArgumentError("select used or fresh with a restart"))
+        from in (:fresh,:used,:history) && (from===:fresh || !isnothing(restart)) ||
+            throw(ArgumentError("select used, fresh or history with a restart"))
         request = _modular_request(abspath(card))
         admission = _modular_admission(request,output)
         report = _modular_report(request,admission)

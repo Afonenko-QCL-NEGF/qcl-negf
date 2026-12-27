@@ -1,5 +1,5 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
-    "phases","tails","history","anderson","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
+    "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
     "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule","cell_moments",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid")
 
@@ -84,6 +84,11 @@ function _modular_request(card)
         0<=steps<=1049 && 1<=free<=1050-steps && 0<=history<=24 &&
         finite(blend) && 0<blend<=1 && check_pairs isa Bool && finite(factor) && factor>0 ||
         throw(ArgumentError("incompatible modular geometry, preparation or free steps"))
+    if haskey(r,"save_history")
+        r["save_history"]===true && steps>=1 && history>=2 && prepare!==:transfer_newton &&
+            (free==1 || save_free) ||
+            throw(ArgumentError("save_history requires true, Anderson preparation without Newton and a saved first free step"))
+    end
     base = abspath(dirname(card),r["base"])
     islink(base) && throw(ArgumentError("unexpected base symlink"))
     input = _equilibrium_card(base)
@@ -152,6 +157,15 @@ function _modular_admission(request,output)
         disk += 2big(anderson.log_bytes)
         memory<=typemax(Int) || throw(ArgumentError("Anderson plan exceeds address space"))
         plan = (;plan...,anderson,required_bytes=Int(memory))
+    end
+    if haskey(request.r,"save_history")
+        compact = get(request.iteration,:accelerator,:none)===:diagonal
+        history_window = LinkedCore.linked_modular_window_plan(plan.nz,plan.ne,plan.nk,options.history,
+            request.iteration.steps,compact)
+        memory += history_window.extra_bytes
+        disk += history_window.disk_bytes
+        memory<=typemax(Int) || throw(ArgumentError("history window exceeds address space"))
+        plan = (;plan...,history_window,required_bytes=Int(memory))
     end
     if hasproperty(request.iteration,:quadrature)
         (;cell_level,guard_order,steps,free) = request.iteration

@@ -46,7 +46,8 @@ function _modular_anderson_row(state,row,i,m,nz)
     j = mix["joint"]
     metrics = row["metrics"]
     keys(mix)==Set(("peak","coeff","amount","clipped","joint")) &&
-        keys(j)==Set(("width","n","p","dU","profile","number","denominators","limited","ridge")) &&
+        setdiff(keys(j),("failure",))==Set(("width","n","p","dU","profile","number","denominators","limited","ridge")) &&
+        (!haskey(j,"failure") || j["failure"]===true) &&
         row["step"]===i && all(k->vec(j[k],m),("width","n","p")) &&
         all(k->vec(j[k],nz),("dU","profile")) && finite(j["number"]) &&
         vec(j["denominators"],6) && all(>=(0.),j["denominators"]) &&
@@ -60,6 +61,7 @@ function _modular_anderson_row(state,row,i,m,nz)
     columns = (j["width"],j["n"],j["p"])
     calculated = LinkedCore._modular_anderson_replay!(state,columns,d,i)
     calculated.denominators==j["denominators"] && calculated.limited==j["limited"] &&
+        get(calculated,:failure,false)===get(j,"failure",false) &&
         calculated.ridge==j["ridge"] && calculated.peak==mix["peak"] && calculated.coeff==mix["coeff"] ||
         throw(ArgumentError("changed Anderson normalization or coefficients at step $i"))
     return nothing
