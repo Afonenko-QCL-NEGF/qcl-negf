@@ -16,6 +16,7 @@ Runner запускает [QCLNEGF.jl](https://github.com/Afonenko-QCL-NEGF/QCLN
 | `compare-plans LEFT RIGHT` | Сопоставить параметры и реализации двух планов без решения уравнений |
 | `run-plan PLAN OUTPUT` | Выполнить план и записать результаты. Для одного расчёта добавить `--execution-id ID` |
 | `analyze RESULTS OUTPUT` | Создать отчёт по записанным данным |
+| `modular CARD.toml OUT [--check true] [--restart PREVIOUS] [--from used\|fresh]` | [Выбрать E0 или M1–M10](../docs/modular.md), подготовить состояние и сохранить свободные подстановки в нуле или поле |
 | `equilibrium CARD.toml OUT [--check true]` | Построить тепловое состояние на вещественной оси или [на частотах Мацубары](#равновесие-на-частотах-мацубары). Проверить свободные шаги. На вещественной оси можно указать `field_stride`, `field_steps` и продолжить в поле. С `--check true` вывести паспорт без решения и создания каталога |
 | `equilibrium-pair CARD.toml OUT [--check true]` | [Сопоставить поле БДД и повтор](#поле-бдд-и-повтор) из общей контрольной точки |
 | `equilibrium-causal-zero CARD OUTPUT` | [Собственный нуль и повтор прямого шага](#собственный-нуль-бдд) |

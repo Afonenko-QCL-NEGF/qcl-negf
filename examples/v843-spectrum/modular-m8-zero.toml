@@ -1,0 +1,17 @@
+schema = "qcl-modular-input/v1"
+base = "modular-140K.toml"
+model = "M8"
+shift = 0
+backend = "band"
+dispersion = "causal"
+phases = 17
+check_pairs = true
+prepare = "thermal"
+steps = 360
+free = 8
+blend = 0.55
+history = 10
+accelerator = "diagonal"
+save_free = true
+offset = true
+mass_order = 16

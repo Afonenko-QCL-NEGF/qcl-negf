@@ -1,0 +1,16 @@
+schema = "qcl-modular-input/v1"
+base = "modular-140K.toml"
+model = "M1"
+shift = 1
+backend = "band"
+dispersion = "causal"
+phases = 17
+check_pairs = true
+prepare = "transfer"
+steps = 1042
+free = 8
+blend = 0.55
+history = 10
+accelerator = "none"
+save_free = true
+offset = true

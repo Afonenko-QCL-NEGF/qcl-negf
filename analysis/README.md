@@ -154,7 +154,7 @@ uv run --project analysis --locked qcl-negf-results audit-free-tail TAIL.json
 
 ### Диагностическая точка модульного Solver
 
-Для [вариантов E0 и M1–M10](../research/program/modular27.md) передайте
+Для [вариантов E0 и M1–M10](../docs/modular.md) передайте
 карточку `qcl-modular-input/v1` и каталог результата `qcl-modular/v1`.
 
 ```bash
