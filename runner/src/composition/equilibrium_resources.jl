@@ -109,7 +109,7 @@ end
 
 # Разрешение устройства и осей уже покрыто первым допуском. До построения
 # базиса и любых ковариаций проверяем полный бюджет по фактическому шагу.
-function _equilibrium_la_admission!(input,point,destination;budget=nothing,causal=nothing)
+function _equilibrium_la_passport!(input,point;budget=nothing)
     (;p,n,s,g,witness) = point
     a = input.acoustic
     step,stride = LinkedCore._thermal_spacing(g.ε,scaled_value(p.ħωᴸᴼ,s,:energy))
@@ -130,6 +130,14 @@ function _equilibrium_la_admission!(input,point,destination;budget=nothing,causa
     0 < cutoff/step <= n.N_E-1 || throw(ArgumentError("LA cutoff outside represented energy band"))
     shifts = ceil(Int,cutoff/step)
     workers = min(_equilibrium_threads(budget),n.N_k)
+    witness["acoustic"] = _equilibrium_plain((;model="inelastic",elastic=false,
+        a...,workers,shifts,step,cutoff,kT,temperature_K=witness["lattice_K"]))
+    return (;a,workers,shifts,kT,stride)
+end
+
+function _equilibrium_la_admission!(input,point,destination;budget=nothing,causal=nothing)
+    (;p,n,s) = point
+    (;a,workers,shifts,kT,stride) = _equilibrium_la_passport!(input,point;budget)
     axes = (n.N_z,input.cfg["rank"],n.N_k,n.N_E,shifts)
     la_storage = LinkedCore.la_storage(axes...,workers)
     la_guard_storage = a.algorithm == "guarded_local_fft" ?
@@ -142,7 +150,5 @@ function _equilibrium_la_admission!(input,point,destination;budget=nothing,causa
     if !isnothing(quadrature_plan)
         environment["quadrature_memory_bytes"] = quadrature_plan.required_bytes
     end
-    witness["acoustic"] = _equilibrium_plain((;model="inelastic",elastic=false,
-        a...,workers,shifts,step,cutoff,kT,temperature_K=witness["lattice_K"]))
     return environment
 end

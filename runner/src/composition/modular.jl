@@ -1,0 +1,115 @@
+include("modular_input.jl")
+include("modular_checkpoint.jl")
+
+export run_modular
+
+function _modular_report(request,admission)
+    (;r,digest,model,input,options,iteration) = request
+    (;plan,point,environment) = admission
+    (;phases,tails,dispersion,periods,backend) = options
+    versions = _bdd_versions()
+    versions["tree_verified"] || throw(ArgumentError("load Pkg to verify the modular Solver"))
+    # Для смены поля сохраняются представление и дискретизация.
+    # Число шагов и метод подготовки относятся к конкретному вызову.
+    operator = (;phases,tails,dispersion,periods,backend,quadrature=:centres)
+    return _equilibrium_plain((;schema="qcl-modular/v1",process="checked",physical_validation="pending",
+        diagnostic_only=true,mode_endian="little",request=r,input_sha256=digest,base_sha256=input.digest,
+        versions,source_identity=_linked_package_identity(),toolchain=_runtime_toolchain_provenance(),
+        configuration=input.cfg,passport=point.witness,model,operator,iteration,environment,plan,
+        plan.shift,plan.voltage,measure="spin dE/(2pi) k dk/(2pi)",energy_origin="Eref",
+        units=(;energy="E0",voltage="E0/e",current="A/cm^2",power="W/cm^2",profile="N0")))
+end
+
+function _modular_axes!(report,q,plan)
+    (;op,line,units,storage) = q
+    (op.nz,op.ne,op.nk,line.d,line.voltage,storage.matrix)==
+        (plan.nz,plan.ne,plan.nk,plan.classes,plan.voltage,plan.matrix) &&
+        storage.required_bytes<=plan.required_bytes || error("modular storage plan mismatch")
+    space = first(line.spaces)
+    project = LinkedCore.linked_modular_projector(space)
+    axes = _equilibrium_plain((;op.en,op.wk,op.step,op.kT,op.nz,op.nk,op.ne,units...,
+        space.geometry.links,faces_nm=report["passport"]["faces_nm"]))
+    report["axes"] = axes
+    report["groups"] = _equilibrium_plain(q.groups)
+    report["storage"] = _equilibrium_plain(storage)
+    report["projector_re"] = vec(real(project))
+    report["projector_im"] = vec(imag(project))
+    return axes
+end
+
+function _modular_produce!(card,directory,request,admission,report,parent,observe)
+    (;input,model,options,iteration) = request
+    (;point,plan,max_bytes) = admission
+    (;p,n,s,g,profiles) = point
+    t = time()
+    q = LinkedCore.linked_modular_problem(p,n,s,g,profiles,model;options...,max_bytes)
+    axes = _modular_axes!(report,q,plan)
+    start = if isnothing(parent)
+        LinkedCore.linked_modular_seed(q;width=request.width_meV/(1000s.E₀_eV))
+    else
+        _modular_resume(parent,axes)
+    end
+    stats = @timed LinkedCore.linked_modular_iterate(q,start;iteration...,observe)
+    report["iteration_resources"] = _equilibrium_plain((;seconds=stats.time,bytes=stats.bytes,
+        gc_seconds=stats.gctime,compile_seconds=stats.compile_time))
+    isfile(card) && _linked_file_digest(card)==request.digest &&
+        _linked_file_digest(request.base)==input.digest &&
+        _linked_file_digest(input.study)==point.witness["study_sha256"] &&
+        (isnothing(parent) || _linked_file_digest(parent.summary)==parent.digest) ||
+        throw(ArgumentError("modular input changed during execution"))
+    mkpath(dirname(directory))
+    mkdir(directory)
+    _modular_save!(directory,report,stats.value,plan)
+    report["elapsed_seconds"] = time()-t
+    report["maxrss_bytes"] = Int(Sys.maxrss())
+    _equilibrium_publish(directory,report)
+    return report
+end
+
+"""
+    run_modular(card, directory; check=false, restart=nothing, from=:fresh, observe=identity)
+
+Проверить или выполнить диагностическую точку E0 либо M1…M10. Карточка
+задаёт путь к физическому входу, модель и целый сдвиг на решётке энергий.
+Для повтора последнего свободного шага выберите его вход `from=:used`,
+для продолжения — пересобранную пару и потенциал `from=:fresh`. Проверка
+`check=true` читает входы и рестарт, не создавая каталога результата.
+"""
+function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
+        restart=nothing,from=:fresh,observe=identity)
+    return _with_execution_threads() do
+        Base.ENDIAN_BOM==0x04030201 || throw(ArgumentError("little endian required"))
+        output = abspath(directory)
+        !ispath(output) && !islink(output) || throw(ArgumentError("modular requires a new output directory"))
+        from in (:fresh,:used) && (from===:fresh || !isnothing(restart)) ||
+            throw(ArgumentError("select used or fresh with a restart"))
+        request = _modular_request(abspath(card))
+        admission = _modular_admission(request,output)
+        report = _modular_report(request,admission)
+        parent = isnothing(restart) ? nothing : _modular_parent(abspath(restart),report,admission.plan,from)
+        check && return report
+        return _modular_produce!(abspath(card),output,request,admission,report,parent,observe)
+    end
+end
+
+function _modular_cli(arguments)
+    length(arguments)>=2 || throw(ArgumentError("modular expects CARD OUTPUT"))
+    opts = _cli_options(arguments[3:end],("--restart","--from","--check"))
+    check = haskey(opts,"--check")
+    check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
+    restart = get(opts,"--restart",nothing)
+    haskey(opts,"--from") && isnothing(restart) && throw(ArgumentError("--from requires --restart"))
+    from = Symbol(get(opts,"--from","fresh"))
+    function observe(row)
+        println("QCL_STEP ",row)
+        flush(stdout)
+    end
+    result = run_modular(arguments[1],arguments[2];check,restart,from,observe)
+    if check
+        TOML.print(stdout,result;sorted=true)
+    else
+        println("QCL_MODULAR model=",result["model"]["id"]," shift=",result["shift"],
+            " steps=",result["steps"]," tail=",result["tail"]," physical_validation=pending")
+    end
+    return 0
+end

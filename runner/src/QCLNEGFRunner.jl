@@ -586,6 +586,7 @@ include("composition/equilibrium.jl")
 include("composition/equilibrium_comparison.jl")
 include("composition/equilibrium_pair.jl")
 include("composition/equilibrium_budget.jl")
+include("composition/modular.jl")
 export plan_equilibrium_pair, replay_equilibrium_state, causal_equilibrium_step
 export measure_equilibrium_thermal
 export plan_causal_zero, run_causal_zero, replay_causal_batches
