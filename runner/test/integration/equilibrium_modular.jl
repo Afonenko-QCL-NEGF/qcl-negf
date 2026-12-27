@@ -108,6 +108,7 @@ end
                 modular_card(root,"thermal";prepare="thermal",steps=1,backend="direct"),
                 modular_card(root,"charge";shift=1,prepare="charge",steps=1,history=2),
                 modular_card(root,"compact";shift=-1,prepare="transfer",steps=2,accelerator="diagonal"),
+                modular_card(root,"wannier";model="M1",prepare="thermal",steps=2,accelerator="wannier"),
                 modular_card(root,"block";shift=1,model="M9",prepare="transfer",steps=2,accelerator="block"),
                 modular_card(root,"negative";shift=-1,prepare="damped",steps=1))
             plan = R.run_modular(card,unused;check=true)
@@ -117,6 +118,7 @@ end
         end
         for bad in ((;schema="wrong"),(;model="M11"),(;shift=true),(;shift=49),
                 (;accelerator=true),(;accelerator="other"),(;accelerator="diagonal",model="M10"),
+                (;accelerator="wannier"),(;accelerator="wannier",model="M1",backend="direct"),
                 (;accelerator="block",model="M9",backend="direct"),(;accelerator="block",model="M8"),
                 (;mass_order=true),(;mass_order=1),(;mass_order=65),(;mass_order=4,shift=-1),
                 (;accelerator="diagonal",model="M2"),(;accelerator="diagonal",backend="direct"),

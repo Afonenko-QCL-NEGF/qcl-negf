@@ -68,7 +68,9 @@ def _controls(t, mode, steps, free):
     if "accelerator" in req:
         accel = req["accelerator"]
         allowed = "diagonal" if t["model"]["covariance"] == "D" else "block"
-        _require(accel == "none" or (accel == allowed and coord and req.get("backend", "band") == "band"),
+        if not coord:
+            allowed = "wannier"
+        _require(accel == "none" or (accel == allowed and req.get("backend", "band") == "band"),
                  "modular accelerator")
         iteration["accelerator"] = accel
     _require("iteration" not in t or identical(t["iteration"], iteration), "modular iteration")
