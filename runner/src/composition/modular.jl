@@ -3,6 +3,7 @@ include("modular_checkpoint.jl")
 include("modular_witness.jl")
 include("modular_cell.jl")
 include("modular_radial.jl")
+include("modular_offgrid.jl")
 include("modular_fill_start.jl")
 
 export run_modular
@@ -20,6 +21,7 @@ function _modular_report(request,admission)
         operator = (;operator...,iteration.quadrature,iteration.cell_level,iteration.guard_order)
         hasproperty(iteration,:cell_rule) && (operator = (;operator...,iteration.cell_rule))
     end
+    haskey(r,"offgrid") && (operator=(;operator...,offgrid=r["offgrid"]))
     radial = _modular_radial_options(r)
     isnothing(radial) || (operator = (;operator...,radial...))
     return _equilibrium_plain((;schema="qcl-modular/v1",process="checked",physical_validation="pending",
@@ -53,7 +55,8 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     (;point,plan,max_bytes) = admission
     (;p,n,s,g,profiles) = point
     t = time()
-    q = LinkedCore.linked_modular_problem(p,n,s,g,profiles,model;options...,max_bytes)
+    base = LinkedCore.linked_modular_problem(p,n,s,g,profiles,model;options...,max_bytes)
+    q = hasproperty(plan,:offgrid) ? LinkedCore.linked_modular_offgrid(base,plan.offgrid.factor) : base
     axes = _modular_axes!(report,q,plan)
     start = if isnothing(parent)
         LinkedCore.linked_modular_seed(q;width=request.width_meV/(1000s.E₀_eV))
@@ -95,6 +98,12 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         report["radial_files"] = radial_files
     end
     report["groups"] = _equilibrium_plain(LinkedCore.linked_modular_groups(q,stats.value.result))
+    if hasproperty(plan,:offgrid)
+        witness = @timed LinkedCore.linked_modular_offgrid_control(base,q,stats.value.result)
+        _modular_save_offgrid!(directory,report,witness.value,plan)
+        report["offgrid_resources"] = _equilibrium_plain((;seconds=witness.time,bytes=witness.bytes,
+            compile_seconds=witness.compile_time,gc_seconds=witness.gctime))
+    end
     if request.offset
         report["offset"] = _equilibrium_plain(LinkedCore.linked_modular_offset(q,stats.value.result))
     end
@@ -131,6 +140,9 @@ end
 При `radial_rule = "gauss"` или `"rational"` на центрах энергии два
 прямых расчёта и правила по площади кольца входят в ту же опись.
 Менять `radial_order`, `radial_nodes` или `radial_rank` при рестарте нельзя.
+Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
+Сдвиг в карточке относится к исходному шагу, в результате — к дроблёному.
+Сохраняются прямой контроль на старых центрах и его перенос в новую меру.
 """
 function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
         restart=nothing,from=:fresh,observe=identity)

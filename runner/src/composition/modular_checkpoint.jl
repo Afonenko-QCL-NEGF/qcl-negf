@@ -91,7 +91,7 @@ function _modular_parent(directory,report,plan,from)
     for key in ("base_sha256","model","configuration","versions","passport","source_identity","operator")
         isequal(get(t,key,nothing),report[key]) || throw(ArgumentError("changed modular $key"))
     end
-    get(t["request"],"shift",nothing)===t["shift"] &&
+    _modular_requested_shift(t) &&
         get(t["request"],"dispersion","causal")==t["operator"]["dispersion"] &&
         t["mu"] isa Float64 && isfinite(t["mu"]) && t["shift"] isa Int && -plan.ne<t["shift"]<plan.ne &&
         t["voltage"]==t["shift"]*plan.step &&
@@ -104,6 +104,7 @@ function _modular_parent(directory,report,plan,from)
     _modular_check_steps(directory,t,plan)
     _modular_check_cells(directory,t)
     _modular_check_radial(directory,t)
+    _modular_check_offgrid(directory,t,plan)
     _modular_check_fill_start(directory,t,plan)
     _modular_check_mass(directory,t,plan)
     _linked_file_digest(summary)==digest || throw(ArgumentError("changed modular parent"))
@@ -139,6 +140,7 @@ function _modular_save!(directory,report,out,plan)
     hasproperty(out,:newton) && (report["newton"]=_equilibrium_plain(out.newton))
     _modular_check_newton(report)
     _modular_check_radial(directory,report)
+    _modular_check_offgrid(directory,report,plan)
     _modular_check_fill_start(directory,report,plan)
     _equilibrium_publish(directory,report,"modular.toml")
     report["seal_sha256"] = _linked_file_digest(joinpath(directory,"modular.toml"))

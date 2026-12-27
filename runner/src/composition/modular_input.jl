@@ -1,7 +1,7 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
     "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule",
-    "radial_rule","radial_order","radial_nodes","radial_rank")
+    "radial_rule","radial_order","radial_nodes","radial_rank","offgrid")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -48,6 +48,12 @@ function _modular_request(card)
         throw(ArgumentError("unknown quadrature or cell options on centre grid"))
     end
     radial = _modular_radial_options(r)
+    if haskey(r,"offgrid")
+        r["offgrid"] isa Int && r["offgrid"] in 3:2:15 && quadrature===:centres &&
+            check_pairs===true && dispersion===:causal && prepare!==:transfer_newton &&
+            isnothing(radial) && !offset && iszero(mass_order) ||
+            throw(ArgumentError("offgrid needs odd subdivision 3:15, causal dispersion, direct pairs and the original radii"))
+    end
     if !isnothing(radial)
         quadrature===:centres && accelerator===:none && prepare!==:transfer_newton &&
             !offset && iszero(mass_order) ||
@@ -116,10 +122,18 @@ function _modular_admission(request,output)
     (;p,n,s,g) = point
     max_bytes = Int(env["additional_safe_bytes"])
     plan = LinkedCore.linked_modular_plan(p,n,s,g,model;options...,max_bytes)
+    if haskey(request.r,"offgrid")
+        plan = LinkedCore.linked_modular_offgrid_plan(plan,model,request.r["offgrid"];max_bytes)
+        ne = plan.ne
+    end
     copies = request.save_free ? request.iteration.free : 1
     record = 7big(plan.matrix)+8(nz+1)*ne*plan.nk+32nz+2^16
     disk = copies*record+plan.kernel_bytes+2^24+2048*(ne+nz^2)+
         (request.iteration.steps+request.iteration.free)*(2^15+128nz)
+    if hasproperty(plan,:offgrid)
+        parent = plan.offgrid
+        disk += record+7big(parent.matrix)+8big(nz+1)*parent.ne*plan.nk+32nz+2^16+2^20
+    end
     memory = big(plan.required_bytes)
     if hasproperty(request.iteration,:quadrature)
         (;cell_level,guard_order,steps,free) = request.iteration
