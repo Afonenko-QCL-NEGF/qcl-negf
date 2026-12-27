@@ -1,6 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","mass_near","start_fraction","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments",
+    "accelerator","mass_order","mass_near","start_fraction","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments","cell_support",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid","phase_power","phase_start","la_sampling","newton_acceptance")
 
 function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,quadrature,check_pairs,shift)
@@ -35,7 +35,7 @@ function _modular_request(card)
         get(r,"base",nothing) isa String && !isempty(r["base"]) && !isabspath(r["base"]) &&
         get(r,"model",nothing) isa String && get(r,"shift",nothing) isa Int ||
         throw(ArgumentError("expected modular input, relative base, model and integer shift"))
-    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature","cell_rule","radial_rule","anderson")
+    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature","cell_rule","cell_support","radial_rule","anderson")
         get(r,name,"") isa String || throw(ArgumentError("expected a string for $name"))
     end
     rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
@@ -60,6 +60,11 @@ function _modular_request(card)
     quadrature = Symbol(get(r,"quadrature","centres"))
     cell_level,guard_order = get(r,"cell_level",4),get(r,"guard_order",8)
     cell_rule = Symbol(get(r,"cell_rule","fejer2"))
+    if haskey(r,"cell_support")
+        r["cell_support"]=="audit" && quadrature===:adaptive && cell_rule===:resonance &&
+            get(r,"cell_moments",false)===true ||
+            throw(ArgumentError("cell_support requires audit, resonance and cell moments"))
+    end
     if haskey(r,"cell_moments")
         quadrature===:adaptive && r["cell_moments"]===true ||
             throw(ArgumentError("cell_moments requires adaptive quadrature and true or omission"))
@@ -150,6 +155,7 @@ function _modular_request(card)
         iteration = (;iteration...,quadrature,cell_level,guard_order)
         haskey(r,"cell_rule") && (iteration = (;iteration...,cell_rule))
         haskey(r,"cell_moments") && (iteration = (;iteration...,cell_moments=true))
+        haskey(r,"cell_support") && (iteration = (;iteration...,cell_support=:audit))
     end
     isnothing(radial) || (iteration = (;iteration...,radial...))
     return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order,group_start)
@@ -175,6 +181,26 @@ function _modular_base_disk(plan,steps,free,save_free)
         disk += record+_modular_record_bytes((;nz,ne=old_ne,nk,matrix))+2^20
     end
     return disk
+end
+
+# Тот же расчёт для исходного плана и восстановленного шага. Контуры и
+# контроль по центрам сохраняются на каждом записываемом свободном шаге.
+function _modular_cell_cost(plan,cell,steps,free,save)
+    nz,ne,nk,matrix = map(k->big(_modular_disk_field(plan,k)),(:nz,:ne,:nk,:matrix))
+    copies = save ? free : 1
+    disk = copies*(_modular_record_bytes(plan)+2matrix)
+    # Обе сводки TOML содержат моменты и результаты проверки носителя.
+    logs = (steps+free)*(2^14+big(cell.level)*2^14)+free*big(cell.max_nodes)*(2^14+256nz)
+    if hasproperty(cell,:moment_bytes)
+        disk += copies*(8matrix+16ne*nk+2^14)
+        logs += (steps+free)*big(cell.level)*(4096+256nk)
+    end
+    cell.rule===:resonance && (logs+=(steps+free)*big(32768))
+    if hasproperty(cell,:cell_support)
+        disk += copies*(32*(nz+1)*ne*nk+2^14)
+        logs += (steps+free)*big(2^14)
+    end
+    return (;disk=disk+2logs,memory=cell.extra_bytes+3logs)
 end
 
 function _modular_admission(request,output)
@@ -219,22 +245,11 @@ function _modular_admission(request,output)
         (;cell_level,guard_order,steps,free) = request.iteration
         cell = LinkedCore.linked_modular_cell_plan(plan.nz,plan.ne,plan.nk,plan.pad,options.workers;
             level=cell_level,guard_order,cell_rule=get(request.iteration,:cell_rule,:fejer2),
-            cell_moments=get(request.iteration,:cell_moments,false))
-        # На каждом сохранённом шаге отдельный прямой шаг и две матрицы
-        # контурных масс. Числа и токи фаз входят в обе копии TOML.
-        logs = (steps+free)*(2^14+big(cell_level)*2^14)+
-            free*big(cell.max_nodes)*(2^14+256nz)
-        if hasproperty(cell,:moment_bytes)
-            # M₁, M₂ отдельно для L и P и на каждой дуге, две матрицы краёв.
-            disk += copies*(8big(plan.matrix)+16big(plan.ne)*plan.nk+2^14)
-            logs += (steps+free)*big(cell_level)*(4096+256big(plan.nk))
-        end
-        if cell.rule===:resonance
-            # Две сводки отбора, границы и порядки, до восьми выбранных фаз.
-            logs += (steps+free)*big(32768)
-        end
-        disk += copies*(record+2big(plan.matrix))+2logs
-        memory += cell.extra_bytes+3logs
+            cell_moments=get(request.iteration,:cell_moments,false),
+            cell_support=get(request.iteration,:cell_support,:none))
+        cell_cost = _modular_cell_cost(plan,cell,steps,free,request.save_free)
+        disk += cell_cost.disk
+        memory += cell_cost.memory
         memory<=typemax(Int) || throw(ArgumentError("adaptive plan exceeds address space"))
         plan = (;plan...,cell,required_bytes=Int(memory))
     end

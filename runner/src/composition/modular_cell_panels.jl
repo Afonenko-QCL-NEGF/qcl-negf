@@ -171,9 +171,14 @@ function _modular_panel_record(info,plan,ne,nk,nz,step)
     h = only(history)
     failed = h["failures"]
     bad = !iszero(summary.status) || reason!="planned"
+    # Проверка достижимости массы следует за проверкой панелей.
+    # Полный список и порядок воспроизводятся в _modular_cell_history.
+    last_panel = hasproperty(plan,:cell_support) ?
+        findlast(k->!(k in ("support_invalid","support_gap","support_mass")),failed) : lastindex(failed)
     h["level"]===level && h["count"]===p.max_real && failed isa AbstractVector &&
         all(x->x isa String,failed) && allunique(failed) &&
-        ("panel_resolution" in failed)==bad && (!bad || last(failed)=="panel_resolution") &&
+        ("panel_resolution" in failed)==bad &&
+        (!bad || (!isnothing(last_panel) && failed[last_panel]=="panel_resolution")) &&
         info["reason"]==(isempty(failed) ? "consistent" : "level_limit") ||
         throw(ArgumentError("inconsistent resonance panel gate"))
     _modular_panel_contours(info,h,summary,edges,ne,nk,step)

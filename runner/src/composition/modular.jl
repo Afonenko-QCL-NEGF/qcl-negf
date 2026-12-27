@@ -7,6 +7,7 @@ include("modular_witness.jl")
 include("modular_cell_moments.jl")
 include("modular_cell.jl")
 include("modular_cell_panels.jl")
+include("modular_cell_envelope.jl")
 include("modular_inertia.jl")
 include("modular_radial.jl")
 include("modular_offgrid.jl")
@@ -30,6 +31,7 @@ function _modular_report(request,admission)
         operator = (;operator...,iteration.quadrature,iteration.cell_level,iteration.guard_order)
         hasproperty(iteration,:cell_rule) && (operator = (;operator...,iteration.cell_rule))
         hasproperty(iteration,:cell_moments) && (operator = (;operator...,iteration.cell_moments))
+        hasproperty(iteration,:cell_support) && (operator = (;operator...,iteration.cell_support))
     end
     haskey(r,"offgrid") && (operator=(;operator...,offgrid=r["offgrid"]))
     haskey(r,"la_sampling") && (operator=(;operator...,la_sampling=r["la_sampling"]))
@@ -189,6 +191,10 @@ end
 С `cell_rule="resonance"` при уровне 5…8 по этим моментам на каждой
 подстановке заново выбираются участки сгущения фаз. Сохраняются также
 отметки, границы, порядки и признаки недостаточного разрешения.
+С `cell_support="audit"` у правила `"resonance"` для выбранных фаз и
+объединения с контрольными сохраняются экстремумы до взвешивания.
+Проверяются достижимость M₀ и открытые промежутки по M₀, M₁ и M₂.
+Режим не меняет фаз или весов, явный пропуск блокирует приёмку.
 При `radial_rule = "gauss"` или `"rational"` на центрах энергии два
 прямых расчёта и правила по площади кольца входят в ту же опись.
 При `radial_inertia=true` на гранях пересчитывается инерция, отдельно

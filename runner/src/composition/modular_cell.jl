@@ -22,6 +22,10 @@ function _modular_write_cell(root,folder,i,result)
         moments = _modular_write_moments(area,result.cells.moments,nz,ne,nk)
         table = (;table...,moments)
     end
+    if hasproperty(result.cells,:support)
+        support = _modular_write_envelope(area,result.cells.support,nz,ne,nk)
+        table = (;table...,support)
+    end
     return _equilibrium_plain(table)
 end
 
@@ -80,6 +84,8 @@ function _modular_cell_history(info,axes,operator,plan;free)
     limit = operator["cell_level"]
     history,g = info["history"],info["guard"]
     resonance = plan.rule===:resonance
+    support = hasproperty(plan,:cell_support)
+    haskey(info,"support")==support || throw(ArgumentError("missing or unexpected support check"))
     level isa Int && 2<=level<=limit && compact isa Bool && (!free || !compact) &&
         info["coverage_verified"]===false && history isa AbstractVector && haskey(info,"panels")==resonance &&
         (resonance ? (level==limit && length(history)==1) : length(history)==level-1) &&
@@ -111,6 +117,10 @@ function _modular_cell_history(info,axes,operator,plan;free)
             if !iszero(panels["summary"]["status"]) || panels["reason"]!="planned"
                 push!(failed,:panel_resolution)
             end
+        end
+        if support
+            envelope = _modular_support_record(info["support"],axes,split)
+            append!(failed,LinkedCore._modular_envelope_failures(envelope))
         end
         h["failures"]==String.(failed) && (n==level || !isempty(failed)) ||
             throw(ArgumentError("inconsistent modular cell history"))
@@ -221,9 +231,15 @@ function _modular_cell_files(base,record,axes,main,check,t,i)
     enabled = get(t["operator"],"cell_moments",false)
     fields = Set(("step","mode_files","metrics","channels","window","low","high"))
     enabled && push!(fields,"moments")
+    support = haskey(t["operator"],"cell_support")
+    support && push!(fields,"support")
     record isa AbstractDict && keys(record)==fields &&
         record["step"]===i && _modular_cell_dir(base) && _modular_cell_dir(area) &&
-        _modular_cell_dir(centre) && Set(readdir(area))==_modular_check_moment_files(area,record,axes,enabled) ||
+        _modular_cell_dir(centre) ||
+        throw(ArgumentError("missing modular cell directories or metadata at step $i"))
+    names = _modular_check_moment_files(area,record,axes,enabled)
+    support && union!(names,_MODULAR_ENVELOPE_FILES)
+    Set(readdir(area))==names ||
         throw(ArgumentError("missing or misplaced modular cell files at step $i"))
     files = record["mode_files"]
     shapes = _modular_check_arrays(centre,files,axes)
@@ -245,6 +261,7 @@ function _modular_cell_files(base,record,axes,main,check,t,i)
             _linked_file_digest(file)==meta["sha256"] ||
             throw(ArgumentError("corrupt modular cell mass $name at step $i"))
     end
+    support && _modular_check_envelope(area,record,axes,check["cell"],t["plan"]["cell"])
     m,window,channels = record["metrics"],record["window"],record["channels"]
     keys(m)==keys(t["metrics"]) && all(_modular_cell_real,Base.values(m)) &&
         keys(window)==keys(t["window"]) && _modular_cell_vector(window["by_ring"],nk) &&
@@ -283,13 +300,17 @@ function _modular_check_cell_records(directory,t)
             all(r->!haskey(r,"cell"),t["preparation"]) && all(r->!haskey(r,"cell"),t["checks"]) &&
             all(r->get(r,"quadrature","centres")=="centres" &&
                 !haskey(r,"cell_level") && !haskey(r,"guard_order") && !haskey(r,"cell_rule") &&
-                !haskey(r,"cell_moments"),(op,it,req)) ||
+                !haskey(r,"cell_moments") && !haskey(r,"cell_support"),(op,it,req)) ||
             throw(ArgumentError("unexpected modular cell records"))
         return nothing
     end
     level,order,save = op["cell_level"],op["guard_order"],get(req,"save_free",false)
     rule = get(op,"cell_rule","fejer2")
     cell_moments = haskey(op,"cell_moments")
+    support = haskey(op,"cell_support")
+    all(r->haskey(r,"cell_support")==support && (!support || r["cell_support"]=="audit"),(op,it,req)) &&
+        (!support || cell_moments && rule=="resonance") ||
+        throw(ArgumentError("inconsistent modular cell support option"))
     all(r->haskey(r,"cell_moments")==cell_moments && get(r,"cell_moments",false)===cell_moments,
         (op,it,req)) || throw(ArgumentError("inconsistent modular cell moments"))
     mode=="adaptive" && op["dispersion"]==get(req,"dispersion","causal")=="causal" &&
@@ -305,11 +326,12 @@ function _modular_check_cell_records(directory,t)
     axes = _modular_cell_axes(t)
     workers,plan = t["environment"]["julia_threads"],t["plan"]
     actual = LinkedCore.linked_modular_cell_plan(axes.nz,axes.ne,axes.nk,plan["pad"],workers;
-        level,guard_order=order,cell_rule=Symbol(rule),cell_moments)
+        level,guard_order=order,cell_rule=Symbol(rule),cell_moments,cell_support=support ? :audit : :none)
     isequal(plan["cell"],_equilibrium_plain(actual)) &&
         plan["required_bytes"]>=big(t["storage"]["required_bytes"])+actual.extra_bytes ||
         throw(ArgumentError("invalid modular cell resource plan"))
     free = _modular_cell_log(t,axes,op,actual)
+    support && _modular_envelope_cost(t,actual,free,save)
     records = t["cell_files"]
     expected = save ? (1:free) : (free:free)
     records isa AbstractVector && length(records)==length(expected) &&
