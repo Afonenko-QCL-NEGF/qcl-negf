@@ -52,6 +52,7 @@ function _modular_parent(directory,report,plan,from)
     shapes = _modular_check_arrays(directory,t["mode_files"],plan)
     _modular_check_witness(directory,t)
     _modular_check_steps(directory,t,plan)
+    _modular_check_mass(directory,t,plan)
     _linked_file_digest(summary)==digest || throw(ArgumentError("changed modular parent"))
     report["previous_sha256"] = digest
     report["restart_mode"] = String(from)

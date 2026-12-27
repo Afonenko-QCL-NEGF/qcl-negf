@@ -71,6 +71,9 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     if request.offset
         report["offset"] = _equilibrium_plain(LinkedCore.linked_modular_offset(q,stats.value.result))
     end
+    if request.mass_order>0
+        report["mass"] = _modular_mass_witness(directory,q,stats.value.result,request.mass_order)
+    end
     report["iteration_resources"] = _equilibrium_plain((;seconds=stats.time,bytes=stats.bytes,
         gc_seconds=stats.gctime,compile_seconds=stats.compile_time))
     isfile(card) && _linked_file_digest(card)==request.digest &&

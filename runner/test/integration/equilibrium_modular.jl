@@ -116,6 +116,7 @@ end
         end
         for bad in ((;schema="wrong"),(;model="M11"),(;shift=true),(;shift=49),
                 (;accelerator=true),(;accelerator="other"),(;accelerator="diagonal",model="M10"),
+                (;mass_order=true),(;mass_order=1),(;mass_order=65),(;mass_order=4,shift=-1),
                 (;accelerator="diagonal",model="M2"),(;accelerator="diagonal",backend="direct"),
                 (;steps=1),(;save_free="yes"),(;offset=1),(;prepare="transfer",steps=1),(;free=0),(;free=1051),(;prepare="thermal",steps=1050),
                 (;prepare="charge",steps=1),(;prepare="thermal",steps=1,shift=1),
@@ -139,6 +140,22 @@ end
         @test b["previous_sha256"]==previous
         @test b["mode_files"]==a["mode_files"] && b["metrics"]==a["metrics"]
         @test b["mu"]==a["mu"]
+
+        measured = joinpath(root,"mass")
+        measure = modular_card(root,"masscheck";mass_order=4)
+        m = R.run_modular(measure,measured;restart=cold,from=:used)
+        @test m["mode_files"]==a["mode_files"]
+        @test m["mass"]["low"]["metrics"]["inside"]==4
+        @test m["mass"]["high"]["metrics"]["outside"]==8
+        @test R.run_modular(field_card,unused;restart=measured,check=true)["process"]=="checked"
+        mass_path = joinpath(measured,"mass","high","left.bin")
+        raw = read(mass_path)
+        try
+            write(mass_path,raw[1:end-1])
+            @test_throws ArgumentError R.run_modular(field_card,unused;restart=measured,check=true)
+        finally
+            write(mass_path,raw)
+        end
 
         driven = joinpath(root,"field")
         d = verify(driven,field_card,R.run_modular(field_card,driven;restart=cold,from=:fresh))

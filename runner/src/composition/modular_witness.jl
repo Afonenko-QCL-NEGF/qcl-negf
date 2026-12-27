@@ -80,3 +80,56 @@ function _modular_check_steps(directory,t,plan)
         prev = files
     end
 end
+
+const _MODULAR_MASSES = ("node","inner","left","right","projector")
+
+function _modular_mass_witness(directory,q,r,order)
+    root = mkdir(joinpath(directory,"mass"))
+    function integrate(name,n,bound=nothing)
+        area = mkdir(joinpath(root,name))
+        data = LinkedCore.linked_modular_mass(q,r;inside=n,outside=n,bound)
+        fileset = Dict{String,Any}()
+        for key in _MODULAR_MASSES
+            a = data[Symbol(key)]
+            all(isfinite,a) || error("nonfinite modular mass $key")
+            fileset[key] = _equilibrium_binary(area,key,a isa Array{ComplexF64} ? a : ComplexF64.(a))
+        end
+        return _equilibrium_plain((;data.metrics,data.by_ring,fileset))
+    end
+    low = integrate("low",order)
+    high = integrate("high",2order,low["metrics"]["bound"])
+    return Dict("low"=>low,"high"=>high)
+end
+
+function _modular_check_mass(directory,t,plan)
+    root = joinpath(directory,"mass")
+    order = get(t["request"],"mass_order",0)
+    order isa Int || throw(ArgumentError("invalid modular mass order"))
+    if iszero(order)
+        !haskey(t,"mass") && !ispath(root) && !islink(root) ||
+            throw(ArgumentError("unexpected modular mass"))
+        return
+    end
+    levels = get(t,"mass",nothing)
+    iszero(t["shift"]) && 2<=order<=64 && levels isa AbstractDict &&
+        isdir(root) && !islink(root) && keys(levels)==Set(readdir(root))==Set(("low","high")) ||
+        throw(ArgumentError("missing modular mass"))
+    for (name,n) in (("low",order),("high",2order))
+        area = joinpath(root,name)
+        level = levels[name]
+        files = level["fileset"]
+        metrics = level["metrics"]
+        isdir(area) && !islink(area) && Set(readdir(area))==Set(k*".bin" for k in _MODULAR_MASSES) &&
+            keys(files)==Set(_MODULAR_MASSES) && length(level["by_ring"])==plan.nk &&
+            metrics["inside"]==metrics["outside"]==n && metrics["bound"]==levels["low"]["metrics"]["bound"] ||
+            throw(ArgumentError("invalid modular mass level $name"))
+        for k in _MODULAR_MASSES
+            meta = files[k]
+            dims = k=="projector" ? [plan.nz,plan.nz] : [plan.nz,plan.nz,plan.nk]
+            path = joinpath(area,k*".bin")
+            meta["shape"]==dims && meta["element"]=="ComplexF64" && isfile(path) && !islink(path) &&
+                filesize(path)==16prod(big,dims) && _linked_file_digest(path)==meta["sha256"] ||
+                throw(ArgumentError("modified modular mass $name/$k"))
+        end
+    end
+end

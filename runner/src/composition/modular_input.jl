@@ -1,6 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator")
+    "accelerator","mass_order")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -26,6 +26,9 @@ function _modular_request(card)
     backend,dispersion = Symbol(get(r,"backend","band")),Symbol(get(r,"dispersion","causal"))
     history,prepare = get(r,"history",0),Symbol(get(r,"prepare","none"))
     accelerator = Symbol(get(r,"accelerator","none"))
+    mass_order = get(r,"mass_order",0)
+    mass_order isa Int && (iszero(mass_order) || (2<=mass_order<=64 && iszero(shift))) ||
+        throw(ArgumentError("mass_order requires zero bias and order 2:64"))
     steps,free = get(r,"steps",0),get(r,"free",1)
     blend,check_pairs,factor = get(r,"blend",0.5),get(r,"check_pairs",true),get(r,"seed_factor",1.)
     save_free,offset = get(r,"save_free",false),get(r,"offset",false)
@@ -62,7 +65,7 @@ function _modular_request(card)
         lo_longitudinal=Symbol(cfg["lo_longitudinal"]),la_options,projection_tolerance=cfg["projection_limit"])
     iteration = (;prepare,steps,free,blend=Float64(blend),check_pairs)
     haskey(r,"accelerator") && (iteration = (;iteration...,accelerator))
-    return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset)
+    return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order)
 end
 
 function _modular_admission(request,output)
@@ -82,7 +85,18 @@ function _modular_admission(request,output)
     record = 7big(plan.matrix)+8(nz+1)*ne*plan.nk+32nz+2^16
     disk = copies*record+plan.kernel_bytes+2^24+2048*(ne+nz^2)+
         (request.iteration.steps+request.iteration.free)*(2^15+128nz)
-    disk<=typemax(Int) || throw(ArgumentError("modular files exceed address space"))
-    environment = _admit_execution_resources(;memory_bytes=plan.required_bytes,disk_bytes=Int(disk),directory)
+    memory = big(plan.required_bytes)
+    if request.mass_order>0
+        # Ограничиваем панели до уточнения радиуса по фактическим n,p.
+        # Повторный допуск в Solver использует уже известную границу.
+        slots = min(options.workers,plan.nk)
+        order = 2request.mass_order
+        capacity = (20+2ceil(Int,log2(plan.ne))+4*(6+1024))*order
+        buffers = nz^2*(4plan.nk+1)+slots*(nz^2*(ne+plan.periods+40)+16ne)
+        memory += 16buffers+256big(plan.nk)+192capacity+64order^2
+        disk += 32big(nz)^2*(4plan.nk+1)+2^16*big(plan.nk)
+    end
+    max(memory,disk)<=typemax(Int) || throw(ArgumentError("modular data exceed address space"))
+    environment = _admit_execution_resources(;memory_bytes=Int(memory),disk_bytes=Int(disk),directory)
     return (;point,plan,environment,max_bytes=min(max_bytes,Int(environment["additional_safe_bytes"])))
 end
