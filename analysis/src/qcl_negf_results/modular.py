@@ -23,6 +23,7 @@ from .modular_offgrid import offgrid_axis, offgrid_factor
 from .modular_offgrid_replay import offgrid_replay
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_group_start import verify_group_start
+from .modular_phase_transfer import verify_phase_transfer
 from .modular_history import history
 from .modular_history_window import verify_history_window, verify_history_link
 from .modular_kernels import read_kernels
@@ -103,6 +104,7 @@ def _inputs(card, t):
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
     _require("group_start" not in request or "request" in t, "modular group_start request")
+    _require(not {"phase_start", "phase_power"}.intersection(request) or "request" in t, "modular phase request")
     _require("mass_near" not in request or "request" in t, "modular field mass near request")
     _require(request.get("cell_rule") != "resonance" or "request" in t, "modular cell resonance request")
     _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
@@ -193,6 +195,17 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
                 tested = scatter(point, files, kernels, final=False)
                 result["fresh_relative"] = tested["fresh_relative"]
                 result["diagnostic_failures"].extend(tested["pair_failures"])
+            if green and "phase_power" in t:
+                from .modular_green import _selection, verify_green
+
+                # Для последнего шага подцентры дополнительно проверяет
+                # offgrid_replay. Здесь у ранней пробы нет отдельной опоры.
+                s = offgrid_factor(t)
+                samples = _selection(point, files, None)
+                if all(e % s == s//2 for e, _ in samples):
+                    e, k = samples[-1]
+                    samples.append((e+1, k))
+                result["green_samples"] = verify_green(point, files, samples)
             radial = verify_radial(area, point, files, i+1, _arrays, kernels=kernels, green=green,
                                    inputs=(result, tested))
             if radial is not None:
@@ -228,9 +241,12 @@ def _mass(root, t, files):
 
 def _restart(root, prior, t, *, files=None, kernels=None):
     _require(("previous_sha256" in t) == (prior is not None), "modular restart presence")
+    if kernels is None and "phase_power" in t and "kernel_witness" in t:
+        kernels = read_kernels(root, t)
     if prior is None:
         verify_fill_start(root, t)
         verify_group_start(root, t, kernels, saved=files)
+        verify_phase_transfer(root, t, saved=files, kernels=kernels)
         return None
     _require(root.resolve() != prior.resolve(), "modular restart directory")
     old, digest = _summary(prior)
@@ -265,13 +281,19 @@ def _restart(root, prior, t, *, files=None, kernels=None):
         _require(identical(old["kernel_witness"], t["kernel_witness"]), "modular restart kernels")
     parent_group = verify_group_start(prior, old, parent_kernels, saved=parent_files)
     group = verify_group_start(root, t, kernels, source=(old, parent_files), saved=files)
+    parent_phase = verify_phase_transfer(prior, old, saved=parent_files, kernels=parent_kernels)
+    phase = verify_phase_transfer(root, t, source=(old, parent_files), saved=files, kernels=kernels)
+    if "phase_power" in old:
+        from .modular_phase_power import verify_phase_power_schema
+
+        verify_phase_power_schema(old)
     del parent_files, parent_kernels
     _saved_free(prior, old, parent=True)
     projector(old)
     # Без подготовки и изменения заполнения три входных файла совпадают с выбранной стороной предка.
     mode = t.get("restart_mode")
     first, direct = first_saved_input(t)
-    if direct and fill is None and group is None:
+    if direct and fill is None and group is None and phase is None:
         _require(identical(old["mu"], t["mu"]), "modular restart mu")
         for key in ("n", "p", "U"):
             _require(identical(old["mode_files"][mode+"_"+key], first["used_"+key]),
@@ -295,6 +317,12 @@ def _restart(root, prior, t, *, files=None, kernels=None):
         report["group_start"] = group
     if parent_group is not None:
         report["parent_group_start"] = parent_group
+    if phase is not None:
+        report["phase_start"] = phase
+    if parent_phase is not None:
+        report["parent_phase_start"] = parent_phase
+    if "phase_power" in old:
+        report["parent_phase_power_unverified"] = True
     return report
 
 
@@ -349,6 +377,10 @@ def _read(card, root, prior, *, green=False, offset=False):
         from .modular_groups import verify_groups
 
         measured = scatter(t, files, kernels)
+        if "phase_power" in t:
+            from .modular_phase_power import verify_phase_power
+
+            result["phase_power"] = verify_phase_power(t, files, kernels)
         radial = verify_radial(root, t, files, steps.get("free", 1), _arrays, kernels=kernels,
                                green=green, inputs=(result, measured))
         if radial is not None:
@@ -379,7 +411,9 @@ def _read(card, root, prior, *, green=False, offset=False):
     if restart is not None:
         if not restart["input_verified"]:
             result["unverified"].append("initial_restart_state")
-        for key in ("parent_fill_start", "parent_group_start"):
+        if restart.get("parent_phase_power_unverified"):
+            result["unverified"].append("parent_phase_power_unverified")
+        for key in ("parent_fill_start", "parent_group_start", "parent_phase_start"):
             if key in restart:
                 result["unverified"].append(key+"_source")
         for key in ("fill_start", "parent_fill_start", "group_start", "parent_group_start"):

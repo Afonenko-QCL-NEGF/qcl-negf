@@ -137,6 +137,10 @@ def _resources(t, coarse):
         from .modular_group_start import verify_group_plan
 
         verify_group_plan(t)
+    if any("phase_start" in part or "phase_power" in part for part in (req, p, t)):
+        from .modular_phase_transfer import verify_phase_plan
+
+        verify_phase_plan(t)
     _require(env["required_disk_bytes"] >= disk+(fill+2**16 if fill else 0), "modular offgrid disk budget")
 
 
