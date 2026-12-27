@@ -8,6 +8,7 @@ import numpy as np
 from .equilibrium import _current_profile, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
+from .modular_cell_history import verify_cell_history
 from .modular_observables import _OPTIONAL, _REQUIRED, metric_header
 
 _HISTORY = {"request", "preparation", "checks"}
@@ -37,8 +38,10 @@ def _finite(x):
     return type(x) in (float, int) and math.isfinite(x)
 
 
-def _row(row, step, mode):
+def _row(row, step, mode, adaptive=False):
     fields = _FREE if mode == "free" else _PREPARATION
+    if adaptive:
+        fields = fields | {"cell"}
     _require(isinstance(row, dict) and row.keys() == fields and identical(row["step"], step)
              and row["mode"] == mode and type(row["mu"]) is float and math.isfinite(row["mu"])
              and isinstance(row["metrics"], dict) and all(map(_finite, row["metrics"].values())),
@@ -73,6 +76,20 @@ def _controls(t, mode, steps, free):
         _require(accel == "none" or (accel == allowed and req.get("backend", "band") == "band"),
                  "modular accelerator")
         iteration["accelerator"] = accel
+    cell = {}
+    if req.get("quadrature", "centres") == "adaptive":
+        level, order = req.get("cell_level", 4), req.get("guard_order", 8)
+        _require(type(level) is int and 2 <= level <= 8 and type(order) is int and 2 <= order <= 64
+                 and {"iteration", "operator", "plan", "cell_files", "kernel_witness"} <= t.keys()
+                 and req.get("accelerator", "none") in ("none", "diagonal")
+                 and req.get("dispersion", "causal") == "causal" and mode != "transfer_newton"
+                 and req.get("offset", False) is False and identical(req.get("mass_order", 0), 0)
+                 and not {"offset", "mass"} & t.keys(), "modular adaptive controls")
+        cell = dict(quadrature="adaptive", cell_level=level, guard_order=order)
+        iteration.update(cell)
+    else:
+        _require(req.get("quadrature", "centres") == "centres" and not {"cell_level", "guard_order"} & req.keys()
+                 and "cell_files" not in t and "cell" not in t.get("plan", {}), "modular centre controls")
     _require("iteration" not in t or identical(t["iteration"], iteration), "modular iteration")
     phases, tails = req.get("phases", 17), req.get("tails", 0 if coord else 1)
     dispersion, backend = req.get("dispersion", "causal"), req.get("backend", "band")
@@ -85,6 +102,7 @@ def _controls(t, mode, steps, free):
         periods = t["configuration"]["bdd_periods"]
         expected = dict(phases=phases, tails=tails, dispersion=dispersion, periods=periods,
                         backend=backend, quadrature="centres")
+        expected.update(cell)
         _require(identical(t["operator"], expected), "modular operator")
         if "plan" in t:
             a = t["axes"]
@@ -94,11 +112,15 @@ def _controls(t, mode, steps, free):
                         voltage=t["voltage"], shift=t["shift"], history=depth, pad=pad,
                         matrix=16*a["nz"]**2*a["ne"]*a["nk"])
             _require(all(identical(t["plan"][k], v) for k, v in plan.items()), "modular operator plan")
+            if cell:
+                from .modular_cells import verify_cell_plan
+
+                verify_cell_plan(t)
 
 
 def history(t, files):
     """Сверить журнал с последним сохранённым выходом, включая счётчик удачных шагов."""
-    if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton"}) & t.keys():
+    if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton", "cell_files"}) & t.keys():
         return dict(status="unavailable")
     _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")
     request, prep, checks = t["request"], t["preparation"], t["checks"]
@@ -127,12 +149,18 @@ def history(t, files):
         prep_mode, prep_limit = "transfer", min(WARMUP, steps)
         _require(len(prep) <= prep_limit and {"steps", "tail", "groups", "iteration"} <= t.keys(),
                  "modular Newton history")
+    adaptive = "cell_files" in t
+    if adaptive:
+        operator = dict(t["operator"], axes=t["axes"], channels=t["channels"])
     for i, row in enumerate(prep, 1):
-        m = _row(row, i, prep_mode)
+        m = _row(row, i, prep_mode, adaptive)
         _require(isinstance(row["mixing"], dict) and
                  ((mode == "thermal" and i < len(prep)) or identical(row["mu"], t["mu"])),
                  "modular preparation mu or mixing")
         ready = max(m["wn"], m["wp"], m["width"], m["dU"], m["rP"], abs(m["I"]-1.), m.get("dmu", 0.)) <= 1e-11
+        if adaptive:
+            verify_cell_history(operator, row, free=False, compact=request.get("accelerator") == "diagonal")
+            ready = ready and row["cell"]["reason"] == "consistent"
         _require((i == len(prep)) == (ready or i == prep_limit), "modular preparation stop")
 
     prepared = len(prep)
@@ -141,12 +169,14 @@ def history(t, files):
         prepared += newton["calls"]
     tail = 0
     for i, row in enumerate(checks, prepared+1):
-        m = _row(row, i, "free")
+        m = _row(row, i, "free", adaptive)
         metric_header(m)
         _require(identical(row["mu"], t["mu"]), "modular free mu")
         _require(m.keys() <= _METRICS and ("kms" in m) == (t["shift"] == 0), "modular free correction")
         _vectors(t, row)
         failures = solver_failures(m, t["shift"])
+        if adaptive:
+            failures.extend(verify_cell_history(operator, row, free=True, compact=False))
         tail = 0 if failures else tail+1
         _require(identical(failures, row["failures"]) and identical(tail, row["tail"]),
                  "modular free failures or tail")

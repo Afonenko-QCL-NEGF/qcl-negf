@@ -1,0 +1,171 @@
+"""Опорный прямой шаг и независимая проверка меры на сохранённых ячейках."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .equilibrium import _require
+from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_measurement import _array
+from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
+from .modular_cell_mass import count_weak_cells, verify_cell_mass
+from .modular_observables import _change, metric_header, projector, replay
+from .modular_scatter import scatter
+
+
+def _fft_size(length):
+    """Наименьшее 2^a 3^b 5^c, вмещающее линейную свёртку."""
+    best = 1 << (length-1).bit_length()
+    f = 1
+    while f < best:
+        g = f
+        while g < best:
+            n = (length+g-1)//g
+            best = min(best, g << (n-1).bit_length())
+            g *= 3
+        f *= 5
+    return best
+
+
+def verify_cell_plan(t):
+    op, a, plan, env = t["operator"], t["axes"], t["plan"], t["environment"]
+    level, order = op["cell_level"], op["guard_order"]
+    z, e, k, pad = a["nz"], a["ne"], a["nk"], plan["pad"]
+    workers = env["julia_threads"]
+    _require(type(workers) is int and workers > 0 and min(z, e) >= 2 and k > 0, "modular cell workers")
+    pairs = z*(z+1)//2
+    slots = min(workers, max(e, pairs)*k)
+    span = e+2*pad
+    fft = _fft_size(2*(e+pad)-1)*(pairs*k+slots+1)
+    q = 2*order
+    scratch = slots*(4*z*z+32*z+16)+8*q*q+32*q
+    contour = 16*(z*z*(e+span)*k+fft+scratch)+1024*(slots+1)
+    extra = contour+36*(16*z*z+8*(z+1))*e*k+16*e*k+128*(1 << level)**2+2**20
+    cell = dict(level=level, guard_order=order, max_nodes=(1 << level)-1, max_complex=6*order,
+                max_real=1+sum((2 << j)-2 for j in range(2, level+1)),
+                extra_bytes=extra, rule="fejer2", check="split_gauss_7_16")
+    _require(identical(plan["cell"], cell)
+             and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra,
+             "modular cell plan or memory")
+    rows = t["cell_files"]
+    count = t["iteration"]["free"]
+    expected = list(range(1, count+1)) if t["request"].get("save_free", False) else [count]
+    _require(type(rows) is list and identical([row["step"] for row in rows], expected)
+             and env["required_disk_bytes"] >= 16*plan["matrix"]*len(rows), "modular cell files or disk")
+
+
+def _mass_file(root, label, record, axes):
+    z = axes["nz"]
+    shape = [z, z, axes["ne"], axes["nk"]]
+    _require(record.keys() == {"shape", "element", "sha256"} and identical(record["shape"], shape)
+             and record["element"] == "ComplexF64", "modular cell mass axes "+label)
+    return _array(root, label, record, "little")
+
+
+def _distance(t, files, direct):
+    """Сначала модуль разности на каждой ячейке, затем интеграл."""
+    a = t["axes"]
+    z, ne = a["nz"], a["ne"]
+    current = np.zeros(z+1)
+    kinetic, sources = np.zeros((3, 3)), np.zeros((3, 3))
+    charge = 0.
+    empty = 0
+    block = max(1, 2**16//z**2)
+    for k, wk in enumerate(a["wk"]):
+        weight = a["spin"]*a["step"]*wk/(2*math.pi)
+        width = False
+        for start in range(0, ne, block):
+            sl = slice(start, min(start+block, ne))
+
+            def pair(data, n, p):
+                return dict(n=data[n][:, :, sl, k], p=data[p][:, :, sl, k])
+
+            x, y = (pair(data, "L", "P") for data in (files, direct))
+            _change(kinetic, x, y, wk)
+            _change(sources, *(pair(data, "fresh_n", "fresh_p") for data in (files, direct)), wk)
+            if not width:
+                width = np.any(files["used_n"][:, :, sl, k]+files["used_p"][:, :, sl, k])
+            diagonal = (x["n"]-y["n"]).real.diagonal(axis1=0, axis2=1)
+            charge += weight*abs(diagonal).sum()/a["target_dimless"]
+            delta = files["face_current"][:, sl, k]-direct["face_current"][:, sl, k]
+            current += weight*a["current_scale"]*abs(delta).sum(axis=1)
+        empty += int(not width)
+
+    def norm(row):
+        return math.sqrt(row[0]/max(row[1], row[2], np.finfo(float).tiny))
+
+    return dict(profile=float(charge), current=float(current.max()), L=norm(kinetic[0]), P=norm(kinetic[1]),
+                wn=norm(sources[0]), wp=norm(sources[1]), width=norm(sources[2])), empty
+
+
+def _compare_mass(actual, mass, guard):
+    for key in ("guard_error", "minimum_psd", "hermitian_error"):
+        _gap(guard[key], actual[key], "cell guard "+key, _MATRIX)
+    for key in ("mass_error", "green_error"):
+        _gap(mass[key], actual[key], "cell integral "+key, _MATRIX)
+    peak, measured = mass["peak"], actual["peak"]
+    _gap(peak["value"], measured["value"], "cell peak", _MATRIX)
+    _require(all(peak[k] == measured[k] for k in ("e", "k")), "modular cell peak position")
+
+
+def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, parent=False):
+    """Проверить привязку к входу, две дуги и прямой выход одного свободного шага."""
+    area = root/"cell"
+    if t.get("operator", {}).get("quadrature", "centres") != "adaptive":
+        _require("cell_files" not in t and not area.exists() and not area.is_symlink(),
+                 "modular unexpected cell data")
+        return None
+    centre = area/"centres"
+    _require(area.is_dir() and not area.is_symlink() and centre.is_dir() and not centre.is_symlink()
+             and {p.name for p in area.iterdir()} == {"low.bin", "high.bin", "centres"},
+             "modular cell directory")
+    record = t["cell_files"][i-1 if "free_files" in t else 0]
+    _require(record.keys() == {"step", "mode_files", "metrics", "channels", "window", "low", "high"}
+             and identical(record["step"], i) and record["metrics"].keys() == t["metrics"].keys()
+             and record["channels"].keys() == t["channels"].keys(), "modular cell file record")
+    metric_header(record["metrics"])
+    op = dict(t["operator"], quadrature="centres")
+    for key in ("cell_level", "guard_order"):
+        del op[key]
+    point = dict(t, operator=op, **{k: record[k] for k in ("mode_files", "metrics", "channels", "window")})
+    direct = read_arrays(centre, point)
+    _require({p.name for p in centre.iterdir()} == {k+".bin" for k in direct}
+             and all(identical(record["mode_files"][key], t["mode_files"][key])
+                     for key in ("used_n", "used_p", "used_U")), "modular cell changed centre input")
+    low, high = (_mass_file(area, key, record[key], t["axes"]) for key in ("low", "high"))
+    if parent:
+        return None
+    _require(kernels is not None, "modular cell kernel witness")
+    row = t["checks"][i-1]
+    info = row["cell"]
+    direct_result = replay(point, direct)
+    sc = scatter(point, direct, kernels)
+    actual = verify_cell_mass(t, files, low, high)
+    reference = verify_cell_mass(point, direct, low, high)
+    guard = info["guard"]
+    _compare_mass(actual, info["history"][-1]["mass"], guard)
+    _compare_mass(reference, info["centre_mass"], guard)
+    _gap(guard["scale"], np.linalg.norm(projector(t)), "cell baseline", _MATRIX)
+    error, empty = _distance(t, files, direct)
+    _require(guard["empty_rings"] == empty and guard["weak"] == count_weak_cells(t, files, high),
+             "modular cell width")
+    keys = ("used", "fresh", "field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power")
+    energy = info["energy"]
+    error["power"] = max(abs(energy["balance"][key]-direct_result["metrics"][key]) for key in keys)
+    error["channel"] = max(abs(power-sc["channels"][key]["power"]) for key, power in energy["powers"].items())
+    for key, value in error.items():
+        limit = dict(current=_CURRENT, power=_POWER, channel=_POWER, profile=_NUMBER).get(key, _MATRIX)
+        _gap(info["direct"][key], value, "cell versus centres "+key, limit)
+    result = dict(status="checked", step=i, level=info["level"], reason=info["reason"], gates=info["gates"],
+                  coverage_verified=False, checked_arrays=14, mass=actual, direct_mass=reference,
+                  difference=error, centre_I=direct_result["metrics"]["I"], centre_J=direct_result["mean_current_A_cm2"],
+                  centre_failures=direct_result["diagnostic_failures"]+sc["pair_failures"],
+                  centre_fresh_relative=sc["fresh_relative"], weak=guard["weak"], empty_rings=empty)
+    if green:
+        from .modular_cell_green import verify_cell_green
+        from .modular_green import verify_green
+
+        result["centre_samples"] = verify_green(point, direct)
+        result["samples"] = verify_cell_green(t, files, info["nodes"], info["weights"])
+    return result

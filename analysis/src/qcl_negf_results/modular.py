@@ -17,6 +17,7 @@ from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_matsubara import _bdd
 from .modular_authors import author_chain
+from .modular_cells import verify_cells
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_history import history
 from .modular_kernels import read_kernels
@@ -152,7 +153,7 @@ def _arrays(root, t):
     return files
 
 
-def _saved_free(root, t, *, parent=False, kernels=None):
+def _saved_free(root, t, *, parent=False, kernels=None, green=False):
     """По одному предшествующему шагу. Последний хранится в самом каталоге точки."""
     rows = t.get("free_files", [])
     expected = {f"free_{i}" for i in range(1, len(rows)+1)}
@@ -169,8 +170,12 @@ def _saved_free(root, t, *, parent=False, kernels=None):
         files = _arrays(area, point)
         _require(all(np.array_equal(row[k], files[k]) for k in ("current", "profile")),
                  "modular free recorded output")
+        cells = verify_cells(area, point, files, i+1, _arrays, kernels=kernels, green=green, parent=parent)
         if not parent:
             result = replay(point, files, final=False)
+            if cells is not None:
+                result["cell_replay"] = cells
+                result["diagnostic_failures"].extend(cells["gates"])
             if kernels is not None:
                 tested = scatter(point, files, kernels, final=False)
                 result["fresh_relative"] = tested["fresh_relative"]
@@ -220,7 +225,8 @@ def _restart(root, prior, t):
         _require(identical(old["passport"], t["passport"]), "modular restart passport")
     _axes(old)
     parent_files = _arrays(prior, old)
-    history(old, parent_files)
+    parent_history = history(old, parent_files)
+    verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
     _mass(prior, old, parent_files)
     parent_fill = verify_fill_start(prior, old)
     fill = verify_fill_start(root, t, source=(old, parent_files))
@@ -260,8 +266,22 @@ def _read(card, root, prior, *, green=False, offset=False):
     steps = history(t, files)
     restart = _restart(root, prior, t)
     kernels = read_kernels(root, t) if "kernel_witness" in t else None
-    earlier = _saved_free(root, t, kernels=kernels)
+    earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
+    cells = verify_cells(root, t, files, steps.get("free", 1), _arrays, kernels=kernels, green=green)
+    if cells is not None:
+        result["cell_replay"] = cells
+        result["diagnostic_failures"].extend(cells["gates"])
+        result["unverified"].extend(("quadrature_coverage", "contour_construction", "phase_scatter_matrices"))
+        if "external_used" in t:
+            external = t["external_used"]
+            _require(prior is None and not steps["prepared"] and steps["free"] == 1
+                     and all(identical(external["files"][k], t["mode_files"][k])
+                             for k in ("used_n", "used_p", "used_U")) and identical(t["mu"], external["mu"]),
+                     "modular cell external input")
+            _digest(external["summary_sha256"])
+            result["external_used"] = external
+            result["unverified"].append("original_external_state")
     result["diagnostic_failures"].extend(steps.get("newton", {}).get("diagnostic_failures", []))
     mass = _mass(root, t, files)
     if mass is not None:
@@ -271,7 +291,7 @@ def _read(card, root, prior, *, green=False, offset=False):
     if green:
         from .modular_green import verify_green
         # Выборочные срезы дополняют интегралы. Не объявляем все узлы проверенными.
-        result["green_samples"] = verify_green(t, files)
+        result["green_samples"] = verify_green(t, files) if cells is None else cells["samples"]
     if kernels is not None:
         from .modular_groups import verify_groups
 
