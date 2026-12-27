@@ -146,7 +146,7 @@ function _modular_admission(request,output)
     end
     memory = big(plan.required_bytes)
     if hasproperty(request.iteration,:anderson)
-        anderson = LinkedCore.linked_modular_anderson_plan(nz,ne,plan.nk,options.history,
+        anderson = LinkedCore.linked_modular_anderson_plan(plan.nz,plan.ne,plan.nk,options.history,
             request.iteration.steps,request.iteration.anderson)
         memory += anderson.extra_bytes
         disk += 2big(anderson.log_bytes)
