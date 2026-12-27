@@ -8,6 +8,7 @@ import numpy as np
 from .equilibrium import _require, _same
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_energy_groups import _components
+from .modular_exchange_start import exchange_cost
 from .modular_models import INELASTIC_BDD_IDS, model as _model
 
 _PROJECTION_LIMIT = 1.e-8
@@ -107,7 +108,10 @@ def resolved_cost(t, coarse):
     if joint:
         extra += p["joint_la"]["extra_bytes"]
         added_disk += 2**20
-    return extra, record+added_disk
+    # Обе проверки лимитов среды используют одну полную надбавку.
+    # Обмен F→C однократен и не входит ни в plan.required_bytes, ни в цену LA.
+    exchange_ram, exchange_disk = exchange_cost(t)
+    return extra+exchange_ram, record+added_disk+exchange_disk
 
 
 def verify_resolved_plan(t, coarse, base_disk):

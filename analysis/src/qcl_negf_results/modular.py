@@ -23,6 +23,7 @@ from .modular_radial import verify_radial
 from .modular_offgrid import offgrid_axis, offgrid_factor
 from .modular_offgrid_replay import offgrid_replay
 from .modular_resolved_la import _same_bits, paired_la, resolved_la
+from .modular_exchange_start import verify_exchange_start
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_group_start import verify_group_start
 from .modular_phase_transfer import verify_phase_transfer
@@ -89,6 +90,7 @@ def _inputs(card, t):
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
+    _require("start_exchange" not in request or "request" in t, "modular exchange_start request")
     _require("group_start" not in request or "request" in t, "modular group_start request")
     _require(not {"phase_start", "phase_power"}.intersection(request) or "request" in t, "modular phase request")
     _require("mass_near" not in request or "request" in t, "modular field mass near request")
@@ -257,6 +259,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     if kernels is None and "phase_power" in t and "kernel_witness" in t:
         kernels = read_kernels(root, t)
     if prior is None:
+        verify_exchange_start(root, t)
         verify_fill_start(root, t)
         verify_group_start(root, t, kernels, saved=files)
         verify_phase_transfer(root, t, saved=files, kernels=kernels)
@@ -306,6 +309,8 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     group = verify_group_start(root, t, kernels, source=(old, parent_files), saved=files)
     parent_phase = verify_phase_transfer(prior, old, saved=parent_files, kernels=parent_kernels)
     phase = verify_phase_transfer(root, t, source=(old, parent_files), saved=files, kernels=kernels)
+    parent_exchange = verify_exchange_start(prior, old, saved=parent_files)
+    exchange = verify_exchange_start(root, t, source=(prior, old), saved=files)
     if "phase_power" in old:
         from .modular_phase_power import verify_phase_power_schema
 
@@ -318,7 +323,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     # Без подготовки и изменения заполнения три входных файла совпадают с выбранной стороной предка.
     mode = t.get("restart_mode")
     first, direct = first_saved_input(t)
-    if direct and fill is None and group is None and phase is None:
+    if direct and fill is None and group is None and phase is None and exchange is None:
         _require(identical(old["mu"], t["mu"]), "modular restart mu")
         for key in ("n", "p", "U"):
             _require(identical(old["mode_files"][mode+"_"+key], first["used_"+key]),
@@ -350,6 +355,10 @@ def _restart(root, prior, t, *, files=None, kernels=None):
         report["phase_start"] = phase
     if parent_phase is not None:
         report["parent_phase_start"] = parent_phase
+    if exchange is not None:
+        report["exchange_start"] = exchange
+    if parent_exchange is not None:
+        report["parent_exchange_start"] = parent_exchange
     if "phase_power" in old:
         report["parent_phase_power_unverified"] = True
     if parent_anchors is not None and {"la_sampling", "within"} & parent_anchors.keys():
@@ -468,6 +477,12 @@ def _read(card, root, prior, *, green=False, offset=False):
             result["unverified"].append("initial_restart_state")
         if restart.get("parent_phase_power_unverified"):
             result["unverified"].append("parent_phase_power_unverified")
+        for key in ("exchange_start", "parent_exchange_start"):
+            comparison = restart.get(key)
+            if comparison is not None:
+                result["diagnostic_failures"].extend(key+"_"+name for name in comparison["diagnostic_failures"])
+                if not comparison["source_verified"]:
+                    result["unverified"].extend((key+"_source", key+"_centres"))
         if any(not item["verification"] for item in restart.get("parent_support", ())):
             result["diagnostic_failures"].append("parent_support_rounding")
         if any(not item.get("pilot_verified", True) for item in restart.get("parent_support", ())):

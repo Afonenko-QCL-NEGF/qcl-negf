@@ -47,6 +47,8 @@ def _subcell_plan(t):
             "classes", "lengths", "kernel_bytes", "history", "pad", "required_bytes", "offgrid", "cell"}
     if joint_la(t):
         keys.update(("la_sampling", "joint_la"))
+        if "start_exchange" in req:
+            keys.add("exchange_start")
     _require(plan.keys() == keys and t["storage"].keys() == {"matrix", "kernel_bytes", "history", "required_bytes"}
              and identical(plan["modes"], 0) and identical(plan["history"], 0)
              and "offgrid" not in t["iteration"], "modular subcell plan fields")
