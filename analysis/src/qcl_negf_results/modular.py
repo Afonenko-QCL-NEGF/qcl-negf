@@ -100,7 +100,7 @@ def _inputs(card, t):
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
-    _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes"} & request.keys()
+    _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
              or "request" in t, "modular radial request")
     _require("request" not in t or identical(t["request"], request), "modular request")
     base = card.parent/request["base"]

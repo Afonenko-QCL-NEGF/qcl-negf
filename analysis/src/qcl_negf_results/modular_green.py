@@ -34,7 +34,12 @@ def _selection(t, files, samples):
     return points
 
 
-def _layout(t, files, samples, max_bytes, max_work, quadrature):
+def _fft_work(size, pairs):
+    # Одно ядро, прямое и обратное преобразования каждой пары координат.
+    return (1+2*pairs)*size*(size.bit_length()-1)
+
+
+def _layout(t, files, samples, max_bytes, max_work, quadrature, *, defer_fft=False):
     a, shift, op = t["axes"], t["shift"], t["operator"]
     nz, ne, nk = a["nz"], a["ne"], a["nk"]
     periods = op["periods"]
@@ -66,8 +71,10 @@ def _layout(t, files, samples, max_bytes, max_work, quadrature):
     longest = max(c+2*h for _, _, c in classes)
     # Для свёртки нужны разные лаги от -(ne+pad-1) до ne+pad-1.
     size = 1 << (2*(ne+pad)-2).bit_length()
-    transforms = len(classes)*(1+nz*(nz+1))
-    work = blocks*nz**3+transforms*size*(size.bit_length()-1)
+    work = blocks*nz**3
+    # Для пакета фаз цена БПФ включается после проверки обеих инжекций.
+    if not defer_fft:
+        work += len(classes)*_fft_work(size, nz*(nz+1)//2)
     _require(work <= max_work, "modular Green work budget")
     fixed = 16*((longest+24)*nz**2+8*size+12*longest+4*nz*nk)
     column = 16*(5*size+4*ne+8*longest)
@@ -83,7 +90,7 @@ def _plan(t, files, samples, max_bytes, max_work):
     return points, classes, pad, size, batch, blocks, fixed+batch*column, work
 
 
-def _sigma(n, p, rows, pad, size, batch, *, phase=0., out=None):
+def _sigma(n, p, rows, pad, size, batch, *, phase=0., out=None, diagonal=False):
     """Интеграл Коши от постоянной на ячейках ширины. Обрабатываем часть пар координат."""
     nz, _, ne = n.shape
     if out is None:
@@ -105,7 +112,9 @@ def _sigma(n, p, rows, pad, size, batch, *, phase=0., out=None):
         kernel[lag] = np.log1p(1./((lag-.5)+phase))/(2*np.pi)
         kernel[-lag] = -np.log1p(1./((lag-.5)-phase))/(2*np.pi)
     spectrum = np.fft.fft(kernel)
-    left, right = np.triu_indices(nz)
+    # У пропущенных пар после out.fill остаётся точный нуль на всех
+    # строках, в том числе в причинном продолжении за физические края.
+    left, right = np.diag_indices(nz) if diagonal else np.triu_indices(nz)
     for start in range(0, len(left), batch):
         i, j = left[start:start+batch], right[start:start+batch]
         width = .5*((n[i, j]+p[i, j])+(n[j, i]+p[j, i]).conj())
@@ -197,7 +206,7 @@ def _geometry(t, files):
     return diagonal+u[:, None], links, ends
 
 
-def _class_response(t, files, geometry, key, cuts, pad, size, batch, *, phases=None):
+def _class_response(t, files, geometry, key, cuts, pad, size, batch, *, phases=None, diagonal_sigma=False):
     """Один класс связанных энергий в центре или на пакете общих для всех периодов фаз."""
     a, shift, voltage = t["axes"], t["shift"], t["voltage"]
     nz, ne, h = a["nz"], a["ne"], t["operator"]["periods"]//2
@@ -215,7 +224,7 @@ def _class_response(t, files, geometry, key, cuts, pad, size, batch, *, phases=N
         energy = energy+phases[:, None]*a["step"]
         sigma = np.empty((len(phases), len(rows), nz, nz), complex)
         for phase, out in zip(phases, sigma, strict=True):
-            _sigma(n, p, rows, pad, size, batch, phase=phase, out=out)
+            _sigma(n, p, rows, pad, size, batch, phase=phase, out=out, diagonal=diagonal_sigma)
         idx = np.arange(nz)
 
     def block(j):
