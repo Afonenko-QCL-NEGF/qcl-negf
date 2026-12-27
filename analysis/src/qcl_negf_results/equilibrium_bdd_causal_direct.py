@@ -14,6 +14,7 @@ from .equilibrium_bdd_constrained import constraint_check, constraint_pair, cons
 from .equilibrium_bdd_contour_charge import side_observer, verify_sides
 from .equilibrium_bdd_direct import _scatter, _split
 from .equilibrium_bdd_energy_groups import check_vertices
+from .equilibrium_bdd_floor import CONTOUR_METRICS
 from .equilibrium_bdd_kinetic import kinetic_check, kinetic_pair, kinetic_trace
 from .equilibrium_bdd_replay import _MATRIX, _NUMBER, _RATE, _checked_peak, _gap, _kinetic_relative
 from .equilibrium_bdd_smooth import smooth_line_errors
@@ -340,7 +341,7 @@ def _quadrature(src, t, measure, files, earlier, used, fresh):
 def root_iterations(t):
     """Счётчик итогового шага. Пробы при подготовке источников считаются отдельно."""
     mode, count = t["causal"]["mode"], t["metrics"]["roots"]
-    prepared = mode == "neutral" and t["causal"].get("prepare_metric") == "contour"
+    prepared = mode == "neutral" and t["causal"].get("prepare_metric") in CONTOUR_METRICS
     _require(type(count) is int and (1 <= count <= 20 if mode == "neutral" and not prepared
                                      else (mode in ("free", "driven") or prepared) and count == 0),
              "BDD causal root count")
@@ -352,7 +353,7 @@ def _root_search(t, earlier):
     if count:
         return dict(status="reported", iterations=count)
     mu = t["used_mu"]
-    if t["causal"].get("prepare_metric") == "contour":
+    if t["causal"].get("prepare_metric") in CONTOUR_METRICS:
         _require(t["causal"].get("contour_charge") is True and earlier is not None
                  and type(mu) is float and identical(t["fresh_mu"], mu)
                  and identical(t["preparation"]["log"][-1]["mu"], mu), "BDD prepared contour mu")

@@ -65,6 +65,29 @@ def _vectors(t, row):
     _gap(m["field"], t["voltage"]*a["energy_scale_eV"]*current[0], "modular free field", _POWER)
 
 
+def _anderson_plan(t, steps):
+    req, plan = t["request"], t.get("plan", {})
+    _require(("anderson" in req) == ("anderson" in plan), "modular Anderson control")
+    if "anderson" not in req:
+        return
+    h, method = req.get("history", 0), req["anderson"]
+    _require(type(h) is int and 2 <= h <= 24 and method in ("joint", "joint_floor")
+             and {"iteration", "environment", "operator", "storage"} <= t.keys()
+             and identical(t["storage"]["history"], h), "modular Anderson method")
+    z, e, k = (t["axes"][key] for key in ("nz", "ne", "nk"))
+    matrix = 16*z*z*e*k
+    packed = 16*(3*(z*(z+1)//2)*e*k+z)
+    small = 8*(12*h*h+2*z*h+24*h+k+z*z+8*z)+2**17
+    log = steps*(2048+64*(4*h+2*z+16))
+    extra = max(0, (2*h+1)*packed-4*h*matrix)+small+3*log
+    other = sum(plan.get(key, {}).get("extra_bytes", 0) for key in ("cell", "radial"))
+    env = t["environment"]
+    _require(identical(plan["anderson"], dict(method=method, history=h, steps=steps,
+                                             extra_bytes=extra, log_bytes=log))
+             and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra+other
+             and env["required_disk_bytes"] >= 2*log, "modular Anderson plan")
+
+
 def _controls(t, mode, steps, free):
     """Сверить явные параметры и раскрытые Runner значения по умолчанию."""
     req = t["request"]
@@ -80,6 +103,9 @@ def _controls(t, mode, steps, free):
         _require(accel == "none" or (accel == allowed and req.get("backend", "band") == "band"),
                  "modular accelerator")
         iteration["accelerator"] = accel
+    _anderson_plan(t, steps)
+    if "anderson" in req:
+        iteration["anderson"] = req["anderson"]
     cell = {}
     if req.get("quadrature", "centres") == "adaptive":
         level, order = req.get("cell_level", 4), req.get("guard_order", 8)
@@ -212,6 +238,11 @@ def history(t, files):
              "modular history totals")
     report = dict(status="checked", prepare=mode, prepared=prepared, free=free, tail=tail,
                   last_failures=last["failures"], matrix_steps_checked=1)
+    from .modular_anderson import verify_anderson
+
+    checked = verify_anderson(t)
+    if checked:
+        report["anderson"] = checked
     if adaptive:
         report["phase_balances"] = phase_checks
     if assisted:

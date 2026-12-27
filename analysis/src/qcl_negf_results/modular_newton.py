@@ -56,7 +56,10 @@ def _warmup(t, limit):
             _equal(amount, (before-1.)/before, "transfer surplus")
         else:
             _require(-1. <= amount < 0., "modular Newton transfer shortage")
-        _require(mix.keys() == {"clipped", "amount", "peak", "coeff"}, "modular Newton mixing fields")
+        expected = {"clipped", "amount", "peak", "coeff"}
+        if "anderson" in t["request"]:
+            expected.add("joint")
+        _require(mix.keys() == expected, "modular Newton mixing fields")
         _clip(mix, limit)
         coeff, peak = mix["coeff"], mix["peak"]
         _require(type(coeff) is list and len(coeff) == min(row["step"], depth)

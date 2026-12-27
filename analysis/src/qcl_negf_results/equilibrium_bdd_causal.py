@@ -14,6 +14,7 @@ from .equilibrium_bdd_causal_direct import causal_direct, root_iterations
 from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_energy_groups import verify_groups
+from .equilibrium_bdd_floor import CONTOUR_METRICS, FLOOR_METRICS
 from .equilibrium_bdd_frozen import verify_frozen
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_potential import trace_header, verify_trace
@@ -152,7 +153,7 @@ def _header(t, src, digest, *, plan):
     fields = {"subdivisions", "mode", "interpolation"}
     contour = "contour_charge" in op
     _require(("contour" in t) == (contour and not plan)
-             and (op.get("prepare_metric") == "contour") == (contour and op.get("mode") == "neutral"),
+             and (op.get("prepare_metric") in CONTOUR_METRICS) == (contour and op.get("mode") == "neutral"),
              "BDD contour report presence")
     if contour:
         fields.add("contour_charge")
@@ -280,7 +281,7 @@ def _arrays(root, t, *, field_probe=None):
     if "potential_trace" in t:
         verify_trace(t["passport"], t["potential_trace"], metrics["roots"], t["used_mu"],
                      used["U"], fresh["U"], np.sum(data["I"], axis=1))
-    if t["causal"].get("prepare_metric") == "contour":
+    if t["causal"].get("prepare_metric") in CONTOUR_METRICS:
         last = t["preparation"]["log"][-1]
         _require(identical(t["used_mu"], last["mu"]) and np.array_equal(used["U"], last["U"]),
                  "BDD contour prepared input")
@@ -422,6 +423,8 @@ def _verify(card, source, step, restart, *, verified_source=None, observer=None)
                 out["result"]["unverified"].append("intermediate_root_sources_and_rejected_trials")
             elif "prepare_metric" in t["causal"]:
                 out["result"]["unverified"].append("intermediate_thermal_injection_norms")
+            if t["causal"].get("prepare_metric") in FLOOR_METRICS:
+                out["result"]["unverified"].append("intermediate_kinetic_gram_denominators")
             if t["causal"].get("prepare_metric") == "guarded":
                 out["result"]["unverified"].append("intermediate_guard_thermal_evaluations")
     _require(_document(directory, name)[1] == signature and _document(source, "summary.toml")[1] == digest

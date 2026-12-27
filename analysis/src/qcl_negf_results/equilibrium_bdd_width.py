@@ -7,6 +7,7 @@ import numpy as np
 
 from .equilibrium import _E, _require
 from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_floor import CONTOUR_METRICS, FLOOR_METRICS, FloorAudit
 from .equilibrium_bdd_root import root_log
 from .equilibrium_matsubara import _poisson
 
@@ -17,9 +18,13 @@ def width_controls(t, *, plan):
     _require(enabled == ("prepare_history" in op) and ("preparation" in t) == (enabled and not plan),
              "BDD width preparation presence")
     if "prepare_metric" in op:
-        _require(enabled and op["prepare_metric"] in ("joint", "guarded", "root", "contour")
+        _require(enabled and op["prepare_metric"] in ("joint", "guarded", "root", "contour", *FLOOR_METRICS)
                  and type(op["prepare_history"]) is int
                  and op["prepare_history"] > 0, "BDD preparation metric")
+        if op["prepare_metric"] in FLOOR_METRICS:
+            contour = op["prepare_metric"] in CONTOUR_METRICS
+            _require((op.get("contour_charge") is True and "thermal_scattering" not in op) if contour
+                     else "contour_charge" not in op, "BDD preparation floor measure")
     if not enabled:
         return False
     steps, depth = op["prepare_steps"], op["prepare_history"]
@@ -56,7 +61,11 @@ def _check_log(t, steps, depth):
     fields = numbers | {"j", "extra", "accepted", "limited", "c", "profile", "raw_U", "U"}
     joint = "prepare_metric" in t["causal"]
     guarded = t["causal"].get("prepare_metric") == "guarded"
-    contour = t["causal"].get("prepare_metric") == "contour"
+    contour = t["causal"].get("prepare_metric") in CONTOUR_METRICS
+    floor = None
+    if t["causal"].get("prepare_metric") in FLOOR_METRICS:
+        fields.add("floor")
+        floor = FloorAudit(t["passport"], z, depth)
     if contour:
         fields.add("contour")
     if guarded:
@@ -120,6 +129,8 @@ def _check_log(t, steps, depth):
                      and abs(row["dU"]-gauss["delta_U"]) <= 1e-10
                      and row["profile_L1"] >= 0 and abs(row["profile_L1"]-defect) <= 1e-10,
                      "BDD joint preparation diagnostics")
+            if floor is not None:
+                floor.check(row, u, gauss)
         mixed.append(.5*(u+row["raw_U"]))
         expected = np.asarray(c) @ np.asarray(mixed[-m:])
         mu, u = row["mu"], np.array(row["U"])

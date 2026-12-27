@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .equilibrium import _require
 from .equilibrium_bdd_checkpoint import _digest, identical
+from .equilibrium_bdd_floor import FLOOR_METRICS
 from .equilibrium_matsubara import _GRIDS
 
 
@@ -178,7 +179,8 @@ def _causal_storage(t, layout, m, threads):
         states = (2+int(depth > 0)+depth)*triangle+8*depth*(z+4*depth)
         derivatives = 8*min(threads, k)*(n*q*(2*b+6)+4+r*r)
         transform = 8*n*q*(z+24)
-        log = 2*steps*(4096+128*z+64*depth)
+        floor = t["causal"].get("prepare_metric") in FLOOR_METRICS
+        log = 2*steps*(4096+128*z+64*depth+1024*floor)
         buffers = states+derivatives+transform+log
         smooth.update(prepare_triangle=triangle, prepare_log=log, prepare_buffers=buffers)
         extra += buffers
