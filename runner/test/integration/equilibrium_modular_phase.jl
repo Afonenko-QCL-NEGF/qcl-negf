@@ -278,6 +278,11 @@ function same_step(a,b)
 end
 
 @testset "Передача фаз обеих инжекций и порядок усреднения мощности" begin
+    # Взаимная компенсация больших событий влияет только на точность
+    # сверки способов суммирования, не на физический допуск.
+    @test R._modular_phase_close(0.,2.e-9,1.e-9,20.)
+    @test_throws ArgumentError R._modular_phase_close(0.,2.e-9)
+    @test_throws ArgumentError R._modular_phase_close(0.,2.e-9,1.e-9,Inf)
     mktempdir() do root
         cfg = Dict{String,Any}("bdd_coordinates"=>true,"bdd_interface"=>"local_product",
             "bdd_periods"=>3,"lo_longitudinal"=>"continuum","roughness"=>"exponential",

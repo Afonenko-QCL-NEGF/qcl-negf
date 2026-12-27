@@ -107,9 +107,10 @@ function _modular_phase_origin(directory,t,plan,s)
     return nothing
 end
 
-function _modular_phase_close(a,b,atol=1.e-9)
-    _modular_cell_real(a) && _modular_cell_real(b) &&
-        isapprox(a,b;rtol=1.e-10,atol) || throw(ArgumentError("changed phase measurement"))
+function _modular_phase_close(a,b,atol=1.e-9,scale=0.)
+    _modular_cell_real(a) && _modular_cell_real(b) && _modular_cell_real(scale) &&
+        abs(a-b)<=atol+1.e-10*max(abs(a),abs(b),abs(scale)) ||
+        throw(ArgumentError("changed phase measurement"))
 end
 
 function _modular_phase_delta(d,a,b)
@@ -159,6 +160,10 @@ function _modular_phase_power(directory,t,plan,s)
         _modular_phase_close(d[mode]["fresh"],sum(a->a[mode]["power"],values(d["channels"])))
         _modular_phase_close(d[mode]["collision_fresh"],sum(a->a[mode]["collision"],values(d["channels"])),1.e-6)
     end
+    # Прямая и парная формы вычитают встречные потоки. Сравнение
+    # арифметики в масштабе этих потоков совпадает с проверкой Solver.
+    # Порог физического баланса на свободном шаге от них не зависит.
+    energy = t["axes"]["energy_scale_eV"]*(maximum(abs,t["axes"]["en"])+abs(t["voltage"])/2)
     for (name,row) in d["channels"]
         _modular_phase_delta(row,row["resolved"]["power"],row["mean"]["power"])
         for mode in ("resolved","mean")
@@ -166,7 +171,7 @@ function _modular_phase_power(directory,t,plan,s)
             keys(a)==Set(parts) && all(_modular_cell_real,values(a)) ||
                 throw(ArgumentError("changed phase channel"))
             _modular_phase_close(a["pair_power"],a["absorption_power"]-a["emission_power"])
-            _modular_phase_close(a["power"],a["pair_power"])
+            _modular_phase_close(a["power"],a["pair_power"],1.e-9,energy*max(a["gain"],a["loss"]))
             mode=="resolved" || continue
             b = t["channels"][name]
             for k in parts
