@@ -65,6 +65,11 @@ def _controls(t, mode, steps, free):
     blend, pairs = req.get("blend", .5), req.get("check_pairs", True)
     _require(_finite(blend) and 0 < blend <= 1 and type(pairs) is bool, "modular iteration options")
     iteration = dict(prepare=mode, steps=steps, free=free, blend=float(blend), check_pairs=pairs)
+    if "accelerator" in req:
+        accel = req["accelerator"]
+        _require(accel == "none" or (accel == "diagonal" and coord and t["model"]["covariance"] == "D"
+                 and req.get("backend", "band") == "band"), "modular accelerator")
+        iteration["accelerator"] = accel
     _require("iteration" not in t or identical(t["iteration"], iteration), "modular iteration")
     phases, tails = req.get("phases", 17), req.get("tails", 0 if coord else 1)
     dispersion, backend = req.get("dispersion", "causal"), req.get("backend", "band")

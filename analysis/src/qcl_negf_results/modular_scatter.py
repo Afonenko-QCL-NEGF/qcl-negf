@@ -100,8 +100,16 @@ def _matrix_error(saved, calculated, name):
     def norm(a):
         return np.linalg.norm(a, axis=(0, 1))
 
-    scale = np.maximum(np.maximum(norm(saved), norm(calculated)), np.finfo(float).tiny)
-    error = float(np.max(norm(saved-calculated)/scale))
+    # До возведения в квадрат приводим обе матрицы одной энергии к общей
+    # степени двойки. Она не превосходит наибольшую компоненту, кроме
+    # субнормального диапазона, где сохраняется прежний нижний предел tiny.
+    peak = np.full(saved.shape[2:], np.finfo(float).tiny)
+    for part in (saved.real, saved.imag, calculated.real, calculated.imag):
+        np.maximum(peak, abs(part).max(axis=(0, 1)), out=peak)
+    unit = np.ldexp(1., np.frexp(peak)[1]-1)
+    a, b = saved/unit, calculated/unit
+    scale = np.maximum(np.maximum(norm(a), norm(b)), 1.)
+    error = float(np.max(norm(a-b)/scale))
     _require(error <= _MATRIX, "modular kernel fresh_"+name)
     return error
 
