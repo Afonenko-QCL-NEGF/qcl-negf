@@ -41,10 +41,12 @@ def _point(tmp_path, shift, dispersion="causal"):
     return t, files
 
 
-def _dense(t, files, e, k):
+def _dense(t, files, e, k, *, phase=0., hilbert_phase=None):
     """Собираем цепь от целевой энергии, без выбора начала класса и поверхностных блоков."""
     shift, voltage = t["shift"], t["voltage"]
     a = t["axes"]
+    if hilbert_phase is None:
+        hilbert_phase = phase
     if shift:
         inside = [i for i in range(5) if (i-e) % shift == 0]
         if shift < 0:
@@ -67,7 +69,7 @@ def _dense(t, files, e, k):
     N, P = np.zeros_like(B), np.zeros_like(B)
     for period, row in enumerate(rows):
         sl = slice(3*period, 3*period+3)
-        energy = a["en"][e]+(period-target)*voltage
+        energy = a["en"][e]+(period-target)*voltage+phase*a["step"]
         B[sl, sl] += np.diag(energy-diagonal)
         if 0 <= row < 5:
             N[sl, sl] = files["used_n"][:, :, row, k]
@@ -76,7 +78,7 @@ def _dense(t, files, e, k):
         elif t["operator"]["dispersion"] == "truncated":
             continue
         for i in range(5):
-            ratio = abs((row-i+.5)/(row-i-.5))
+            ratio = abs(((row-i+.5)+hilbert_phase)/((row-i-.5)+hilbert_phase))
             width = files["used_n"][:, :, i, k]+files["used_p"][:, :, i, k]
             B[sl, sl] -= width*(math.log(ratio)/(2*math.pi))
     for edge in (0, -1):

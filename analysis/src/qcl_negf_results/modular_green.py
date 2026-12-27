@@ -34,12 +34,12 @@ def _selection(t, files, samples):
     return points
 
 
-def _plan(t, files, samples, max_bytes, max_work):
+def _layout(t, files, samples, max_bytes, max_work, quadrature):
     a, shift, op = t["axes"], t["shift"], t["operator"]
     nz, ne, nk = a["nz"], a["ne"], a["nk"]
     periods = op["periods"]
     _require(t["model"]["representation"] == "bdd_coordinates" and op["tails"] == 0
-             and op["dispersion"] in ("causal", "truncated") and op["quadrature"] == "centres"
+             and op["dispersion"] in ("causal", "truncated") and op["quadrature"] == quadrature
              and type(periods) is int and periods == t["configuration"]["bdd_periods"]
              and periods >= 3 and periods % 2 == 1, "modular Green coordinate operator")
     _require(type(shift) is int and abs(shift) < ne and t["voltage"] == shift*a["step"]
@@ -71,23 +71,39 @@ def _plan(t, files, samples, max_bytes, max_work):
     _require(work <= max_work, "modular Green work budget")
     fixed = 16*((longest+24)*nz**2+8*size+12*longest+4*nz*nk)
     column = 16*(5*size+4*ne+8*longest)
+    return points, classes, pad, size, blocks, longest, fixed, column, work
+
+
+def _plan(t, files, samples, max_bytes, max_work):
+    layout = _layout(t, files, samples, max_bytes, max_work, "centres")
+    points, classes, pad, size, blocks, _, fixed, column, work = layout
+    nz = t["axes"]["nz"]
     batch = min(64, nz*(nz+1)//2, (max_bytes-fixed)//column)
     _require(batch >= 1, "modular Green memory budget")
     return points, classes, pad, size, batch, blocks, fixed+batch*column, work
 
 
-def _sigma(n, p, rows, pad, size, batch):
+def _sigma(n, p, rows, pad, size, batch, *, phase=0., out=None):
     """Интеграл Коши от постоянной на ячейках ширины. Обрабатываем часть пар координат."""
     nz, _, ne = n.shape
-    out = np.zeros((len(rows), nz, nz), complex)
+    if out is None:
+        out = np.empty((len(rows), nz, nz), complex)
+    out.fill(0.)
     active = np.flatnonzero((-pad <= rows) & (rows < ne+pad))
     energies = rows[active]
     inside = (0 <= energies) & (energies < ne)
     # log |(d+1/2)/(d−1/2)| / (2π) = atanh(1/(2d)) / π при d ≠ 0.
     lag = np.arange(1, ne+pad)
     kernel = np.zeros(size)
-    kernel[lag] = np.arctanh(.5/lag)/np.pi
-    kernel[-lag] = -kernel[lag]
+    if phase == 0.:
+        kernel[lag] = np.arctanh(.5/lag)/np.pi
+        kernel[-lag] = -kernel[lag]
+    else:
+        # У ненулевой фазы ядро не нечётно. Сначала вычитаем половину
+        # шага из целого лага, чтобы у ближайшей грани не округлиться в 0.
+        kernel[0] = np.arctanh(2*phase)/np.pi
+        kernel[lag] = np.log1p(1./((lag-.5)+phase))/(2*np.pi)
+        kernel[-lag] = -np.log1p(1./((lag-.5)-phase))/(2*np.pi)
     spectrum = np.fft.fft(kernel)
     left, right = np.triu_indices(nz)
     for start in range(0, len(left), batch):
@@ -121,31 +137,38 @@ def _surfaces(block, rates, hop, cuts, length, nz, left):
         if j == last:
             break
         b = block(j)
-        b[contact, contact] -= hop**2*g
+        b[..., contact, contact] -= hop**2*g
         # Нужна строка обращения, поэтому решаем с обычным транспонированием.
-        row = np.linalg.solve(b.T, basis)
-        g = row[outer]
-        transfer = abs(hop*row[contact])**2
-        n, p = (transfer*v+(row@source@row.conj()).real for v, source in zip((n, p), rates(j), strict=True))
+        row = np.linalg.solve(b.swapaxes(-1, -2), basis)
+        g = row[..., outer]
+        transfer = abs(hop*row[..., contact])**2
+        # Первая ось при наличии пакета фаз независима для каждого узла.
+        def inject(source):
+            if row.ndim == 1:
+                return (row@source@row.conj()).real
+            return ((row@source)*row.conj()).sum(axis=1).real
+
+        n, p = (transfer*v+inject(source) for v, source in zip((n, p), rates(j), strict=True))
     return result
 
 
 def _centre(b, rates, hop, left, right):
     for i, environment in ((0, left), (-1, right)):
-        b[i, i] -= hop**2*environment[0]
-    G = np.linalg.solve(b, np.eye(len(b)))
+        b[..., i, i] -= hop**2*environment[0]
+    G = np.linalg.solve(b, np.eye(b.shape[-1]))
     populations = []
     for index, source in enumerate(rates, 1):
-        outside = source.copy()
-        outside[0, 0] += hop**2*left[index]
-        outside[-1, -1] += hop**2*right[index]
-        populations.append(G@outside@G.conj().T)
+        outside = np.broadcast_to(source, b.shape).copy()
+        outside[..., 0, 0] += hop**2*left[index]
+        outside[..., -1, -1] += hop**2*right[index]
+        populations.append(G@outside@G.conj().swapaxes(-1, -2))
     L, P = populations
 
     def seam(i, environment):
         g, occupied, _ = environment
-        adjacent = hop*(G[i, i]*occupied+L[i, i]*g.conjugate())
-        return float(2*(hop*adjacent.imag))
+        adjacent = hop*(G[..., i, i]*occupied+L[..., i, i]*g.conjugate())
+        current = 2*(hop*adjacent.imag)
+        return float(current) if b.ndim == 2 else current
 
     return dict(G=G, L=L, P=P, left=-seam(0, left), right=seam(-1, right))
 
@@ -174,6 +197,48 @@ def _geometry(t, files):
     return diagonal+u[:, None], links, ends
 
 
+def _class_response(t, files, geometry, key, cuts, pad, size, batch, *, phases=None):
+    """Один класс связанных энергий в центре или на пакете общих для всех периодов фаз."""
+    a, shift, voltage = t["axes"], t["shift"], t["voltage"]
+    nz, ne, h = a["nz"], a["ne"], t["operator"]["periods"]//2
+    diagonal, links, (hop, wall_l, wall_r) = geometry
+    hopping = np.diag(links, 1)+np.diag(links, -1)
+    zero = np.zeros((nz, nz), complex)
+    k, origin, count = key
+    offsets = np.arange(count+2*h)-count//2-h
+    rows = origin+offsets*shift
+    n, p = (files[name][:, :, :, k] for name in ("used_n", "used_p"))
+    energy = a["en"][origin]
+    if phases is None:
+        sigma = _sigma(n, p, rows, pad, size, batch)
+    else:
+        energy = energy+phases[:, None]*a["step"]
+        sigma = np.empty((len(phases), len(rows), nz, nz), complex)
+        for phase, out in zip(phases, sigma, strict=True):
+            _sigma(n, p, rows, pad, size, batch, phase=phase, out=out)
+        idx = np.arange(nz)
+
+    def block(j):
+        d = diagonal[:, k]-offsets[j]*voltage
+        if j == 0:
+            d[0] += wall_l
+        if j == len(rows)-1:
+            d[-1] += wall_r
+        if phases is None:
+            return np.diag(energy-d)-hopping-sigma[j]
+        b = -hopping-sigma[:, j]
+        b[:, idx, idx] += energy-d
+        return b
+
+    def rates(j):
+        e = rows[j]
+        return (n[:, :, e], p[:, :, e]) if 0 <= e < ne else (zero, zero)
+
+    first, last = (_surfaces(block, rates, hop, cuts, len(rows), nz, side) for side in (True, False))
+    for j, e in cuts.items():
+        yield e, int(offsets[j]), _centre(block(j), rates(j), hop, first[j], last[j])
+
+
 def verify_green(t, files, samples=None, *, max_bytes=128*2**20, max_work=2**30):
     """Проверить выбранные (e,k) с нуля на уже прочитанной точке БДД.
 
@@ -181,36 +246,14 @@ def verify_green(t, files, samples=None, *, max_bytes=128*2**20, max_work=2**30)
     файлов. Для max_work считаем n³ на блочное решение и m log₂(m) на БПФ.
     """
     points, classes, pad, size, batch, blocks, estimate, work = _plan(t, files, samples, max_bytes, max_work)
-    a, shift, voltage = t["axes"], t["shift"], t["voltage"]
-    nz, ne, h = a["nz"], a["ne"], t["operator"]["periods"]//2
-    diagonal, links, (hop, wall_l, wall_r) = _geometry(t, files)
-    hopping = np.diag(links, 1)+np.diag(links, -1)
-    zero = np.zeros((nz, nz), complex)
+    geometry = _geometry(t, files)
     checked = {}
-    for (k, origin, count), cuts in classes.items():
-        offsets = np.arange(count+2*h)-count//2-h
-        rows = origin+offsets*shift
-        n, p = (files[name][:, :, :, k] for name in ("used_n", "used_p"))
-        sigma = _sigma(n, p, rows, pad, size, batch)
-
-        def block(j):
-            d = diagonal[:, k]-offsets[j]*voltage
-            if j == 0:
-                d[0] += wall_l
-            if j == len(rows)-1:
-                d[-1] += wall_r
-            return np.diag(a["en"][origin]-d)-hopping-sigma[j]
-
-        def rates(j):
-            e = rows[j]
-            return (n[:, :, e], p[:, :, e]) if 0 <= e < ne else (zero, zero)
-
-        first, last = (_surfaces(block, rates, hop, cuts, len(rows), nz, side) for side in (True, False))
-        for j, e in cuts.items():
-            measured = _centre(block(j), rates(j), hop, first[j], last[j])
-            checked[e, k] = dict(_compare(files, e, k, measured), origin=origin, periods=len(rows),
-                                 offset=int(offsets[j]), energy_E0=a["en"][e])
-        del sigma
+    for key, cuts in classes.items():
+        k, origin, count = key
+        for e, offset, measured in _class_response(t, files, geometry, key, cuts, pad, size, batch):
+            checked[e, k] = dict(_compare(files, e, k, measured), origin=origin,
+                                 periods=count+t["operator"]["periods"]-1,
+                                 offset=offset, energy_E0=t["axes"]["en"][e])
     return dict(status="checked", index_base=0, limit=_LIMIT, samples=[checked[pair] for pair in points],
                 max_error=max(max(row["errors"].values()) for row in checked.values()),
                 blocks_solved=blocks, estimated_bytes=estimate, estimated_work=work,
