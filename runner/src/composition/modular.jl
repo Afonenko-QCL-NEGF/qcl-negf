@@ -1,4 +1,5 @@
 include("modular_input.jl")
+include("modular_anderson.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
 include("modular_cell_moments.jl")
@@ -150,6 +151,10 @@ end
 Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
 Сдвиг в карточке относится к исходному шагу, в результате — к дроблёному.
 Сохраняются прямой контроль на старых центрах и его перенос в новую меру.
+При `history >= 2` варианты `anderson = "joint"` и `"joint_floor"`
+записывают нормы шести невязок. Вторая схема ограничивает вес уже
+малых поправок U, профиля и числа. Рестарт проверяет прошлую историю.
+Следующая подготовка начинает новое окно с выбранным методом.
 """
 function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
         restart=nothing,from=:fresh,observe=identity)

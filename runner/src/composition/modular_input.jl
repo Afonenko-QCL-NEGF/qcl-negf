@@ -1,5 +1,5 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
-    "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
+    "phases","tails","history","anderson","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
     "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule","cell_moments",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid")
 
@@ -17,7 +17,7 @@ function _modular_request(card)
         get(r,"base",nothing) isa String && !isempty(r["base"]) && !isabspath(r["base"]) &&
         get(r,"model",nothing) isa String && get(r,"shift",nothing) isa Int ||
         throw(ArgumentError("expected modular input, relative base, model and integer shift"))
-    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature","cell_rule","radial_rule")
+    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature","cell_rule","radial_rule","anderson")
         get(r,name,"") isa String || throw(ArgumentError("expected a string for $name"))
     end
     rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
@@ -105,6 +105,11 @@ function _modular_request(card)
         lo_longitudinal=Symbol(cfg["lo_longitudinal"]),la_options,projection_tolerance=cfg["projection_limit"])
     iteration = (;prepare,steps,free,blend=Float64(blend),check_pairs)
     haskey(r,"accelerator") && (iteration = (;iteration...,accelerator))
+    if haskey(r,"anderson")
+        r["anderson"] in ("joint","joint_floor") && history>=2 ||
+            throw(ArgumentError("anderson requires joint or joint_floor and history >= 2"))
+        iteration = (;iteration...,anderson=Symbol(r["anderson"]))
+    end
     if quadrature===:adaptive
         iteration = (;iteration...,quadrature,cell_level,guard_order)
         haskey(r,"cell_rule") && (iteration = (;iteration...,cell_rule))
@@ -140,6 +145,14 @@ function _modular_admission(request,output)
         disk += record+7big(parent.matrix)+8big(nz+1)*parent.ne*plan.nk+32nz+2^16+2^20
     end
     memory = big(plan.required_bytes)
+    if hasproperty(request.iteration,:anderson)
+        anderson = LinkedCore.linked_modular_anderson_plan(nz,ne,plan.nk,options.history,
+            request.iteration.steps,request.iteration.anderson)
+        memory += anderson.extra_bytes
+        disk += 2big(anderson.log_bytes)
+        memory<=typemax(Int) || throw(ArgumentError("Anderson plan exceeds address space"))
+        plan = (;plan...,anderson,required_bytes=Int(memory))
+    end
     if hasproperty(request.iteration,:quadrature)
         (;cell_level,guard_order,steps,free) = request.iteration
         cell = LinkedCore.linked_modular_cell_plan(plan.nz,plan.ne,plan.nk,plan.pad,options.workers;

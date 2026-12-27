@@ -3,10 +3,10 @@
 function _bdd_contour_control(enabled,metric,mode,rule,order,thermal,refine,mix,restart)
     enabled isa Bool || throw(ArgumentError("invalid BDD contour charge"))
     if !enabled
-        metric===:contour && throw(ArgumentError("missing BDD contour charge"))
+        metric in (:contour,:contour_floor) && throw(ArgumentError("missing BDD contour charge"))
         return
     end
-    ((mode===:neutral && metric===:contour) || (mode===:free && metric===:width)) &&
+    ((mode===:neutral && metric in (:contour,:contour_floor)) || (mode===:free && metric===:width)) &&
         rule===:midpoint && order>0 && thermal===:direct && !refine && mix===1. &&
         restart isa AbstractString && hasmethod(LinkedCore.linked_bdd_causal_step,
         Tuple{LinkedCore.LinkedProblem,Any,Any,Any},(:contour_charge,)) ||
@@ -40,7 +40,7 @@ end
 function _bdd_contour_report(t)
     op=t["causal"]
     enabled=haskey(op,"contour_charge")
-    enabled==haskey(t,"contour") && ((get(op,"prepare_metric","")=="contour")==
+    enabled==haskey(t,"contour") && ((get(op,"prepare_metric","") in ("contour","contour_floor"))==
         (enabled && get(op,"mode","")=="neutral")) ||
         throw(ArgumentError("changed BDD contour charge report"))
     enabled || return

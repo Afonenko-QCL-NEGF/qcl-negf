@@ -21,9 +21,14 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         area_rule=:gauss,area_stencil=5,thermal_scattering=:direct,prepare_steps=0,prepare_history=0,packed::Bool=false,verify_transfer::Bool=false,driven::Bool=false,
         prepare_charge::Bool=false,drive_boundary=:window,prepare_kinetic::Bool=false,prepare_constrained::Bool=false,
         source_steps=0,source_history=0,source_budget=source_steps,contour_charge::Bool=false,
-        observable::Bool=false)
+        observable::Bool=false,prepare_metric=:width)
     _bdd_area_control(area_order,interpolation,area_rule,area_stencil) || throw(ArgumentError("invalid BDD area order"))
-    _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule)
+    _bdd_width_control(prepare_steps,prepare_history,area_order,area_rule,
+        driven ? :driven : :neutral;prepare_metric)
+    if _bdd_width_floored(prepare_metric)
+        (prepare_metric===:contour_floor)==contour_charge && (!contour_charge || thermal_scattering===:direct) ||
+            throw(ArgumentError("incompatible BDD charge and width limits"))
+    end
     !isnothing(grid) && haskey(input.cfg,"field_steps") ||
         throw(ArgumentError("causal step requires a BDD field card"))
     z,r,k,n,pad = big.((input.nz,input.cfg["rank"],input.cfg["rings"],grid.length,grid.pad))
@@ -158,7 +163,7 @@ function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_
         smooth = (;smooth...,reserve...)
     end
     if prepare_steps>0
-        width = _bdd_width_storage(n,positions,r,k,z,threads,prepare_steps,prepare_history)
+        width = _bdd_width_storage(n,positions,r,k,z,threads,prepare_steps,prepare_history,prepare_metric)
         memory += width.prepare_buffers
         disk += width.prepare_triangle+width.prepare_log
         smooth = (;smooth...,width...)
@@ -542,7 +547,7 @@ end
     causal_equilibrium_step(card, source, directory; subdivisions=1, mode=:neutral,
         interpolation=:linear, area_order=0, area_rule=:gauss, area_stencil=5,
         width_mix=1.0, thermal_scattering=:direct, limiter=:dyadic, area_refine=false, compare_refinement=false,
-        prepare_steps=0, prepare_history=0, prepare_metric=:width, prepare_charge=false,
+        prepare_steps=0, prepare_history=0, prepare_metric=:width, prepare_charge=false, contour_charge=false,
         drive_boundary=:window, prepare_kinetic=false, prepare_constrained=false, packed_area=area_order!=0,
         source_steps=0, source_history=0, source_budget=source_steps, restart=nothing,
         transport_sha256=nothing, check=false)
@@ -603,6 +608,12 @@ end
 с проверкой положительности. История начинается заново при каждом вызове.
 При ненулевой истории `prepare_metric=:joint` включает в метрику Андерсона
 обе тепловые инжекции, потенциал, число и профиль наряду с Γ.
+Вариант `prepare_metric=:joint_floor` ограничивает вес трёх малых
+невязок. Для поправки U, профиля по z ячейкам и числа до подбора μ
+нижние пределы норм составляют 10⁻¹⁰ kT, 10⁻¹⁰ / √z и 10⁻¹¹.
+В журнале `floor.denominators` хранятся квадраты масштабов Γ, n, p,
+U, профиля и числа после ограничения, в `floor.limited` — признаки
+срабатывания по последним трём блокам.
 `prepare_metric=:guarded` строит экстраполяцию по Γ и сравнивает пробную
 и прямую подстановки по семи невязкам на следующем тепловом шаге.
 При `prepare_metric=:root` задайте `prepare_history=3` и прямое рассеяние.
@@ -613,6 +624,7 @@ end
 
 При `contour_charge=true` на повторной равномерной мере подготовка
 `prepare_metric=:contour` определяет μ и потенциал по замкнутому контуру.
+Для этой же меры с указанными пределами задайте `prepare_metric=:contour_floor`.
 Затем оставьте `contour_charge=true` и задайте `mode=:free` без подготовки.
 Сводка `contour` хранит заряд и профиль по обеим линиям и вертикалям, а
 `metrics` и `contour.direct_U` — контроль прямого интеграла занятой компоненты.
@@ -731,7 +743,8 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     report = _run_equilibrium(card,root;check=true,
         causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
             prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge,drive_boundary,
-            prepare_kinetic,prepare_constrained,source_steps,source_history,source_budget,contour_charge,!isnothing(observable)))
+            prepare_kinetic,prepare_constrained,source_steps,source_history,source_budget,
+            contour_charge,!isnothing(observable),prepare_metric))
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
@@ -896,7 +909,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     end
 end
 
-function _equilibrium_causal_cli(args)
+function _equilibrium_causal_options(args)
     length(args)>=3 || throw(ArgumentError("equilibrium-causal expects CARD RESULT OUTPUT"))
     opts = _cli_options(args[4:end],("--subdivisions","--mode","--interpolation","--area-order",
         "--area-rule","--area-stencil","--area-refine","--compare-refinement","--width-mix","--thermal-scattering","--limiter",
@@ -919,7 +932,7 @@ function _equilibrium_causal_cli(args)
         throw(ArgumentError("--area-refine only accepts true"))
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
-    report = causal_equilibrium_step(args[1:3]...;subdivisions=parse(Int,get(opts,"--subdivisions","1")),
+    return (;subdivisions=parse(Int,get(opts,"--subdivisions","1")),
         mode=Symbol(get(opts,"--mode","neutral")),interpolation=Symbol(get(opts,"--interpolation","linear")),
         area_order=parse(Int,get(opts,"--area-order","0")),area_rule=Symbol(get(opts,"--area-rule","gauss")),
         area_stencil=parse(Int,get(opts,"--area-stencil","5")),
@@ -938,6 +951,11 @@ function _equilibrium_causal_cli(args)
         probe_role=haskey(opts,"--probe-role") ? Symbol(opts["--probe-role"]) : nothing,
         probe_zero=get(opts,"--probe-zero",nothing),
         thermal_scattering=Symbol(get(opts,"--thermal-scattering","direct")),restart=get(opts,"--restart",nothing),check)
-    TOML.print(stdout,check ? report : report["metrics"];sorted=true)
+end
+
+function _equilibrium_causal_cli(args)
+    options = _equilibrium_causal_options(args)
+    report = causal_equilibrium_step(args[1:3]...;options...)
+    TOML.print(stdout,options.check ? report : report["metrics"];sorted=true)
     return 0
 end

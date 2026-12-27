@@ -1,24 +1,30 @@
 include("equilibrium_causal_root.jl")
 
+_bdd_width_floored(metric) = metric in (:joint_floor,:contour_floor)
+
 # Подготовка принадлежит одной подстановке. Следующий вызов начинает
 # новую историю с обеих fresh-инжекций предыдущего полного шага.
 function _bdd_width_control(steps,depth,order,rule,mode=:neutral,mix=1.,refine=false;prepare_metric=:width)
     steps isa Int && depth isa Int && 0<=depth<=steps &&
-        (prepare_metric===:width || (prepare_metric===:root && depth==3) || (prepare_metric in (:joint,:guarded,:contour) && depth>0)) &&
+        (prepare_metric===:width || (prepare_metric===:root && depth==3) ||
+            (prepare_metric in (:joint,:guarded,:contour,:joint_floor,:contour_floor) && depth>0)) &&
         (steps==0 || (order>0 && rule===:midpoint && mode===:neutral && mix==1. && !refine)) ||
         throw(ArgumentError("invalid BDD width preparation"))
+    !_bdd_width_floored(prepare_metric) || isdefined(LinkedCore,:linked_bdd_width_limits) ||
+        throw(ArgumentError("Solver lacks BDD width limits"))
 end
 
 # Только новая метрика добавляет ключ. Старый формат соответствует :width.
 function _bdd_width_metric(op)
     haskey(op,"prepare_metric") || return :width
-    op["prepare_metric"] in ("joint","guarded","root","contour") && get(op,"prepare_history",nothing) isa Int &&
+    op["prepare_metric"] in ("joint","guarded","root","contour","joint_floor","contour_floor") &&
+        get(op,"prepare_history",nothing) isa Int &&
         op["prepare_history"]>0 && haskey(op,"prepare_steps") ||
         throw(ArgumentError("invalid BDD preparation metric"))
     return Symbol(op["prepare_metric"])
 end
 
-function _bdd_width_storage(n,q,r,k,z,threads,steps,history)
+function _bdd_width_storage(n,q,r,k,z,threads,steps,history,metric=:width)
     h=big(history)
     b=r*(r+1)÷2
     width=8n*q*b*k
@@ -27,9 +33,54 @@ function _bdd_width_storage(n,q,r,k,z,threads,steps,history)
     states=(2+(h>0)+h)*width+8h*(z+4h)
     derivatives=8min(threads,k)*(n*q*(2b+6)+4+r^2)
     transform=8n*q*(z+24)
-    log=2big(steps)*(4096+128z+64h)
+    # Обе копии журнала содержат таблицу с шестью числами и тремя флагами.
+    log=2big(steps)*(4096+128z+64h+(_bdd_width_floored(metric) ? 1024 : 0))
     return (;prepare_triangle=width,prepare_log=log,
         prepare_buffers=states+derivatives+transform+log)
+end
+
+function _bdd_width_floor(t,z)
+    passport=get(t,"passport",nothing)
+    passport isa AbstractDict && z isa Int && z>0 &&
+        all(k->get(passport,k,nothing) isa Real && !(passport[k] isa Bool) &&
+            isfinite(passport[k]) && passport[k]>0,("lattice_K","E0_eV")) ||
+        throw(ArgumentError("invalid BDD width scales"))
+    # Как при сборке теплового оператора, переводим kT из эВ в E₀.
+    kT=ustrip(u"eV",QCLDomain.CODATA.kᴮₑᵥ*(passport["lattice_K"]*u"K"))/passport["E0_eV"]
+    a=LinkedCore.linked_bdd_width_limits(kT,z)
+    return (;limits=(a.dU^2,a.profile^2,a.number^2),window=NTuple{3,Float64}[])
+end
+
+# U и число до поиска μ известны во всём окне Андерсона. Для невязки
+# профиля сохранена только норма L¹, поэтому проверяем обе границы L².
+function _bdd_width_floor_row!(audit,row,u,depth)
+    a=row["floor"]
+    a isa AbstractDict && length(a)==2 && get(a,"denominators",nothing) isa AbstractVector &&
+        get(a,"limited",nothing) isa AbstractVector ||
+        throw(ArgumentError("malformed BDD width limits"))
+    d,flags=a["denominators"],a["limited"]
+    length(d)==6 && all(x->x isa Float64 && isfinite(x) && x>=0,d) &&
+        length(flags)==3 && all(x->x isa Bool,flags) ||
+        throw(ArgumentError("invalid BDD width limits"))
+    # В каждом члене окна f² и (1−f)² не превосходят единицу,
+    # а их сумма не меньше 1/2. Максимумы могут быть на разных шагах.
+    max(d[2],d[3])<=d[1]*(1+1e-10) && d[2]+d[3]>=.5*d[1]*(1-1e-10) ||
+        throw(ArgumentError("inconsistent thermal BDD width denominators"))
+    (;limits,window)=audit
+    length(window)==depth && popfirst!(window)
+    du=row["raw_U"]-u
+    push!(window,(dot(du,du),row["profile_L1"]^2,(row["Iold"]-1)^2))
+    for i in (1,3)
+        raw=maximum(x->x[i],window)
+        flags[i]==(raw<limits[i]) && isapprox(d[i+3],max(raw,limits[i]);rtol=128eps(Float64)) ||
+            throw(ArgumentError("changed BDD width denominator at step $(row["j"])"))
+    end
+    upper=maximum(x->x[2],window)
+    lower=upper/length(u)
+    tol=128eps(Float64)*length(u)
+    all(i->d[3+i]>=limits[i] && (!flags[i] || d[3+i]==limits[i]),1:3) &&
+        lower<=(1+tol)*d[5] && (flags[2] || d[5]<=(1+tol)*upper) ||
+        throw(ArgumentError("inconsistent BDD width limits at step $(row["j"])"))
 end
 
 # При каждом делении c заменяется на (c+e_m)/2. Проверяем предел нормы
@@ -95,6 +146,10 @@ function _bdd_width_report(t)
     p=t["preparation"]
     cfg=t["configuration"]
     z=sum(cfg["cells"])
+    floored=_bdd_width_floored(metric)
+    all(row->haskey(row,"floor")==floored,p["log"]) ||
+        throw(ArgumentError("missing or unexpected BDD width limits"))
+    audit=floored ? _bdd_width_floor(t,z) : nothing
     metric===:root && return _bdd_root_report(t,steps,depth,z)
     points=t["rule"]["length"]*length(t["nodes"])*cfg["rings"]
     finite(x)=x isa Float64 && isfinite(x)
@@ -112,7 +167,7 @@ function _bdd_width_report(t)
         m=max(1,min(j,depth))
         accepted=row["accepted"]
         compared=_bdd_width_guard(row,metric===:guarded)
-        _bdd_contour_row(row,metric===:contour)
+        _bdd_contour_row(row,metric in (:contour,:contour_floor))
         row["j"]===j && row["mu_in"]===mu &&
             all(k->finite(row[k]),("mu","Iold","I","rP","residual","psd","check")) &&
             abs(row["I"]-1)<=1e-10 && row["psd"]>=-1e-10 && 0<=row["check"]<=1e-10 &&
@@ -132,6 +187,7 @@ function _bdd_width_report(t)
                 max(row["wn_thermal"],row["wp_thermal"])<=2+1e-10 &&
                 row["dU"]==maximum(abs,row["raw_U"]-u) ||
                 throw(ArgumentError("invalid joint BDD preparation diagnostics at step $j"))
+            floored && _bdd_width_floor_row!(audit,row,u,depth)
             length(mixed)==depth && popfirst!(mixed)
             push!(mixed,u+.5*(row["raw_U"]-u))
             u=row["U"]
