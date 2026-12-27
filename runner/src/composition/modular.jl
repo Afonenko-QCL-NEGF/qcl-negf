@@ -10,6 +10,7 @@ include("modular_inertia.jl")
 include("modular_radial.jl")
 include("modular_offgrid.jl")
 include("modular_fill_start.jl")
+include("modular_group_start.jl")
 
 export run_modular
 
@@ -80,6 +81,12 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         fraction = Float64(request.r["start_fraction"])
         start = LinkedCore.linked_modular_fill_start(q,start;fraction)
         report["fill_start"] = _modular_fill_witness(directory,start,fraction)
+    elseif !isnothing(request.group_start)
+        group = LinkedCore.linked_modular_fill_group(q,start;request.group_start...)
+        start = group.state
+        root = mkdir(joinpath(directory,"group_start"))
+        files = Dict(k=>_equilibrium_binary(root,k,start[Symbol(k)]) for k in ("n","p","U"))
+        report["group_start"] = Dict("info"=>_equilibrium_plain(group.info),"files"=>files)
     end
     free_files,cell_files,radial_files = Any[],Any[],Any[]
     adaptive = hasproperty(iteration,:quadrature)
@@ -145,7 +152,9 @@ end
 Для повтора последнего свободного шага выберите его вход `from=:used`,
 для продолжения — пересобранную пару и потенциал `from=:fresh`.
 В карточке перехода из нуля в поле `start_fraction` задаёт долю начального
-заполнения при той же ширине. Это отдельный старт до подготовки. Проверка
+заполнения при той же ширине. Для M3…M8 другой старт `group_start`
+переносит заполнение между двумя компонентами при том же полном числе
+на первом полевом шаге. Поправку делают однократно до подготовки. Проверка
 `check=true` читает входы и рестарт, не создавая каталога результата.
 При `quadrature = "adaptive"` контроль центров, фазы и две контурные
 массы хранятся вместе с ячеечными средними. Параметры `cell_level`,
@@ -190,9 +199,9 @@ function run_modular(card::AbstractString,directory::AbstractString;check::Bool=
         admission = _modular_admission(request,output)
         report = _modular_report(request,admission)
         parent = isnothing(restart) ? nothing : _modular_parent(abspath(restart),report,admission.plan,from)
-        if haskey(request.r,"start_fraction")
+        if haskey(request.r,"start_fraction") || !isnothing(request.group_start)
             !isnothing(parent) && from===:fresh && iszero(parent.t["shift"]) ||
-                throw(ArgumentError("start_fraction requires fresh data from zero bias"))
+                throw(ArgumentError("start_fraction and group_start require fresh data from zero bias"))
         end
         check && return report
         return _modular_produce!(abspath(card),output,request,admission,report,parent,observe)

@@ -1,7 +1,25 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","mass_near","start_fraction","quadrature","cell_level","guard_order","cell_rule","cell_moments",
+    "accelerator","mass_order","mass_near","start_fraction","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid")
+
+function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,quadrature,check_pairs,shift)
+    haskey(r,"group_start") || return nothing
+    g = r["group_start"]
+    g isa AbstractDict && keys(g)==Set(("a","b","sign","fraction")) ||
+        throw(ArgumentError("group_start requires exactly a, b, sign and fraction"))
+    a,b,sign,f = g["a"],g["b"],g["sign"],g["fraction"]
+    a isa Int && b isa Int && min(a,b)>0 && a!=b &&
+        sign isa Int && sign in (-1,0,1) && f isa Union{Int,Float64} && 0<f<=1 ||
+        throw(ArgumentError("expected distinct positive group indices, sign in -1:1 and fraction in (0,1]"))
+    model.id in (:M3,:M4,:M5,:M6,:M7,:M8) && model.representation===:bdd_coordinates &&
+        !iszero(shift) && backend===:band && dispersion===:causal && quadrature===:centres &&
+        check_pairs===true && accelerator in (:none,:diagonal) && prepare!==:transfer_newton &&
+        !any(k->haskey(r,k),("start_fraction","save_history","radial_rule")) &&
+        get(r,"offset",false)===false && get(r,"mass_order",0)===0 ||
+        throw(ArgumentError("group_start requires the paired causal BDD field step of M3…M8 on the original rings"))
+    return (;a,b,sign,fraction=Float64(f))
+end
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -96,6 +114,8 @@ function _modular_request(card)
             (free==1 || save_free) ||
             throw(ArgumentError("save_history requires true, Anderson preparation without Newton and a saved first free step"))
     end
+    group_start = _modular_group_options(r,model,backend,dispersion,accelerator,prepare,
+        quadrature,check_pairs,shift)
     base = abspath(dirname(card),r["base"])
     islink(base) && throw(ArgumentError("unexpected base symlink"))
     input = _equilibrium_card(base)
@@ -128,7 +148,29 @@ function _modular_request(card)
         haskey(r,"cell_moments") && (iteration = (;iteration...,cell_moments=true))
     end
     isnothing(radial) || (iteration = (;iteration...,radial...))
-    return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order)
+    return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order,group_start)
+end
+
+# Один расчёт объёма для плана точки и рестарта из сохранённого TOML.
+_modular_disk_field(p,k) = p isa NamedTuple ? getproperty(p,k) : p[String(k)]
+function _modular_record_bytes(plan)
+    nz,ne,nk,matrix = map(k->_modular_disk_field(plan,k),(:nz,:ne,:nk,:matrix))
+    return 7big(matrix)+8(big(nz)+1)*ne*nk+32big(nz)+2^16
+end
+
+function _modular_base_disk(plan,steps,free,save_free)
+    nz,ne,nk,kernels = map(k->_modular_disk_field(plan,k),(:nz,:ne,:nk,:kernel_bytes))
+    record = _modular_record_bytes(plan)
+    copies = save_free ? free : 1
+    disk = copies*record+kernels+2^24+2048*(ne+big(nz)^2)+
+        (big(steps)+free)*(2^15+128big(nz))
+    if plan isa NamedTuple ? hasproperty(plan,:offgrid) : haskey(plan,"offgrid")
+        parent = _modular_disk_field(plan,:offgrid)
+        matrix = _modular_disk_field(parent,:matrix)
+        old_ne = _modular_disk_field(parent,:ne)
+        disk += record+_modular_record_bytes((;nz,ne=old_ne,nk,matrix))+2^20
+    end
+    return disk
 end
 
 function _modular_admission(request,output)
@@ -149,13 +191,8 @@ function _modular_admission(request,output)
         ne = plan.ne
     end
     copies = request.save_free ? request.iteration.free : 1
-    record = 7big(plan.matrix)+8(nz+1)*ne*plan.nk+32nz+2^16
-    disk = copies*record+plan.kernel_bytes+2^24+2048*(ne+nz^2)+
-        (request.iteration.steps+request.iteration.free)*(2^15+128nz)
-    if hasproperty(plan,:offgrid)
-        parent = plan.offgrid
-        disk += record+7big(parent.matrix)+8big(nz+1)*parent.ne*plan.nk+32nz+2^16+2^20
-    end
+    record = _modular_record_bytes(plan)
+    disk = _modular_base_disk(plan,request.iteration.steps,request.iteration.free,request.save_free)
     memory = big(plan.required_bytes)
     if hasproperty(request.iteration,:anderson)
         anderson = LinkedCore.linked_modular_anderson_plan(plan.nz,plan.ne,plan.nk,options.history,
@@ -249,6 +286,17 @@ function _modular_admission(request,output)
         extra = LinkedCore._modular_fill_start_bytes(plan.nz,plan.ne,plan.nk)
         memory += extra
         disk += extra+2^16
+    end
+    if !isnothing(request.group_start)
+        # Окончательные метки требуют фактической опоры всех ядер и колец.
+        max(request.group_start.a,request.group_start.b)<=plan.ne ||
+            throw(ArgumentError("group index outside the energy grid"))
+        extra_bytes = LinkedCore.linked_modular_fill_group_bytes(plan.nz,plan.ne,plan.nk)
+        data = 2big(plan.matrix)+8big(plan.nz)+2^17+1024big(plan.ne)
+        memory += extra_bytes
+        disk += data
+        data<=typemax(Int) || throw(ArgumentError("group start exceeds address space"))
+        plan = (;plan...,group_start=(;extra_bytes,disk_bytes=Int(data)))
     end
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("modular data exceed address space"))
     environment = _admit_execution_resources(;memory_bytes=Int(memory),disk_bytes=Int(disk),directory)
