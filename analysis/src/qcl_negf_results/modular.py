@@ -178,6 +178,18 @@ def _saved_free(root, t, *, parent=False, kernels=None):
     return results
 
 
+def _mass(root, t, files):
+    order = t.get("request", {}).get("mass_order", 0)
+    _require(type(order) is int and (order == 0 or (2 <= order <= 64 and t["shift"] == 0))
+             and (order > 0) == ("mass" in t), "modular mass order")
+    if order:
+        from .modular_mass import verify_mass
+
+        return verify_mass(root, t, files)
+    _require(not (root / "mass").exists() and not (root / "mass").is_symlink(), "unexpected modular mass")
+    return None
+
+
 def _restart(root, prior, t):
     _require(("previous_sha256" in t) == (prior is not None), "modular restart presence")
     if prior is None:
@@ -199,7 +211,10 @@ def _restart(root, prior, t):
                  and identical(old["shift"], req["shift"]), "modular restart request")
         _require(identical(old["passport"], t["passport"]), "modular restart passport")
     _axes(old)
-    history(old, _arrays(prior, old))
+    parent_files = _arrays(prior, old)
+    history(old, parent_files)
+    _mass(prior, old, parent_files)
+    del parent_files
     _saved_free(prior, old, parent=True)
     projector(old)
     if "kernel_witness" in old:
@@ -233,6 +248,11 @@ def _read(card, root, prior, *, green=False):
     kernels = read_kernels(root, t) if "kernel_witness" in t else None
     earlier = _saved_free(root, t, kernels=kernels)
     result = replay(t, files)
+    mass = _mass(root, t, files)
+    if mass is not None:
+        result["mass_replay"] = mass
+        result["diagnostic_failures"].extend(mass["diagnostic_failures"])
+        result["unverified"].extend(mass["unverified"])
     if green:
         from .modular_green import verify_green
         # Выборочные срезы дополняют интегралы. Не объявляем все узлы проверенными.
