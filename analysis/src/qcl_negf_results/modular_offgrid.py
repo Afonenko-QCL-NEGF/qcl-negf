@@ -95,9 +95,24 @@ def _plan(t, s):
     return expected
 
 
+def _point_disk(t, coarse):
+    """Штатные файлы точки, журнал и обе опоры при дроблении ячеек."""
+    p, it = t["plan"], t["iteration"]
+    z, e, k = p["nz"], p["ne"], p["nk"]
+
+    def record(size, count):
+        return 7*size+8*(z+1)*count*k+32*z+2**16
+
+    copies = it["free"] if t["request"].get("save_free", False) else 1
+    disk = copies*record(p["matrix"], e)+p["kernel_bytes"]+2**24+2048*(e+z*z)
+    if coarse is not None:
+        disk += record(p["matrix"], e)+record(coarse["matrix"], coarse["ne"])+2**20
+    return disk+(it["steps"]+it["free"])*(2**15+128*z)
+
+
 def _resources(t, coarse):
     p, env, storage = t["plan"], t["environment"], t["storage"]
-    req, it = t["request"], t["iteration"]
+    req = t["request"]
     z, e, k = p["nz"], p["ne"], p["nk"]
     matrix, chain, channels = p["matrix"], p["chain_bytes"], len(t["kernel_witness"])
     history = p["history"]
@@ -117,12 +132,11 @@ def _resources(t, coarse):
              and p["required_bytes"] >= max(storage["required_bytes"], fixed+p["kernel_bytes"])
              and env["required_memory_bytes"] >= p["required_bytes"]+fill, "modular offgrid memory budget")
 
-    def record(size, count):
-        return 7*size+8*(z+1)*count*k+32*z+2**16
+    disk = _point_disk(t, coarse)
+    if "group_start" in req or "group_start" in p:
+        from .modular_group_start import verify_group_plan
 
-    copies = it["free"] if req.get("save_free", False) else 1
-    disk = (copies+1)*record(matrix, e)+record(coarse["matrix"], coarse["ne"])+2**20
-    disk += p["kernel_bytes"]+2**24+2048*(e+z*z)+(it["steps"]+it["free"])*(2**15+128*z)
+        verify_group_plan(t)
     _require(env["required_disk_bytes"] >= disk+(fill+2**16 if fill else 0), "modular offgrid disk budget")
 
 

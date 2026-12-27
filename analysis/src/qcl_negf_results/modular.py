@@ -22,6 +22,7 @@ from .modular_radial import verify_radial
 from .modular_offgrid import offgrid_axis, offgrid_factor
 from .modular_offgrid_replay import offgrid_replay
 from .modular_fill_start import first_saved_input, verify_fill_start
+from .modular_group_start import verify_group_start
 from .modular_history import history
 from .modular_history_window import verify_history_window, verify_history_link
 from .modular_kernels import read_kernels
@@ -101,6 +102,7 @@ def _inputs(card, t):
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
+    _require("group_start" not in request or "request" in t, "modular group_start request")
     _require("mass_near" not in request or "request" in t, "modular field mass near request")
     _require(request.get("cell_rule") != "resonance" or "request" in t, "modular cell resonance request")
     _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
@@ -224,10 +226,11 @@ def _mass(root, t, files):
     return None
 
 
-def _restart(root, prior, t):
+def _restart(root, prior, t, *, files=None, kernels=None):
     _require(("previous_sha256" in t) == (prior is not None), "modular restart presence")
     if prior is None:
         verify_fill_start(root, t)
+        verify_group_start(root, t, kernels, saved=files)
         return None
     _require(root.resolve() != prior.resolve(), "modular restart directory")
     old, digest = _summary(prior)
@@ -257,17 +260,18 @@ def _restart(root, prior, t):
     _mass(prior, old, parent_files)
     parent_fill = verify_fill_start(prior, old)
     fill = verify_fill_start(root, t, source=(old, parent_files))
-    del parent_files
+    parent_kernels = read_kernels(prior, old) if "kernel_witness" in old else None
+    if parent_kernels is not None and "kernel_witness" in t:
+        _require(identical(old["kernel_witness"], t["kernel_witness"]), "modular restart kernels")
+    parent_group = verify_group_start(prior, old, parent_kernels, saved=parent_files)
+    group = verify_group_start(root, t, kernels, source=(old, parent_files), saved=files)
+    del parent_files, parent_kernels
     _saved_free(prior, old, parent=True)
     projector(old)
-    if "kernel_witness" in old:
-        read_kernels(prior, old)
-        if "kernel_witness" in t:
-            _require(identical(old["kernel_witness"], t["kernel_witness"]), "modular restart kernels")
     # Без подготовки и изменения заполнения три входных файла совпадают с выбранной стороной предка.
     mode = t.get("restart_mode")
     first, direct = first_saved_input(t)
-    if direct and fill is None:
+    if direct and fill is None and group is None:
         _require(identical(old["mu"], t["mu"]), "modular restart mu")
         for key in ("n", "p", "U"):
             _require(identical(old["mode_files"][mode+"_"+key], first["used_"+key]),
@@ -276,7 +280,7 @@ def _restart(root, prior, t):
                for key in ("n", "p", "U")}
     report = dict(summary_sha256=digest, seal_sha256=old["seal_sha256"],
                   previous_shift=old["shift"], same_bias=old["shift"] == t["shift"],
-                  mode=mode, input_verified=direct or fill is not None, fresh_matches_input=matches,
+                  mode=mode, input_verified=direct or fill is not None or group is not None, fresh_matches_input=matches,
                   kernel_files_checked="kernel_witness" in old)
     if parent_window is not None:
         report["parent_window"] = parent_window
@@ -287,6 +291,10 @@ def _restart(root, prior, t):
         report["fill_start"] = fill
     if parent_fill is not None:
         report["parent_fill_start"] = parent_fill
+    if group is not None:
+        report["group_start"] = group
+    if parent_group is not None:
+        report["parent_group_start"] = parent_group
     return report
 
 
@@ -299,8 +307,8 @@ def _read(card, root, prior, *, green=False, offset=False):
     window = verify_history_window(root, t, files)
     if window is not None:
         steps["history_window"] = window
-    restart = _restart(root, prior, t)
     kernels = read_kernels(root, t) if "kernel_witness" in t else None
+    restart = _restart(root, prior, t, files=files, kernels=kernels)
     earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
     direct = offgrid_replay(root, t, files, _arrays, kernels=kernels, green=green)
@@ -371,9 +379,10 @@ def _read(card, root, prior, *, green=False, offset=False):
     if restart is not None:
         if not restart["input_verified"]:
             result["unverified"].append("initial_restart_state")
-        if "parent_fill_start" in restart:
-            result["unverified"].append("parent_fill_start_source")
-        for key in ("fill_start", "parent_fill_start"):
+        for key in ("parent_fill_start", "parent_group_start"):
+            if key in restart:
+                result["unverified"].append(key+"_source")
+        for key in ("fill_start", "parent_fill_start", "group_start", "parent_group_start"):
             fill = restart.get(key)
             if fill and not fill["first_free_verified"] and not fill["first_free_after_preparation"]:
                 result["unverified"].append(key+"_first_free")

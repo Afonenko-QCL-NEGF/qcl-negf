@@ -19,13 +19,13 @@ def first_saved_input(t):
     return first, direct
 
 
-def _read_start(folder, t, records):
+def _read_start(folder, t, records, *, label="fill_start"):
     a = t["axes"]
     nz = a["nz"]
     _require(isinstance(records, dict) and records.keys() == set(_KEYS)
              and not folder.is_symlink() and folder.is_dir()
              and {p.name for p in folder.iterdir()} == {k+".bin" for k in _KEYS},
-             "modular fill_start file set")
+             "modular "+label+" file set")
     files = {}
     for key in _KEYS:
         entry = records[key]
@@ -34,7 +34,7 @@ def _read_start(folder, t, records):
         path = folder/(key+".bin")
         _require(isinstance(entry, dict) and entry.keys() == {"shape", "element", "sha256"}
                  and identical(entry["shape"], shape) and entry["element"] == element
-                 and not path.is_symlink() and path.is_file(), "modular fill_start array "+key)
+                 and not path.is_symlink() and path.is_file(), "modular "+label+" array "+key)
         files[key] = _array(folder, key, entry, "little")
     return files
 

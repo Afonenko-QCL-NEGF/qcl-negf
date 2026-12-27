@@ -151,20 +151,21 @@ def _direct(t, files, labels, rings):
     rows = np.zeros((5, ne))
     moments = np.zeros((2, ne))
     detailed = None if rings is None else np.zeros((5, ne, nk))
+
+    def dot(key, x, ring):
+        y = files[key][..., ring]
+        return np.einsum("ije,ije->e", y.real, x.real)+np.einsum("ije,ije->e", y.imag, x.imag)
+
     for k, wk in enumerate(a["wk"]):
         weight = a["spin"]*wk*a["step"]/(2*np.pi)
         current = weight*a["current_scale"]
         moment = a["spin"]*wk*a["step"]*a["current_scale"]/(2*np.pi)
         L, P = files["L"][..., k], files["P"][..., k]
 
-        def dot(key, x):
-            y = files[key][..., k]
-            return np.einsum("ije,ije->e", y.real, x.real)+np.einsum("ije,ije->e", y.imag, x.imag)
-
         values = np.empty_like(rows)
         values[0] = weight*np.trace(L, axis1=0, axis2=1).real/a["target_dimless"]
         for i, key in enumerate(("used", "fresh")):
-            net = dot(key+"_n", P)-dot(key+"_p", L)
+            net = dot(key+"_n", P, k)-dot(key+"_p", L, k)
             values[i+1] = current*net
             moments[i] += moment*net
         values[3:] = current*files["face_current"][[0, -1], :, k]
@@ -272,6 +273,17 @@ def _validate_bins(saved, bins):
     _check(saved, {key: value for key, value in bins.items() if key != "sizes"}, "bins")
 
 
+def _validate_support(saved, row):
+    """Сверить активность и меру перехода независимо от наблюдавшегося потока."""
+    for key in ("channel", "shift", "within_window", "active", "mutual", "ring_pairs"):
+        _require(identical(saved[key], row[key]), "modular groups transfer "+key)
+    for key in ("covariance_weight", "absorption_weight", "emission_weight", "thermal_error"):
+        x = saved[key]
+        floor = 1.e-14 if key == "thermal_error" else 0.
+        _require(type(x) in (float, int) and math.isfinite(x) and x >= 0
+                 and math.isclose(x, row[key], rel_tol=1.e-11, abs_tol=floor), "modular groups "+key)
+
+
 def _validate_parts(g, channels, transfers, exchange):
     _require(g["channels"].keys() == channels.keys() and len(g["transfers"]) == len(transfers),
              "modular groups channel set")
@@ -282,13 +294,9 @@ def _validate_parts(g, channels, transfers, exchange):
         _check(saved["errors"], part["errors"], name+" errors")
     for saved, row in zip(g["transfers"], transfers, strict=True):
         _require(saved.keys() == row.keys(), "modular groups transfer fields")
-        for key in ("channel", "shift", "within_window", "active", "mutual", "ring_pairs", "edges", "observed_edges"):
+        _validate_support(saved, row)
+        for key in ("edges", "observed_edges"):
             _require(identical(saved[key], row[key]), "modular groups transfer "+key)
-        for key in ("covariance_weight", "absorption_weight", "emission_weight", "thermal_error"):
-            x = saved[key]
-            floor = 1.e-14 if key == "thermal_error" else 0.
-            _require(type(x) in (float, int) and math.isfinite(x) and x >= 0
-                     and math.isclose(x, row[key], rel_tol=1.e-11, abs_tol=floor), "modular groups "+key)
         _check(saved, {key: row[key] for key in ("elastic", "absorption", "emission", "net_L1", "power")},
                row["channel"]+" transfer")
 
