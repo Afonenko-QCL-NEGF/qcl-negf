@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from .equilibrium import _EPS, _require
+from .modular_cell_contour import _moment_arrays, _moment_error
 from .modular_green import _LIMIT, _class_response, _compare, _geometry, _layout
 
 
@@ -25,12 +26,13 @@ def _rule(nodes, weights, max_bytes):
     return x, w
 
 
-def _plan(t, files, samples, count, max_bytes, max_work):
+def _plan(t, files, samples, count, max_bytes, max_work, moments=None):
     a, op = t["axes"], t["operator"]
     _require(t["model"]["id"] in ("E0", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10")
              and op["dispersion"] == "causal" and math.isfinite(a["step"]) and a["step"] > 0,
              "modular cell Green causal BDD model")
     layout = _layout(t, files, samples, max_bytes, max_work, "adaptive")
+    _moment_arrays(moments, files["L"].shape)
     points, classes, pad, size, blocks, longest, fixed, column, work = layout
     nz, ne = a["nz"], a["ne"]
     # Базовая цена включает БПФ для всех пар координат, в том числе
@@ -38,11 +40,16 @@ def _plan(t, files, samples, count, max_bytes, max_work):
     # двух кинетик, подготовку ширин и накопление на каждом узле.
     work += 4*len(points)*nz**3 + (blocks+16*len(points)+4*len(classes)*ne)*nz**2
     work *= count
+    if moments is not None:
+        work += len(points)*(count*(12*nz*nz+8)+24*nz*nz)
     _require(work <= max_work, "modular cell Green work budget")
     # Один класс в памяти. Помимо общих рабочих массивов нужны
     # накопители с поправками, срезы Σ всех фаз пакета и их поверхности.
     fixed += 64*count + 16*len(points)*(12*nz**2+32*nz+32)
     phase = 16*((longest+32)*nz**2 + 24*len(points)+32*nz)
+    if moments is not None:
+        fixed += 16*len(points)*8*nz*nz
+        phase += 16*(nz*nz+6)
     room = max_bytes-fixed-column
     _require(room >= phase, "modular cell Green memory budget")
     phases = min(count, 32, max(1, room//(2*phase)))
@@ -52,23 +59,32 @@ def _plan(t, files, samples, count, max_bytes, max_work):
     return points, classes, pad, size, cost
 
 
-def _accumulate(acc, response, links, weights):
+def _accumulate(acc, response, links, weights, nodes=None):
     """Суммировать в порядке узлов с поправкой на потерю малых слагаемых."""
     face = np.empty((len(weights), len(links)+2))
     face[:, 0], face[:, -1] = response["left"], response["right"]
     face[:, 1:-1] = 2*(links*response["L"].diagonal(offset=1, axis1=1, axis2=2).imag)
-    for name in ("G", "L", "P", "face_current"):
-        values = face if name == "face_current" else response[name]
+
+    def add(name, values, coefficients):
         total, correction = acc.get(name, (0., 0.))
-        for weight, value in zip(weights, values, strict=True):
+        for weight, value in zip(coefficients, values, strict=True):
             delta = weight*value-correction
             updated = total+delta
             correction = (updated-total)-delta
             total = updated
         acc[name] = total, correction
 
+    for name in ("G", "L", "P"):
+        add(name, response[name], weights)
+    add("face_current", face, weights)
+    if nodes is not None:
+        kinetic = response["L"]+response["P"]
+        phase = 2*nodes
+        add("real_m1", kinetic, weights*phase)
+        add("real_m2", kinetic, weights*phase**2)
 
-def _result(t, files, e, k, acc):
+
+def _result(t, files, e, k, acc, moments=None):
     face = acc["face_current"][0]
     measured = {name: acc[name][0] for name in ("G", "L", "P")}
     measured.update(left=float(face[0]), right=float(face[-1]))
@@ -80,21 +96,26 @@ def _result(t, files, e, k, acc):
     _require(error <= _LIMIT, f"modular Green internal current at e={e}, k={k}")
     row["errors"]["internal"] = error
     a = t["axes"]
+    if moments is not None:
+        for name in ("real_m1", "real_m2"):
+            value = (a["step"]/(2*np.pi))*acc[name][0]
+            row["errors"][name] = _moment_error(moments, name, e, k, value)
     scale = a["spin"]*a["wk"][k]*a["step"]*a["current_scale"]/(2*np.pi)
     row.update(energy_E0=a["en"][e], face_current=face.tolist(), contribution_A_cm2=(scale*face).tolist())
     return row
 
 
-def verify_cell_green(t, files, nodes, weights, samples=None, *, max_bytes=128*2**20, max_work=2**32):
+def verify_cell_green(t, files, nodes, weights, samples=None, *, moments=None, max_bytes=128*2**20, max_work=2**32):
     """Сверить средние G,L,P и токи до восьми срезов (e,k) на заданных узлах.
 
     Фазы смещают энергию в обращении цепи и в интеграле Коши. В обеих
     кинетиках инжекции остаются постоянными в своей ячейке даже при V=0.
+    При наличии moments оба момента L+P на шкале t=2φ включают dE/(2π).
     Проверяется применение квадратуры. Полнота её узлов требует отдельного
     контроля. Бюджет памяти не включает отображённые файлы точки.
     """
     x, w = _rule(nodes, weights, max_bytes)
-    points, classes, pad, size, cost = _plan(t, files, samples, len(x), max_bytes, max_work)
+    points, classes, pad, size, cost = _plan(t, files, samples, len(x), max_bytes, max_work, moments)
     geometry = _geometry(t, files)
     phases, batch = cost["phase_batch"], cost["column_batch"]
     checked = {}
@@ -105,9 +126,9 @@ def verify_cell_green(t, files, nodes, weights, samples=None, *, max_bytes=128*2
             part = slice(start, start+phases)
             results = _class_response(t, files, geometry, key, cuts, pad, size, batch, phases=x[part])
             for e, offset, response in results:
-                _accumulate(sums[e], response, geometry[1], w[part])
+                _accumulate(sums[e], response, geometry[1], w[part], x[part] if moments is not None else None)
                 if start+phases >= len(x):
-                    row = _result(t, files, e, k, sums[e])
+                    row = _result(t, files, e, k, sums[e], moments)
                     checked[e, k] = dict(row, origin=origin, offset=offset,
                                          periods=count+t["operator"]["periods"]-1)
     return dict(status="checked", index_base=0, limit=_LIMIT, samples=[checked[pair] for pair in points],

@@ -37,7 +37,13 @@ def _chain(t, files, e, k):
     return np.diag(diagonal)+np.diag(bonds, 1)+np.diag(bonds, -1), indices, slice(3*centre, 3*centre+3)
 
 
-def _dense(t, files, e, k, degree):
+def _blank_moments(files):
+    a = files["L"]
+    arrays = {f"{rule}_m{j}": np.zeros_like(a) for rule in ("low", "high", "real") for j in (1, 2)}
+    return dict(arrays, low_edge=np.zeros(a.shape[2:]), high_edge=np.zeros(a.shape[2:]))
+
+
+def _dense(t, files, e, k, degree, *, moments=None, label=None):
     # Независимый параметр — угол от положительной вещественной оси.
     # Все блоки обращаем вместе. Свёртку заменяет прямая сумма логарифмов.
     h, indices, centre = _chain(t, files, e, k)
@@ -57,16 +63,27 @@ def _dense(t, files, e, k, degree):
                 coeff = (np.log(lag+.5+z)-np.log(lag-.5+z))/(2*np.pi)
                 s = slice(3*m, 3*m+3)
                 b[s, s] -= width@coeff
-            g = weight*np.linalg.inv(b)[centre, centre]
+            local = np.linalg.inv(b)[centre, centre]
+            g = weight*local
             result += 1j*(g-g.conj().T)
+            if moments is not None:
+                # На дуге 2φ = exp(iθ). Восстанавливаем также обе
+                # граничные спектральные функции без интегрального веса.
+                for j in (1, 2):
+                    m = np.exp(1j*j*phi)*g
+                    moments[f"{label}_m{j}"][:, :, e, k] += 1j*(m-m.conj().T)
+                if x == nodes[0]:
+                    spectral = 1j*(local-local.conj().T)
+                    moments[label+"_edge"][e, k] += .5*step*z.imag*spectral.trace().real
     return result
 
 
-def _masses(t, files, samples):
+def _masses(t, files, samples, *, moments=None):
     low, high = (np.zeros_like(files["used_n"]) for _ in range(2))
     for e, k in samples:
         for multiple, dest in ((1, low), (2, high)):
-            dest[:, :, e, k] = _dense(t, files, e, k, multiple*t["operator"]["guard_order"])
+            dest[:, :, e, k] = _dense(t, files, e, k, multiple*t["operator"]["guard_order"],
+                                       moments=moments, label="low" if multiple == 1 else "high")
     return low, high
 
 
@@ -243,3 +260,91 @@ def test_reject_unsupported_or_over_budget_and_split_batches(tmp_path):
     for bad in ([], points*2, [(True, 1)], [(5, 0)]):
         with pytest.raises(ValueError, match="sample|indices"):
             verify_cell_contour(t, files, low, high, bad)
+
+
+@pytest.mark.parametrize("shift,diagonal", [(0, True), (1, False), (-2, True)])
+def test_complex_moments_and_both_edge_nodes(tmp_path, shift, diagonal):
+    t, files = _sample(tmp_path, shift, diagonal=diagonal)
+    points = [(1, 0), (3, 0), (2, 1)]
+    moments = _blank_moments(files)
+    low, high = _masses(t, files, points, moments=moments)
+    for array in moments.values():
+        array.flags.writeable = False
+    result = verify_cell_contour(t, files, low, high, points, moments=moments)
+    assert result["max_error"] < 2.e-12
+    for row in result["samples"]:
+        assert row["errors"].keys() == {"low", "high", "low_m1", "low_m2", "high_m1", "high_m2",
+                                       "low_edge", "high_edge"}
+    assert result["max_error"] == max(max(row["errors"].values()) for row in result["samples"])
+    json.dumps(result, allow_nan=False)
+
+
+def test_one_node_batch_and_each_new_error_enters_maximum(tmp_path):
+    t, files = _sample(tmp_path, 1)
+    points = [(2, 1)]
+    m = _blank_moments(files)
+    low, high = _masses(t, files, points, moments=m)
+    ordinary = verify_cell_contour(t, files, low, high, points)
+    split = verify_cell_contour(t, files, low, high, points, moments=m, max_bytes=40*1024)
+    assert split["samples"][0]["phase_batch"] == 1 and split["max_error"] < 2.e-12
+    assert split["estimated_bytes"] <= 40*1024 and split["estimated_work"] > ordinary["estimated_work"]
+    with pytest.raises(ValueError, match="work budget"):
+        verify_cell_contour(t, files, low, high, points, moments=m, max_work=ordinary["estimated_work"])
+    for key in ("low_m1", "low_m2", "high_m1", "high_m2", "low_edge", "high_edge"):
+        index = (2, 1) if key.endswith("edge") else (0, 1, 2, 1)
+        delta = 3.e-9 if key.endswith("edge") else 3.e-9j
+        old = m[key][index]
+        m[key][index] += delta
+        report = verify_cell_contour(t, files, low, high, points, moments=m)
+        assert 1.e-10 < report["max_error"] == report["samples"][0]["errors"][key]
+        m[key][index] += 1.e-3
+        with pytest.raises(ValueError, match=key):
+            verify_cell_contour(t, files, low, high, points, moments=m)
+        m[key][index] = old
+
+
+def test_reflected_hidden_pole_has_same_mass_and_second_moment(tmp_path):
+    t, files = _sample(tmp_path, 0, order=32)
+    e, k = 2, 0
+    for name in ("used_n", "used_p"):
+        files[name].fill(0.)
+    h, _, cut = _chain(t, files, e, k)
+    values, states = np.linalg.eigh(h)
+    step = t["axes"]["step"]
+    offset = .2*step-values[0]
+    files["used_U"] += offset
+    position = 2*(values+offset-t["axes"]["en"][e])/step
+    within = abs(position) < 1.
+    modes = states[cut, within]
+    m = _blank_moments(files)
+    low, high = _masses(t, files, [(e, k)], moments=m)
+    for j in (1, 2):
+        exact = (modes*position[within]**j)@modes.T
+        np.testing.assert_allclose(m[f"high_m{j}"][:, :, e, k], exact, rtol=0., atol=1.e-9)
+    verify_cell_contour(t, files, low, high, [(e, k)], moments=m)
+    m["high_m1"] *= -1.
+    with pytest.raises(ValueError, match="high_m1"):
+        verify_cell_contour(t, files, low, high, [(e, k)], moments=m)
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_boundary_pole_contributes_to_nearest_node_without_quadrature_weight(tmp_path, side):
+    t, files = _sample(tmp_path, 0, order=4)
+    e, k = 2, 0
+    for key in ("used_n", "used_p"):
+        files[key].fill(0.)
+    h, _, cut = _chain(t, files, e, k)
+    values, states = np.linalg.eigh(h)
+    step = t["axes"]["step"]
+    files["used_U"] += side*step/2-values[0]
+    m = _blank_moments(files)
+    low, high = _masses(t, files, [(e, k)], moments=m)
+    # При совпадении полюса с краем предел этой пробы — его локальная масса.
+    expected = np.square(states[cut, 0]).sum()
+    assert expected > .05 and abs(m["high_edge"][e, k]-expected) < 1.e-7
+    result = verify_cell_contour(t, files, low, high, [(e, k)], moments=m, max_bytes=32*1024)
+    assert result["samples"][0]["phase_batch"] == 1
+    for bad in (-1.e-16, np.nan, np.inf):
+        m["high_edge"][e, k] = bad
+        with pytest.raises(ValueError, match="high_edge"):
+            verify_cell_contour(t, files, low, high, [(e, k)], moments=m)

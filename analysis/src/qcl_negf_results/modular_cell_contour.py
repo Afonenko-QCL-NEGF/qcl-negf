@@ -10,6 +10,31 @@ from .modular_cell_mass import _norm
 from .modular_green import _LIMIT, _geometry, _selection
 
 
+def _moment_arrays(moments, shape):
+    """Моменты дуг и вещественной меры используют одинаковые оси."""
+    if moments is None:
+        return
+    names = {f"{rule}_m{j}" for rule in ("low", "high", "real") for j in (1, 2)}
+    _require(isinstance(moments, dict) and moments.keys() == names | {"low_edge", "high_edge"},
+             "modular cell moment file set")
+    for key, x in moments.items():
+        dtype, dims = (complex, shape) if key in names else (float, shape[2:])
+        _require(isinstance(x, np.ndarray) and x.dtype == np.dtype(dtype) and x.shape == dims,
+                 "modular cell moment axes or type "+key)
+
+
+def _moment_error(moments, key, e, k, measured):
+    saved = moments[key][..., e, k]
+    edge = key.endswith("_edge")
+    _require(np.isfinite(saved).all() and (not edge or saved >= 0.),
+             f"modular cell moment {key} at e={e}, k={k}")
+    norm = abs if edge else _frobenius
+    size = norm(measured)
+    error = float(norm(saved-measured)/max(1., size))
+    _require(math.isfinite(size) and error <= _LIMIT, f"modular cell moment {key} at e={e}, k={k}")
+    return error
+
+
 def _validate(t, files, low, high, max_bytes, max_work):
     a, op, shift = t["axes"], t["operator"], t["shift"]
     nz, ne, nk, step = a["nz"], a["ne"], a["nk"], a["step"]
@@ -84,8 +109,9 @@ def _diagonal(files, k, ne, block):
     return True
 
 
-def _plan(t, files, low, high, samples, max_bytes, max_work):
+def _plan(t, files, low, high, samples, max_bytes, max_work, moments=None):
     order, h, pad = _validate(t, files, low, high, max_bytes, max_work)
+    _moment_arrays(moments, high.shape)
     nz, _, ne, nk = high.shape
     block = min(ne, max(1, 2**16//(nz*nz)), max_bytes//(128*nz*nz))
     _require(block >= 1, "modular cell contour memory budget")
@@ -100,9 +126,14 @@ def _plan(t, files, low, high, samples, max_bytes, max_work):
     size = 1 << (2*(ne+pad)-2).bit_length()
     nodes = 6*order
     work += 4*len(rings)*ne*nz*nz + 9*order**3
+    if moments is not None:
+        work += len(points)*(nodes*(16*nz*nz+12)+64*nz*nz+4*nz)
     _require(work <= max_work, "modular cell contour work budget")
     diagonal = {k: _diagonal(files, k, ne, block) for k in rings}
     fixed = 16*(20*order**2+4*nz*nk+16*len(points)*nz*nz+16*size)
+    if moments is not None:
+        # Обе дуги, дополнительные суммы, их антиэрмитовы части и веса.
+        fixed += 16*(16*len(points)*nz*nz+12*nodes+4*len(points))
     peak_bytes = 128*block*nz*nz
     plans = {}
     for key, cuts in groups.items():
@@ -217,7 +248,7 @@ def _inverse(energy, bare, sigma, links, hop, cuts, diagonal):
         yield e, np.linalg.solve(matrix, np.eye(nz))
 
 
-def _integrals(t, files, geometry, key, cuts, plan, rules, size, pad):
+def _integrals(t, files, geometry, key, cuts, plan, rules, size, pad, *, moments):
     k, origin, length = key
     diagonal, batch, group = plan
     a, nz = t["axes"], t["axes"]["nz"]
@@ -236,16 +267,34 @@ def _integrals(t, files, geometry, key, cuts, plan, rules, size, pad):
     spectrum = np.fft.fft(width, n=size, axis=1)
     del width
     for label, (side, z, weights) in rules.items():
-        sums = {e: np.zeros((nz, nz), complex) for e in cuts.values()}
+        sums = [{e: np.zeros((nz, nz), complex) for e in cuts.values()} for _ in range(3 if moments else 1)]
+        if moments:
+            edge = dict.fromkeys(cuts.values(), 0.)
+            # На дуге t комплексное. Умножаем вес до построения i(B−B†).
+            phase = (2*side-1)+2*z
+            coefficients = (weights, weights*phase, weights*phase**2)
+        else:
+            coefficients = (weights,)
         for first in range(0, len(weights), batch):
             part = slice(first, first+batch)
             kernel = _kernel(side[part], z[part], a["ne"]+pad-1, size)
             sigma = _sigma(spectrum, kernel, rows, group)
             energy = a["en"][origin]+((side[part]-.5)+z[part])*a["step"]
             for e, g in _inverse(energy, bare, sigma, links, hop, cuts, diagonal):
-                sums[e] += np.einsum("i,ijk->jk", weights[part], g)
+                for total, coeff in zip(sums, coefficients, strict=True):
+                    total[e] += np.einsum("i,ijk->jk", coeff[part], g)
+                if moments and first < 2:
+                    # Первые два узла — ближайшие к левому и правому краям.
+                    # Даже при batch=1 учитываем каждый ровно один раз, без w.
+                    for j in range(min(2-first, len(g))):
+                        eta = a["step"]*z[first+j].imag
+                        edge[e] -= float(eta*g[j].trace().imag)
             del sigma, kernel
-        yield label, {e: 1j*(m-m.conj().T) for e, m in sums.items()}
+        for j, total in enumerate(sums):
+            name = label if not j else f"{label}_m{j}"
+            yield name, {e: 1j*(m-m.conj().T) for e, m in total.items()}
+        if moments:
+            yield label+"_edge", edge
 
 
 def _frobenius(x):
@@ -253,14 +302,16 @@ def _frobenius(x):
     return float(_norm(x[None])[0])
 
 
-def verify_cell_contour(t, files, low, high, samples=None, *, max_bytes=128*2**20, max_work=2**32):
+def verify_cell_contour(t, files, low, high, samples=None, *, moments=None, max_bytes=128*2**20, max_work=2**32):
     """Сверить два записанных порядка по входной паре и U на выбранных (e,k) БДД.
 
     Индексы с нуля. По умолчанию выбираются наибольшая местная ошибка
-    массы двух кинетик и соседняя ячейка. В память не входят отображённые
-    файлы. Согласие на этих дугах не устанавливает полноту покрытия.
+    массы двух кинетик и соседняя ячейка. При наличии moments проверяются
+    первые два момента на общей шкале t=2φ и сумма двух краевых откликов.
+    В память не входят отображённые файлы. Согласие на этих дугах не
+    устанавливает полноту покрытия.
     """
-    points, groups, plans, order, size, pad, cost = _plan(t, files, low, high, samples, max_bytes, max_work)
+    points, groups, plans, order, size, pad, cost = _plan(t, files, low, high, samples, max_bytes, max_work, moments)
     geometry = _geometry(t, files)
     scale = math.sqrt(t["axes"]["nz"])
     weight = t["axes"]["step"]/(2*np.pi)
@@ -269,13 +320,18 @@ def verify_cell_contour(t, files, low, high, samples=None, *, max_bytes=128*2**2
         rules = {name: _arc(degree, t["axes"]["step"]) for name, degree in (("low", order), ("high", 2*order))}
         for key, cuts in groups.items():
             k, origin, length = key
-            masses = dict(_integrals(t, files, geometry, key, cuts, plans[key], rules, size, pad))
+            masses = dict(_integrals(t, files, geometry, key, cuts, plans[key], rules, size, pad,
+                                     moments=moments is not None))
             for j, e in cuts.items():
                 errors = {}
                 for name, saved in (("low", low), ("high", high)):
                     x = masses[name][e]
                     errors[name] = _frobenius(saved[:, :, e, k]-x)/max(1., _frobenius(x))
                     _require(errors[name] <= _LIMIT, f"modular cell contour {name} at e={e}, k={k}")
+                if moments is not None:
+                    for name, result in masses.items():
+                        if name not in ("low", "high"):
+                            errors[name] = _moment_error(moments, name, e, k, result[e])
                 ref = masses["high"][e]
                 kinetic = weight*(files["L"][:, :, e, k]+files["P"][:, :, e, k])
                 checked[e, k] = dict(e=e, k=k, origin=origin, periods=length, offset=j-length//2, errors=errors,

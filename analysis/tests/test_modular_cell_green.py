@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from test_modular import _model
+from test_modular_cell_contour import _blank_moments
 from test_modular_green import _dense, _point
 
 from qcl_negf_results.modular_cell_green import _plan, verify_cell_green
@@ -26,7 +27,7 @@ def _adaptive(tmp_path, shift, model="M10"):
     return t, files
 
 
-def _average(t, files, nodes=_NODES, weights=_WEIGHTS, samples=_SAMPLES, *, error=None):
+def _average(t, files, nodes=_NODES, weights=_WEIGHTS, samples=_SAMPLES, *, error=None, moments=None):
     """В каждом узле своя плотная матрица. Результат собираем обычным суммированием."""
     outputs = ("G", "L", "P", "face_current")
     for key in outputs:
@@ -51,6 +52,11 @@ def _average(t, files, nodes=_NODES, weights=_WEIGHTS, samples=_SAMPLES, *, erro
             _dense(t, state, e, k, phase=x, hilbert_phase=0. if error == "hilbert" else x)
             for name in outputs:
                 files[name][..., e, k] += w*state[name][..., e, k]
+            if moments is not None:
+                for j in (1, 2):
+                    factor = w*(2*x)**j*t["axes"]["step"]/(2*np.pi)
+                    for name in ("L", "P"):
+                        moments[f"real_m{j}"][:, :, e, k] += factor*state[name][:, :, e, k]
 
 
 @pytest.mark.parametrize("model,shift", [("E0", 0), ("M3", 1), ("M4", -1), ("M5", 2), ("M6", -2),
@@ -175,3 +181,54 @@ def test_large_shape_budget_only_no_arrays_or_numerical_evaluation(tmp_path):
     assert cost["blocks_solved"] == 2*63*(3585+4)
     with pytest.raises(ValueError, match="work budget"):
         _plan(t, files, samples, 255, 128*2**20, 2**32)
+
+
+@pytest.mark.parametrize("shift,model", [(0, "E0"), (1, "M8"), (-2, "M10")])
+def test_real_moments_on_nonuniform_nodes_and_split_batches(tmp_path, shift, model):
+    t, files = _adaptive(tmp_path, shift, model)
+    m = _blank_moments(files)
+    _average(t, files, moments=m)
+    for array in m.values():
+        array.flags.writeable = False
+    args = t, files, _NODES, _WEIGHTS, _SAMPLES
+    basic = verify_cell_green(*args)
+    report = verify_cell_green(*args, moments=m)
+    assert report["max_error"] < 2.e-13
+    assert report["estimated_work"] > basic["estimated_work"]
+    assert report["estimated_bytes"] > basic["estimated_bytes"]
+    assert all({"real_m1", "real_m2"} <= row["errors"].keys() for row in report["samples"])
+    split = verify_cell_green(*args, moments=m, max_bytes=report["estimated_bytes"]-1)
+    assert split["phase_batch"] < len(_NODES) and split["max_error"] < 2.e-13
+    with pytest.raises(ValueError, match="work budget"):
+        verify_cell_green(*args, moments=m, max_work=basic["estimated_work"])
+
+
+def test_both_real_moments_count_even_if_average_is_unchanged(tmp_path):
+    t, files = _adaptive(tmp_path, -1)
+    points = [(2, 1)]
+    m = _blank_moments(files)
+    _average(t, files, samples=points, moments=m)
+    for key in ("real_m1", "real_m2"):
+        changed = dict(m)
+        changed[key] = m[key].copy()
+        changed[key][0, 1, 2, 1] += 3.e-9j
+        report = verify_cell_green(t, files, _NODES, _WEIGHTS, points, moments=changed)
+        assert 1.e-10 < report["max_error"] == report["samples"][0]["errors"][key]
+        changed[key] = .5*m[key]
+        with pytest.raises(ValueError, match=key):
+            verify_cell_green(t, files, _NODES, _WEIGHTS, points, moments=changed)
+
+
+def test_moment_arrays_require_exact_axes_types_and_finite_selected_slices(tmp_path):
+    t, files = _adaptive(tmp_path, 0)
+    points = [(0, 1)]
+    m = _blank_moments(files)
+    _average(t, files, samples=points, moments=m)
+    for bad in ({}, dict(m, extra=0), dict(m, high_edge=m["high_edge"].T),
+                dict(m, low_edge=m["low_edge"].astype(np.float32)),
+                dict(m, low_m2=m["low_m2"].real), dict(m, real_m2=m["real_m2"][:, :, :-1])):
+        with pytest.raises(ValueError, match="moment"):
+            verify_cell_green(t, files, _NODES, _WEIGHTS, points, moments=bad)
+    m["real_m1"][0, 0, 0, 1] = np.nan
+    with pytest.raises(ValueError, match="nonfinite|moment"):
+        verify_cell_green(t, files, _NODES, _WEIGHTS, points, moments=m)
