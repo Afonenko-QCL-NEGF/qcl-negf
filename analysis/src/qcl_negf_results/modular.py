@@ -12,11 +12,13 @@ import numpy as np
 from .commits import safe_path
 from .equilibrium import _E, _EPS, _HBAR, _KB, _card, _measure, _require, _same
 from .equilibrium_bdd_charge import _document
-from .equilibrium_bdd_checkpoint import _PACKAGES, _PASSPORT, _digest, identical
+from .equilibrium_bdd_checkpoint import _PACKAGES, _PASSPORT, _digest, identical, source_identity
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_matsubara import _bdd
-from .modular_observables import metric_header, replay
+from .modular_authors import author_chain
+from .modular_history import history
+from .modular_observables import metric_header, projector, replay
 
 _UNSEALED = {"seal_sha256", "elapsed_seconds", "maxrss_bytes"}
 _MATRICES = ("used_n", "used_p", "fresh_n", "fresh_p", "G", "L", "P")
@@ -68,6 +70,10 @@ def _summary(root):
              and all(isinstance(s, str) and s for s in (v["julia"], v["runner"]["version"]))
              and all(re.fullmatch("[0-9a-f]{40}", v[k]) for k in ("core_revision", "core_git_tree_sha1")),
              "modular versions")
+    if "source_identity" in t:
+        source_identity(t)
+        _require(t["source_identity"]["runner"]["version"] == v["runner"]["version"],
+                 "modular runner source version")
     a = t["axes"]
     _require(type(t["shift"]) is int and type(a["ne"]) is int and abs(t["shift"]) < a["ne"]
              and type(t["mu"]) is float and math.isfinite(t["mu"]) and type(a["step"]) is float
@@ -84,6 +90,7 @@ def _inputs(card, t):
              and request["schema"] == "qcl-modular-input/v1" and identical(request["shift"], t["shift"])
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
+    _require("request" not in t or identical(t["request"], request), "modular request")
     base = card.parent/request["base"]
     data, _, cfg = _card(base)
     cfg.setdefault("dump_sources", cfg["dump_modes"])
@@ -93,9 +100,9 @@ def _inputs(card, t):
     p = t["passport"]
     study = base.parent/cfg["study"]
     _digest(p["device_sha256"])
-    _require(p["device_sha256"] == p["author_inputs"][-1]["sha256"]
-             and _sha(study) == p["study_sha256"], "modular device or study SHA-256")
-    return ((card, t["input_sha256"]), (base, t["base_sha256"]), (study, p["study_sha256"]))
+    _require(p["device_sha256"] == p["author_inputs"][-1]["sha256"], "modular device SHA-256")
+    sources, authors = author_chain(study, p)
+    return ((card, t["input_sha256"]), (base, t["base_sha256"]), (study, p["study_sha256"]), *sources), authors
 
 
 def _axes(t):
@@ -150,27 +157,51 @@ def _restart(root, prior, t):
     _require(digest == t["previous_sha256"], "modular restart SHA-256")
     _require(old["input_sha256"] != t["input_sha256"] or old["shift"] == t["shift"],
              "modular restart inconsistent shift")
-    for key in ("base_sha256", "configuration", "versions", "model", "axes"):
-        _require(identical(old[key], t[key]), "modular restart "+key)
-    for key in _PASSPORT:
+    for key in ("base_sha256", "configuration", "versions", "model", "axes", "source_identity", "operator"):
+        _require(identical(old.get(key), t.get(key)), "modular restart "+key)
+    for key in (*_PASSPORT, "author_inputs"):
         _require(identical(old["passport"][key], t["passport"][key]), "modular restart passport "+key)
+    _require(identical(old["passport"].get("device"), t["passport"].get("device")),
+             "modular restart passport device")
+    if "request" in old:
+        req = old["request"]
+        _require(identical(old["model"], _model(req["model"], req.get("representation")))
+                 and identical(old["shift"], req["shift"]), "modular restart request")
+        _require(identical(old["passport"], t["passport"]), "modular restart passport")
     _axes(old)
-    _arrays(prior, old)
-    # Адаптивный метод вправе изменить вход. Совпадение показываем отдельно.
+    history(old, _arrays(prior, old))
+    projector(old)
+    # Без промежуточных шагов три входных файла обязаны совпасть с выбранной стороной предка.
+    mode = t.get("restart_mode")
+    direct = mode is not None and not t["preparation"] and len(t["checks"]) == 1
+    if direct:
+        _require(identical(old["mu"], t["mu"]), "modular restart mu")
+        for key in ("n", "p", "U"):
+            _require(identical(old["mode_files"][mode+"_"+key], t["mode_files"]["used_"+key]),
+                     "modular restart "+mode+" "+key)
     matches = {key: identical(old["mode_files"]["fresh_"+key], t["mode_files"]["used_"+key])
                for key in ("n", "p", "U")}
     return dict(summary_sha256=digest, seal_sha256=old["seal_sha256"],
                 previous_shift=old["shift"], same_bias=old["shift"] == t["shift"],
-                fresh_matches_input=matches)
+                mode=mode, input_verified=direct, fresh_matches_input=matches)
 
 
 def _read(card, root, prior):
     t, digest = _summary(root)
-    inputs = _inputs(card, t)
+    inputs, authors = _inputs(card, t)
     _axes(t)
-    restart = _restart(root, prior, t)
     files = _arrays(root, t)
+    steps = history(t, files)
+    restart = _restart(root, prior, t)
     result = replay(t, files)
+    if authors["status"] != "checked":
+        result["unverified"].append("author_chain")
+    if restart is not None and not restart["input_verified"]:
+        result["unverified"].append("initial_restart_state")
+    if steps["status"] == "checked":
+        result["unverified"].remove("free_tail")
+        if steps["free"] > 1 or steps["prepared"]:
+            result["unverified"].append("intermediate_step_matrices")
     _require(all(_sha(path) == signature for path, signature in inputs)
              and _sha(safe_path(root, "summary.toml")) == digest
              and _sha(safe_path(root, "modular.toml")) == t["seal_sha256"]
@@ -184,7 +215,7 @@ def _read(card, root, prior):
                 summary_sha256=digest, seal_sha256=t["seal_sha256"], input_sha256=t["input_sha256"],
                 base_sha256=t["base_sha256"], versions=t["versions"], model=t["model"], shift=t["shift"],
                 bias_mV=t["voltage"]*a["energy_scale_eV"]*1e3, mu_E0=t["mu"], restart=restart, grid=grid,
-                checked_arrays=len(files), **result)
+                checked_arrays=len(files), author_chain=authors, history=steps, **result)
 
 
 def verify_modular(card: Path, result: Path, *, restart: Path | None = None) -> dict:

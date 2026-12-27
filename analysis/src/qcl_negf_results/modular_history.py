@@ -1,0 +1,134 @@
+"""Порядок подстановок Solver и контроль журнала свободного хвоста."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .equilibrium import _current_profile, _require
+from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
+from .modular_observables import _OPTIONAL, _REQUIRED, metric_header
+
+_HISTORY = {"request", "preparation", "checks"}
+_FREE = {"step", "mode", "metrics", "mu", "failures", "tail", "current", "profile"}
+_PREPARATION = {"step", "mode", "metrics", "mu", "mixing"}
+_METRICS = _REQUIRED | _OPTIONAL | {"dyson", "continuity_max", "projected_loss"}
+
+
+def solver_failures(m, shift):
+    """Воспроизвести порядок отказов linked_modular_failures по записанным метрикам."""
+    checks = [("direct_number", abs(m["I"]-1.), 1e-10), ("poisson", m["rP"], 1e-9),
+              ("mean", abs(m["mean"]), 1e-10), ("dU", m["dU"], 1e-7)]
+    checks.extend((key, m[key], 1e-8) for key in ("wn", "wp", "width", "dyson"))
+    checks.extend((("psd", -m["psd_relative"], 1e-10), ("jump", m["jump"], 1e-10)))
+    if not shift:
+        checks.append(("kms", m["kms"], 1e-10))
+    checks.extend((key, abs(m[key]), .05)
+                  for key in ("spread", "seam_L1", "continuity_L1", "collision_used",
+                              "collision_fresh", "continuity_max"))
+    checks.extend((key, abs(m[key]), 5e-5)
+                  for key in ("field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power"))
+    checks.append(("window", m["window"], 1e-3))
+    return [key for key, value, limit in checks if value > limit]
+
+
+def _finite(x):
+    return type(x) in (float, int) and math.isfinite(x)
+
+
+def _row(row, step, mode):
+    fields = _FREE if mode == "free" else _PREPARATION
+    _require(isinstance(row, dict) and row.keys() == fields and identical(row["step"], step)
+             and row["mode"] == mode and type(row["mu"]) is float and math.isfinite(row["mu"])
+             and isinstance(row["metrics"], dict) and all(map(_finite, row["metrics"].values())),
+             "modular history "+mode)
+    return row["metrics"]
+
+
+def _vectors(t, row):
+    a, m = t["axes"], row["metrics"]
+    current, profile = row["current"], row["profile"]
+    _require(all(type(v) is list and len(v) == n and all(map(_finite, v))
+                 for v, n in ((current, a["nz"]+1), (profile, a["nz"]))), "modular free vectors")
+    cuts = _current_profile({"current_A_cm2": current}, a["faces_nm"])
+    _gap(m["I"], math.fsum(profile), "modular free I", _NUMBER)
+    _gap(m["spread"], cuts["current_span_A_cm2"], "modular free spread", _CURRENT)
+    _gap(m["current_mean"], cuts["mean_current_A_cm2"], "modular free mean current", _CURRENT)
+    _gap(m["field"], t["voltage"]*a["energy_scale_eV"]*current[0], "modular free field", _POWER)
+
+
+def _controls(t, mode, steps, free):
+    """Сверить явные параметры и раскрытые Runner значения по умолчанию."""
+    req = t["request"]
+    coord = t["model"]["representation"] == "bdd_coordinates"
+    blend, pairs = req.get("blend", .5), req.get("check_pairs", True)
+    _require(_finite(blend) and 0 < blend <= 1 and type(pairs) is bool, "modular iteration options")
+    iteration = dict(prepare=mode, steps=steps, free=free, blend=float(blend), check_pairs=pairs)
+    _require("iteration" not in t or identical(t["iteration"], iteration), "modular iteration")
+    phases, tails = req.get("phases", 17), req.get("tails", 0 if coord else 1)
+    dispersion, backend = req.get("dispersion", "causal"), req.get("backend", "band")
+    depth, seed = req.get("history", 0), req.get("seed_factor", 1.)
+    _require(type(phases) is int and phases > 0 and phases % 2 == 1 and type(tails) is int
+             and tails >= 0 and (not coord or tails == 0) and dispersion in ("causal", "truncated")
+             and backend in ("band", "direct") and type(depth) is int and 0 <= depth <= 24
+             and _finite(seed) and seed > 0, "modular operator options")
+    if "operator" in t:
+        periods = t["configuration"]["bdd_periods"]
+        expected = dict(phases=phases, tails=tails, dispersion=dispersion, periods=periods,
+                        backend=backend, quadrature="centres")
+        _require(identical(t["operator"], expected), "modular operator")
+        if "plan" in t:
+            a = t["axes"]
+            pad = (periods//2)*abs(t["shift"]) if dispersion == "causal" else 0
+            modes = {"bdd_coordinates": 0, "wannier_5": 5, "wannier_8": 8}[t["model"]["representation"]]
+            plan = dict(nz=a["nz"], ne=a["ne"], nk=a["nk"], step=a["step"], periods=periods, modes=modes,
+                        voltage=t["voltage"], shift=t["shift"], history=depth, pad=pad,
+                        matrix=16*a["nz"]**2*a["ne"]*a["nk"])
+            _require(all(identical(t["plan"][k], v) for k, v in plan.items()), "modular operator plan")
+
+
+def history(t, files):
+    """Сверить журнал с последним сохранённым выходом, включая счётчик удачных шагов."""
+    if not (_HISTORY | {"restart_mode", "iteration"}) & t.keys():
+        return dict(status="unavailable")
+    _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")
+    request, prep, checks = t["request"], t["preparation"], t["checks"]
+    mode, steps, free = request.get("prepare", "none"), request.get("steps", 0), request.get("free", 1)
+    _require(("previous_sha256" in t) == ("restart_mode" in t)
+             and t.get("restart_mode", "fresh") in ("fresh", "used")
+             and ("restart_mode" not in request or request["restart_mode"] == t.get("restart_mode")),
+             "modular restart mode")
+    _require(type(steps) is int and type(free) is int and 0 <= steps <= 1049 and 1 <= free <= 1050-steps
+             and mode in ("none", "thermal", "charge", "damped") and (mode == "none") == (steps == 0)
+             and (mode != "thermal" or not t["shift"]) and (mode != "charge" or t["shift"] != 0)
+             and type(prep) is list and len(prep) <= steps and bool(prep) == bool(steps)
+             and type(checks) is list and len(checks) == free, "modular history plan")
+    _controls(t, mode, steps, free)
+    for i, row in enumerate(prep, 1):
+        m = _row(row, i, mode)
+        _require(isinstance(row["mixing"], dict) and
+                 ((mode == "thermal" and i < len(prep)) or identical(row["mu"], t["mu"])),
+                 "modular preparation mu or mixing")
+        ready = max(m["wn"], m["wp"], m["width"], m["dU"], m["rP"], abs(m["I"]-1.), m.get("dmu", 0.)) <= 1e-11
+        _require((i == len(prep)) == (ready or i == steps), "modular preparation stop")
+
+    tail = 0
+    for i, row in enumerate(checks, len(prep)+1):
+        m = _row(row, i, "free")
+        metric_header(m)
+        _require(identical(row["mu"], t["mu"]), "modular free mu")
+        _require(m.keys() <= _METRICS and ("kms" in m) == (t["shift"] == 0), "modular free correction")
+        _vectors(t, row)
+        failures = solver_failures(m, t["shift"])
+        tail = 0 if failures else tail+1
+        _require(identical(failures, row["failures"]) and identical(tail, row["tail"]),
+                 "modular free failures or tail")
+    last = checks[-1]
+    _require(identical(last["metrics"], t["metrics"])
+             and all(np.array_equal(last[k], files[k]) for k in ("current", "profile")),
+             "modular free final output")
+    _require(identical(t.get("tail", tail), tail) and identical(t.get("steps", i), i),
+             "modular history totals")
+    return dict(status="checked", prepare=mode, prepared=len(prep), free=free, tail=tail,
+                last_failures=last["failures"], matrix_steps_checked=1)

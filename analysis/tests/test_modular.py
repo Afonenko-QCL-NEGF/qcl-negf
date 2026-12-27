@@ -1,6 +1,7 @@
 """Искусственные матрицы на сетке с ячейками разной ширины и двумя кольцами."""
 from copy import deepcopy
 import math
+import tomllib
 
 import numpy as np
 import pytest
@@ -9,7 +10,8 @@ from test_equilibrium_bdd_export import _read, _sha, _toml
 
 from qcl_negf_results.equilibrium import _E, _EPS0, _HBAR, _KB, _M0
 from qcl_negf_results.modular import _model, verify_modular
-from qcl_negf_results.modular_observables import _failures, _minimum
+from qcl_negf_results.modular_history import solver_failures
+from qcl_negf_results.modular_observables import _failures, _minimum, projector
 
 
 def _base(root, nz):
@@ -388,3 +390,242 @@ def test_restart_requires_complete_previous_files(tmp_path):
     _publish(root, dict(_read(root), previous_sha256=_sha((parent/"summary.toml").read_bytes())))
     with pytest.raises(ValueError, match="modular metrics"):
         verify_modular(card, root, restart=parent)
+
+
+def _series(card, root, mode=None, *, free=1, prepare="none", steps=0):
+    t = _read(root)
+    m = t["metrics"]
+    m.update(dyson=0., continuity_max=0.)
+    request = tomllib.loads(card.read_text())
+    request.update(free=free, prepare=prepare, steps=steps)
+    card.write_bytes(_toml(request))
+    prep = [dict(step=i, mode=prepare, mu=t["mu"], metrics=m, mixing=dict(peak=1.))
+            for i in range(1, steps+1)]
+    row = dict(mode="free", mu=t["mu"], metrics=m, failures=solver_failures(m, t["shift"]), tail=0,
+               profile=np.fromfile(root/"profile.bin", "<f8"), current=np.fromfile(root/"current.bin", "<f8"))
+    checks = [dict(row, step=i) for i in range(steps+1, steps+free+1)]
+    t.update(input_sha256=_sha(card.read_bytes()), request=request, preparation=prep, checks=checks,
+             steps=steps+free, tail=0)
+    if mode is not None:
+        t["restart_mode"] = mode
+    _publish(root, t)
+    return _read(root)
+
+
+def test_free_order_results_and_no_corrections(tmp_path):
+    card, root = _point(tmp_path)
+    t = _series(card, root, free=2, prepare="damped", steps=1)
+    report = verify_modular(card, root)
+    log = report["history"]
+    assert log["free"] == 2 and log["prepared"] == 1 and log["tail"] == 0
+    assert log["last_failures"][0] == "direct_number" and log["last_failures"][-1] == "window"
+    assert "intermediate_step_matrices" in report["unverified"]
+    for key, value, reason in (("step", 1, "history free"), ("mode", "damped", "history free"),
+                               ("mixing", dict(peak=1.), "history free"), ("mu", .02, "free mu"),
+                               ("tail", 1, "failures or tail"), ("failures", [], "failures or tail"),
+                               ("profile", [0.]*3, "free I"), ("current", [0.]*4, "free spread")):
+        changed = deepcopy(t)
+        changed["checks"][0][key] = value
+        _publish(root, changed)
+        with pytest.raises(ValueError, match=reason):
+            verify_modular(card, root)
+    for key, value, reason in (("request", dict(t["request"], free=1), "request"),
+                               ("checks", t["checks"][:1], "history plan"),
+                               ("preparation", [], "history plan"), ("tail", 1, "history totals")):
+        _publish(root, dict(t, **{key: value}))
+        with pytest.raises(ValueError, match=reason):
+            verify_modular(card, root)
+    for key in ("preparation", "checks", "request"):
+        _publish(root, {k: v for k, v in t.items() if k != key})
+        with pytest.raises(ValueError, match="history fields"):
+            verify_modular(card, root)
+    for field in ("metrics", "profile"):
+        row = deepcopy(t)
+        saved = row["checks"][-1][field]
+        if field == "metrics":
+            saved["wn"] += .001
+        else:
+            saved[0] += .01
+            saved[1] -= .01
+        _publish(root, row)
+        with pytest.raises(ValueError, match="free final output"):
+            verify_modular(card, root)
+
+
+def test_preparation_can_stop_early_only_if_ready(tmp_path):
+    card, root = _point(tmp_path, 0)
+    t = _series(card, root, prepare="thermal", steps=2)
+    t["preparation"].pop()
+    t["steps"] = t["checks"][0]["step"] = 2
+    _publish(root, t)
+    with pytest.raises(ValueError, match="preparation stop"):
+        verify_modular(card, root)
+    t["preparation"][0]["metrics"] = dict(wn=0., wp=0., width=0., rP=0., dU=0., I=1., dmu=1e-14)
+    _publish(root, t)
+    assert verify_modular(card, root)["history"]["prepared"] == 1
+
+
+@pytest.mark.parametrize("mode", ["used", "fresh"])
+def test_restart_checks_selected_side_and_mu(tmp_path, mode):
+    _, parent = _point(tmp_path, 1)
+    card, root = _point(tmp_path, -1, parent)
+    if mode == "fresh":
+        old = _read(parent)
+        for key in ("n", "p", "U"):
+            (parent/f"fresh_{key}.bin").write_bytes((parent/f"used_{key}.bin").read_bytes())
+            old["mode_files"]["fresh_"+key] = old["mode_files"]["used_"+key]
+        _publish(parent, old)
+        _publish(root, dict(_read(root), previous_sha256=_sha((parent/"summary.toml").read_bytes())))
+    t = _series(card, root, mode)
+    restart = verify_modular(card, root, restart=parent)["restart"]
+    assert restart["mode"] == mode and restart["input_verified"]
+    for key in ("n", "p", "U"):
+        raw = (parent/f"{mode}_{key}.bin").read_bytes()
+        changed = bytes([raw[0] ^ 1])+raw[1:]
+        (parent/f"{mode}_{key}.bin").write_bytes(changed)
+        old = _read(parent)
+        old["mode_files"][mode+"_"+key]["sha256"] = _sha(changed)
+        _publish(parent, old)
+        _publish(root, dict(t, previous_sha256=_sha((parent/"summary.toml").read_bytes())))
+        with pytest.raises(ValueError, match="restart "+mode+" "+key):
+            verify_modular(card, root, restart=parent)
+        (parent/f"{mode}_{key}.bin").write_bytes(raw)
+        old["mode_files"][mode+"_"+key]["sha256"] = _sha(raw)
+        _publish(parent, old)
+    _publish(parent, dict(_read(parent), mu=.12))
+    _publish(root, dict(t, previous_sha256=_sha((parent/"summary.toml").read_bytes())))
+    with pytest.raises(ValueError, match="restart mu"):
+        verify_modular(card, root, restart=parent)
+
+
+def test_no_claim_about_restart_after_multiple_substitutions(tmp_path):
+    _, parent = _point(tmp_path, 0)
+    card, root = _point(tmp_path, -1, parent)
+    _series(card, root, "fresh", free=2)
+    report = verify_modular(card, root, restart=parent)
+    assert not report["restart"]["input_verified"] and "initial_restart_state" in report["unverified"]
+
+
+def test_wannier_local_projector_column_major_and_integral(tmp_path):
+    card, root = _point(tmp_path, nz=9, model="M1")
+    t = _read(root)
+    matrix = .5*np.eye(9, dtype=complex)
+    matrix[0, 0], matrix[0, 1], matrix[1, 0] = .7, .05j, -.05j
+    value = np.linalg.norm(np.eye(9)*5*t["axes"]["step"]/(2*np.pi)-matrix)/np.linalg.norm(matrix)
+    t["metrics"]["window"] = float(value)
+    t.update(projector_re=matrix.real.flatten("F").tolist(), projector_im=matrix.imag.flatten("F").tolist(),
+             window=dict(trace=float(matrix.trace().real), variation=.3, by_ring=[float(value)]*2))
+    _publish(root, t)
+    assert np.array_equal(projector(_read(root)), matrix)
+    report = verify_modular(card, root)
+    assert report["window"]["by_ring"] == pytest.approx([value]*2)
+    assert report["window"]["independent"] and not report["window"]["variation_checked"]
+    assert "window_variation" in report["unverified"] and "window" not in report["unverified_metrics"]
+    for part, idx, changed, reason in (("projector_im", 1, 0., "Hermitian"),
+                                       ("projector_re", 0, 2., "spectrum"),
+                                       ("projector_re", 0, True, "shape or type"),
+                                       ("window", "trace", 5., "trace"),
+                                       ("window", "by_ring", [0., value], "by_ring")):
+        bad = deepcopy(t)
+        bad[part][idx] = changed
+        _publish(root, bad)
+        with pytest.raises(ValueError, match=reason):
+            verify_modular(card, root)
+    del t["projector_im"]
+    _publish(root, t)
+    with pytest.raises(ValueError, match="projector pair"):
+        verify_modular(card, root)
+
+
+@pytest.mark.parametrize("catalog", [False, True])
+def test_author_input_order_catalog_and_digests(tmp_path, catalog):
+    card, root = _point(tmp_path)
+    t = _read(root)
+    folder = tmp_path/"base"
+    first, second = tmp_path/"seed.yaml", folder/"sample.yaml"
+    first.write_bytes(b"value: 1\n")
+    second.write_bytes(b"value: 2\n")
+    sha, last = [_sha(path.read_bytes()) for path in (first, second)]
+    study = folder/"study.yaml"
+    content = "schema: qcl-negf-study-v2\nconfiguration:\n"
+    if catalog:
+        content += "  catalog: 'devices.yml'\n  device: sample-3 # reference\n"
+        dev = folder/"devices.yml"
+        dev.write_text("schema: qcl-negf-device-catalog-v1\ndevices:\n  sample-3:\n"
+                       f"    - path: ../seed.yaml\n      sha256: {sha}\n"
+                       f"    - path: sample.yaml\n      sha256: {last}\n")
+        t["passport"]["device"] = "sample-3"
+    else:
+        content += "  sources:\n  - ../seed.yaml\n  - sample.yaml\n"
+    study.write_text(content+"  overrides:\n    physical:\n      voltage: 0.0\n")
+    receipts = [dict(name=first.name, sha256=sha), dict(name=second.name, sha256=last)]
+    t["passport"].update(author_inputs=receipts, device_sha256=last, study_sha256=_sha(study.read_bytes()))
+    _publish(root, t)
+    chain = verify_modular(card, root)["author_chain"]
+    assert chain["status"] == "checked" and chain["count"] == 2
+    if catalog:
+        assert chain["device"] == "sample-3" and chain["catalog_sha256"] == _sha(dev.read_bytes())
+    for path in (first, second):
+        raw = path.read_bytes()
+        path.write_bytes(raw+b"\n")
+        with pytest.raises(ValueError, match="author SHA-256"):
+            verify_modular(card, root)
+        path.write_bytes(raw)
+    for count, values in ((1, receipts[1:]), (2, [dict(receipts[0], name="other.yaml"), receipts[1]])):
+        changed = deepcopy(t)
+        changed["passport"]["author_inputs"] = values
+        _publish(root, changed)
+        with pytest.raises(ValueError, match="input count" if count == 1 else "receipt"):
+            verify_modular(card, root)
+    if catalog:
+        _publish(root, t)
+        data = dev.read_text()
+        dev.write_text(data.replace(sha, "0"*64))
+        with pytest.raises(ValueError, match="author receipt"):
+            verify_modular(card, root)
+        dev.write_text(data.replace("  sample-3:", "  sample-3:\n  sample-3:"))
+        with pytest.raises(ValueError, match="author key"):
+            verify_modular(card, root)
+
+
+@pytest.mark.parametrize("source", ["/other/host/seed.yaml", r"R:\execute\input\seed.yaml"])
+def test_nonportable_sources_are_identified_without_following_them(tmp_path, source):
+    card, root = _point(tmp_path)
+    study = tmp_path/"base/study.yaml"
+    study.write_text(f'schema: qcl-negf-study-v2\nconfiguration:\n  sources:\n    - "{source}"\n')
+    t = _read(root)
+    t["passport"]["author_inputs"][0]["name"] = "seed.yaml"
+    t["passport"]["study_sha256"] = _sha(study.read_bytes())
+    _publish(root, t)
+    report = verify_modular(card, root)
+    assert report["author_chain"]["status"] == "partial" and "author_chain" in report["unverified"]
+    assert report["author_chain"]["unverified"] == ["seed.yaml"]
+
+
+def test_runner_expanded_controls_plan_and_source_identity(tmp_path):
+    card, root = _point(tmp_path, -1)
+    t = _series(card, root)
+    base = tmp_path/"base/equilibrium.toml"
+    base.write_bytes(base.read_bytes()+b"bdd_periods=3\n")
+    t["configuration"]["bdd_periods"] = 3
+    t["base_sha256"] = _sha(base.read_bytes())
+    t["request"]["history"] = 1
+    card.write_bytes(_toml(t["request"]))
+    t["input_sha256"] = _sha(card.read_bytes())
+    t["operator"] = dict(phases=17, tails=0, dispersion="causal", periods=3, backend="band", quadrature="centres")
+    t["iteration"] = dict(prepare="none", steps=0, free=1, blend=.5, check_pairs=True)
+    t["plan"] = dict(nz=3, ne=5, nk=2, step=t["axes"]["step"], periods=3, modes=0, voltage=t["voltage"],
+                     shift=-1, history=1, pad=1, matrix=16*9*5*2)
+    core = dict(uuid="25d1ffa8-5cfa-41e3-b02e-8fca5bf51027", version="0.1.0", source_tree_sha256="1"*64)
+    t["source_identity"] = dict(core=core, runner=dict(t["versions"]["runner"], source_tree_sha256="2"*64))
+    _publish(root, t)
+    assert verify_modular(card, root)["history"]["status"] == "checked"
+    for group, key, wrong, label in (("operator", "dispersion", "truncated", "operator"),
+                                     ("iteration", "blend", 1., "iteration"), ("plan", "pad", 0, "plan"),
+                                     ("plan", "modes", 5, "plan"), ("plan", "step", .1, "plan"),
+                                     ("source_identity", "core", dict(core, uuid="wrong"), "identity")):
+        changed = deepcopy(t)
+        changed[group][key] = wrong
+        _publish(root, changed)
+        with pytest.raises(ValueError, match=label):
+            verify_modular(card, root)
