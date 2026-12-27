@@ -23,6 +23,7 @@ from .modular_offgrid import offgrid_axis, offgrid_factor
 from .modular_offgrid_replay import offgrid_replay
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_history import history
+from .modular_history_window import verify_history_window, verify_history_link
 from .modular_kernels import read_kernels
 from .modular_observables import metric_header, projector, replay
 from .modular_scatter import scatter
@@ -242,6 +243,8 @@ def _restart(root, prior, t):
     _axes(old)
     parent_files = _arrays(prior, old)
     parent_history = history(old, parent_files)
+    parent_window = verify_history_window(prior, old, parent_files)
+    link = verify_history_link(t, old, root=root, prior=prior)
     verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
     verify_radial(prior, old, parent_files, parent_history.get("free", 1), _arrays)
     offgrid_replay(prior, old, parent_files, _arrays, parent=True)
@@ -269,6 +272,11 @@ def _restart(root, prior, t):
                   previous_shift=old["shift"], same_bias=old["shift"] == t["shift"],
                   mode=mode, input_verified=direct or fill is not None, fresh_matches_input=matches,
                   kernel_files_checked="kernel_witness" in old)
+    if parent_window is not None:
+        report["parent_window"] = parent_window
+    if link is not None:
+        report["history_link"] = link
+        report["input_verified"] = link["input_verified"]
     if fill is not None:
         report["fill_start"] = fill
     if parent_fill is not None:
@@ -282,6 +290,9 @@ def _read(card, root, prior, *, green=False, offset=False):
     _axes(t)
     files = _arrays(root, t)
     steps = history(t, files)
+    window = verify_history_window(root, t, files)
+    if window is not None:
+        steps["history_window"] = window
     restart = _restart(root, prior, t)
     kernels = read_kernels(root, t) if "kernel_witness" in t else None
     earlier = _saved_free(root, t, kernels=kernels, green=green)

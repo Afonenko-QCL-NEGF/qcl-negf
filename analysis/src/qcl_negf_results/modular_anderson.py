@@ -29,7 +29,8 @@ def _record(row, step, size, axes):
     _require(type(mix) is dict and mix.keys() == _MIX and type(row["step"]) is int and row["step"] == step,
              "modular Anderson step or fields")
     d, nz = mix["joint"], axes["nz"]
-    _require(type(d) is dict and d.keys() == _JOINT and all(_vector(d[k], size) for k in _KINETIC)
+    _require(type(d) is dict and d.keys()-{"failure"} == _JOINT and
+             ("failure" not in d or d["failure"] is True) and all(_vector(d[k], size) for k in _KINETIC)
              and _vector(d["dU"], nz) and _vector(d["profile"], nz) and _float(d["number"])
              and _vector(d["denominators"], 6) and min(d["denominators"]) >= 0.
              and _float(d["ridge"]) and d["ridge"] > 0. and type(d["limited"]) is list
@@ -125,10 +126,28 @@ def _system(window, axes, floors):
         _require(math.isclose(scale, saved, rel_tol=0. if j < 3 else relative), "modular Anderson denominator")
         if scale:
             gram += block/scale
-    ridge = max(1.e-42, float(gram.diagonal().min())*1.e-12)
-    _require(math.isclose(last["ridge"], ridge, rel_tol=relative), "modular Anderson ridge")
-    gram[np.diag_indices(len(window))] += ridge
     return gram
+
+
+def _regularized(gram, mix, *, tolerance=1.e-10):
+    """Проверить номинальную поправку и редкий повтор при численном отказе.
+
+    Если малый сдвиг потерян на диагонали, повтор использует полный
+    масштаб матрицы. На регулярной матрице этот выбор запрещён.
+    """
+    default = max(1.e-42, float(gram.diagonal().min())*1.e-12)
+    eye = np.eye(len(gram))
+    matrix = gram+default*eye
+    detail = mix.get("joint", mix)
+    saved = detail.get("ridge")
+    if saved is None or math.isclose(saved, default, rel_tol=tolerance):
+        if not detail.get("failure"):
+            return matrix, default
+    rescue = max(default, float(np.max(abs(gram)))*1.e-12)
+    spec = abs(np.linalg.eigvalsh(matrix))
+    _require((saved is None or math.isclose(saved, rescue, rel_tol=tolerance))
+             and spec.min() <= 128*len(gram)*_EPS*spec.max(), "modular Anderson ridge or rank")
+    return gram+rescue*eye, rescue
 
 
 def _coefficients(a, mix, nz):
@@ -149,6 +168,13 @@ def _coefficients(a, mix, nz):
     fallback = peak > 50.
     tolerance = 16*(n+nz)*_EPS
     backward = 0.
+    if mix.get("joint", mix).get("failure", False):
+        # Если обе системы отказали, нельзя признать шаг результатом
+        # минимизации. Подтверждаем только выбор последней прямой пробы.
+        eig = abs(np.linalg.eigvalsh(a))
+        _require(peak == 1. and np.array_equal(saved, np.eye(n)[-1])
+                 and eig.min() <= 128*n*_EPS*eig.max(), "modular Anderson failed rescue")
+        return math.inf, 0., None, None, True
     if not fallback:
         vector = saved/u
         image = b @ vector
@@ -211,7 +237,7 @@ def _replay(t):
     floors = [v*v if mode == "joint_floor" else 0. for v in scales]
     window = deque(maxlen=depth)
     limited = {key: [] for key in _DEFECTS}
-    fallback, uncertain = [], []
+    fallback, uncertain, rescued = [], [], []
     layout = _poisson_layout(t) if rows and "passport" in t else None
     condition = backward = coeff = peak = poisson = 0.
     missing = clipped = checked = 0
@@ -220,8 +246,11 @@ def _replay(t):
         if layout is not None:
             poisson = max(poisson, _poisson(layout, d, row["metrics"]["mean"]))
         window.append(d)
-        matrix = _system(window, a, floors)
+        gram = _system(window, a, floors)
         mix = row["mixing"]
+        matrix, ridge = _regularized(gram, mix, tolerance=16*(a["nz"]+6)*_EPS)
+        if ridge != max(1.e-42, float(gram.diagonal().min())*1.e-12):
+            rescued.append(step)
         cond, error, dc, dp, sensitive = _coefficients(matrix, mix, a["nz"])
         condition, backward = max(condition, cond), max(backward, error)
         coeff, peak = max(coeff, dc or 0.), max(peak, dp or 0.)
@@ -231,7 +260,7 @@ def _replay(t):
         for key, flag in zip(_DEFECTS, d["limited"], strict=True):
             if flag:
                 limited[key].append(step)
-        if mix["peak"] > 50.:
+        if mix["peak"] > 50. or d.get("failure"):
             fallback.append(step)
         if sensitive:
             uncertain.append(step)
@@ -244,7 +273,7 @@ def _replay(t):
         unverified.append("sensitive_coefficients")
     return dict(status="sensitive" if uncertain else "checked", mode=mode, steps=len(rows), depth=depth,
                 limited={key: _count(steps) for key, steps in limited.items()}, fallback=_count(fallback),
-                uncertain=_count(uncertain), unresolved=missing, coefficient_steps=checked,
+                uncertain=_count(uncertain), rescued=_count(rescued), unresolved=missing, coefficient_steps=checked,
                 clipped=clipped, unverified=unverified,
                 max_condition=condition if math.isfinite(condition) else None, max_poisson_error=poisson,
                 max_backward_error=backward, max_coeff_error=coeff, max_peak_error=peak)

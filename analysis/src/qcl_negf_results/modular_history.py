@@ -170,7 +170,8 @@ def history(t, files):
     assisted = mode == "transfer_newton"
     _require(assisted == ("newton" in t), "modular Newton presence")
     _require(("previous_sha256" in t) == ("restart_mode" in t)
-             and t.get("restart_mode", "fresh") in ("fresh", "used")
+             and t.get("restart_mode", "fresh") in ("fresh", "used", "history")
+             and (t.get("restart_mode") != "history" or request.get("save_history") is True)
              and ("restart_mode" not in request or request["restart_mode"] == t.get("restart_mode")),
              "modular restart mode")
     _require(type(steps) is int and type(free) is int and 0 <= steps <= 1049 and 1 <= free <= 1050-steps

@@ -59,6 +59,10 @@ def _warmup(t, limit):
         expected = {"clipped", "amount", "peak", "coeff"}
         if "anderson" in t["request"]:
             expected.add("joint")
+        elif "failure" in mix:
+            expected.add("failure")
+            _require(mix["failure"] is True and mix["peak"] == 1.
+                     and mix["coeff"] == [0.]*(len(mix["coeff"])-1)+[1.], "modular Newton rescue")
         _require(mix.keys() == expected, "modular Newton mixing fields")
         _clip(mix, limit)
         coeff, peak = mix["coeff"], mix["peak"]

@@ -58,7 +58,12 @@ def _point(items=None, *, mode="joint_floor", depth=3, prepare="thermal"):
                 gram += block/denominator
         ridge = max(1.e-42, float(gram.diagonal().min())*1.e-12)
         joint["ridge"] = ridge
-        c = np.linalg.solve(gram+ridge*np.eye(size), np.ones(size))
+        try:
+            c = np.linalg.solve(gram+ridge*np.eye(size), np.ones(size))
+        except np.linalg.LinAlgError:
+            ridge = max(ridge, float(np.max(abs(gram)))*1.e-12)
+            joint["ridge"] = ridge
+            c = np.linalg.solve(gram+ridge*np.eye(size), np.ones(size))
         c /= c.sum()
         peak = float(max(abs(c)))
         if peak > 50.:
@@ -311,4 +316,22 @@ def test_poisson_detects_wrong_gauge_even_with_unchanged_joint_matrices():
     t = _poisson_case()
     t["preparation"][-1]["metrics"]["mean"] += .001
     with pytest.raises(ValueError, match="gauge"):
+        verify_anderson(t)
+
+
+def test_rank_deficient_gram_allows_second_solve_but_full_rank_forbids_it():
+    t = _point([_scalar(1.), _scalar(1.), _scalar(0.)], mode="joint")
+    joint = t["preparation"][-1]["mixing"]["joint"]
+    assert joint["ridge"] == 2.e-12
+    assert verify_anderson(t)["rescued"] == dict(count=1, first_step=3)
+    joint["failure"] = True
+    with pytest.raises(ValueError, match="failed rescue"):
+        verify_anderson(t)
+    joint["failure"] = False
+    with pytest.raises(ValueError, match="joint columns"):
+        verify_anderson(t)
+    t = _point([_entry(0), _entry(1)], mode="joint")
+    joint = t["preparation"][-1]["mixing"]["joint"]
+    joint["ridge"] *= 2.
+    with pytest.raises(ValueError, match="ridge"):
         verify_anderson(t)
