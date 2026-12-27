@@ -111,7 +111,8 @@ def _integrals(t, files, reference):
 
             profile += (weight/a["target_dimless"])*l.diagonal(axis1=1, axis2=2).real.sum(0)
             face = files["face_current"][:, sl, k].T
-            internal = 2*links*l.diagonal(offset=1, axis1=1, axis2=2).imag
+            # Solver сначала округляет произведение на связи. В субнормальном хвосте порядок существенен.
+            internal = 2*(links*l.diagonal(offset=1, axis1=1, axis2=2).imag)
             _same(face[:, 1:-1], internal, "modular internal current")
             current[sl] += amps*face
             collision[sl] += amps*_collision({"L": l, "P": p}, used, fresh)
