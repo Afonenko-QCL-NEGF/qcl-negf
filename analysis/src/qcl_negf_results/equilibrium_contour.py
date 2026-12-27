@@ -68,8 +68,12 @@ def _regular(z, mu, omega, moment, matsubara):
     d = z[:, None]-mu
     weights = moment/(d*d+omega**2)
     nk, nw, rows, columns = matsubara.shape
-    g = matsubara.reshape(nk, nw, -1)
-    result = (weights*d) @ g.real - (weights*omega) @ g.imag
+    _require(rows == columns, "square Matsubara Green matrix")
+    # Эрмитовы части G нужны до свёртки по частоте, в том числе при комплексном z.
+    adjoint = matsubara.conj().swapaxes(-2, -1)
+    even = (.5*(matsubara+adjoint)).reshape(nk, nw, -1)
+    odd = ((matsubara-adjoint)/(2j)).reshape(nk, nw, -1)
+    result = (weights*d) @ even - (weights*omega) @ odd
     return result.reshape(nk, len(z), rows, columns)
 
 
