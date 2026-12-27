@@ -173,7 +173,8 @@ def _failures(m, maximum):
               ("mean", abs(m["mean"]), 1e-10), ("dU", m["dU"], 1e-7), ("psd", -m["psd_relative"], 1e-10)]
     if "kms" in m:
         checks.extend((("kms", m["kms"], 1e-10), ("maximum_current", maximum, .05)))
-    checks.extend((k, m[k], 1e-8) for k in ("jump", "wn", "wp", "width"))
+    checks.append(("jump", m["jump"], 1e-10))
+    checks.extend((k, m[k], 1e-8) for k in ("wn", "wp", "width"))
     checks.extend((k, abs(m[k]), .05) for k in AMPS)
     checks.extend((k, abs(m[k]), 5e-5) for k in POWER)
     return [k for k, value, limit in checks if value > limit]
