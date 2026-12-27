@@ -109,6 +109,7 @@ def _inputs(card, t):
     _require(not {"phase_start", "phase_power"}.intersection(request) or "request" in t, "modular phase request")
     _require("mass_near" not in request or "request" in t, "modular field mass near request")
     _require("newton_acceptance" not in request or "request" in t, "modular Newton direct request")
+    _require("cell_support" not in request or "request" in t, "modular cell support request")
     _require(request.get("cell_rule") != "resonance" or "request" in t, "modular cell resonance request")
     _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
              or "request" in t, "modular radial request")
@@ -196,6 +197,8 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
             if cells is not None:
                 result["cell_replay"] = cells
                 result["diagnostic_failures"].extend(cells["gates"])
+                if "support" in cells and not cells["support"]["verification"]:
+                    result["diagnostic_failures"].append("support_rounding")
             if kernels is not None:
                 tested = scatter(point, files, kernels, final=False)
                 result["fresh_relative"] = tested["fresh_relative"]
@@ -225,6 +228,10 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
             results.append(dict(result, step=row["step"]))
         else:
             verify_radial(area, point, files, i+1, _arrays)
+            if cells is not None:
+                # У предка с аудитом здесь уже сверены все четыре массива
+                # на собственных осях и шагах, включая смену поля.
+                results.append(cells)
         del files
     return results
 
@@ -281,7 +288,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     parent_history = history(old, parent_files)
     parent_window = verify_history_window(prior, old, parent_files)
     link = verify_history_link(t, old, root=root, prior=prior)
-    verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
+    parent_cell = verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
     verify_radial(prior, old, parent_files, parent_history.get("free", 1), _arrays)
     parent_kernels = read_kernels(prior, old) if "kernel_witness" in old else None
     if resolved_la(t):
@@ -324,7 +331,9 @@ def _restart(root, prior, t, *, files=None, kernels=None):
                   kernel_files_checked="kernel_witness" in old)
     if parent_window is not None:
         report["parent_window"] = parent_window
-    if parent_steps:
+    if parent_cell is not None:
+        report["parent_support"] = [*parent_steps, parent_cell]
+    elif parent_steps:
         report["parent_direct_input"] = parent_steps[0]["direct_input"]
     if link is not None:
         report["history_link"] = link
@@ -380,6 +389,11 @@ def _read(card, root, prior, *, green=False, offset=False):
             result["unverified"].extend(("panel_candidate_completeness", "panel_shifted_values"))
             if not cells["candidates"]["verification"]:
                 result["unverified"].append("panel_candidate_reproduction")
+        if "support" in cells:
+            result["unverified"].extend(cells["support"]["unverified"])
+            if not cells["support"]["verification"] or any(
+                    not item["cell_replay"]["support"]["verification"] for item in earlier):
+                result["diagnostic_failures"].append("support_rounding")
     if "external_used" in t:
         external = t["external_used"]
         _require(prior is None and not steps["prepared"] and steps["free"] == 1
@@ -440,6 +454,8 @@ def _read(card, root, prior, *, green=False, offset=False):
             result["unverified"].append("initial_restart_state")
         if restart.get("parent_phase_power_unverified"):
             result["unverified"].append("parent_phase_power_unverified")
+        if any(not item["verification"] for item in restart.get("parent_support", ())):
+            result["diagnostic_failures"].append("parent_support_rounding")
         for key in ("parent_fill_start", "parent_group_start", "parent_phase_start"):
             if key in restart:
                 result["unverified"].append(key+"_source")

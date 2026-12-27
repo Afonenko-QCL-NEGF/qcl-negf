@@ -7,6 +7,7 @@ from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _AMPS, _CURRENT, _NUMBER, _POWER, _gap
 from .modular_cell_panels import check_panel_measure, open_fejer, verify_panels
+from .modular_cell_support import verify_support_history
 
 _WITNESS = {"level", "count", "compact", "reason", "coverage_verified", "guard", "centre_mass", "history", "direct"}
 _FREE = {"nodes", "weights", "energy", "rows", "roundoff", "gates"}
@@ -126,6 +127,8 @@ def _history(cell, compact, limit, order, *, axes=None):
             count = rules.max_real
             if panels["summary"]["status"] or panels["reason"] != "planned":
                 failed.append("panel_resolution")
+            if "support" in cell:
+                failed.extend(verify_support_history(cell, axes, rules))
         _require(identical(entry["level"], j) and identical(entry["count"], count), "modular cell level count")
         _require(identical(entry["failures"], failed), "modular cell level failures")
         _require((j == level) == (not failed or j == limit), "modular cell stopping level")
@@ -237,6 +240,9 @@ def verify_cell_history(operator, row, *, free, compact):
                  and not (free and compact), "modular cell operator")
         cell = row["cell"]
         expected = _WITNESS | _FREE if free else _WITNESS
+        if "cell_support" in operator:
+            _require(resonance and operator["cell_support"] == "audit", "modular cell support option")
+            expected = expected | {"support"}
         _fields(cell, expected | {"panels"} if resonance else expected, "witness fields")
         axes = None
         if "cell_moments" in operator:

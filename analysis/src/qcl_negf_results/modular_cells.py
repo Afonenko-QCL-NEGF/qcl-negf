@@ -13,6 +13,7 @@ from .modular_cell_consistency import verify_cell_centre
 from .modular_cell_mass import count_weak_cells, verify_cell_mass
 from .modular_cell_moments import _EDGES, _MATRICES, verify_moments
 from .modular_cell_panels import candidate_plan
+from .modular_cell_support import EXTREMA, read_extrema, support_budget, support_failures, support_mode
 from .modular_observables import _change, metric_header, projector, replay
 from .modular_scatter import scatter
 
@@ -72,6 +73,12 @@ def verify_cell_plan(t):
         steps = t["iteration"]["steps"]+count
         logs = steps*(2**14+level*2**14+level*(4096+256*k)+32768)+count*cell["max_nodes"]*(2**14+256*z)
         _require(identical(plan["matrix"], 16*z*z*e*k), "modular cell panel matrix")
+    if support_mode(t):
+        support = 64*(z+1)*e*k+2**20
+        logs += (t["iteration"]["steps"]+count)*2**14
+        extra += support
+        cell.update(cell_support="audit", support_bytes=support, extra_bytes=extra)
+        support_budget(t, extra, logs)
     _require(identical(plan["cell"], cell)
              and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra+3*logs,
              "modular cell plan or memory")
@@ -140,6 +147,7 @@ def _compare_mass(actual, mass, guard):
 def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, parent=False):
     """Проверить привязку к входу, две дуги и прямой выход одного свободного шага."""
     area = root/"cell"
+    audit = support_mode(t)
     resonance = t.get("operator", {}).get("cell_rule") == "resonance"
     if t.get("operator", {}).get("quadrature", "centres") != "adaptive":
         _require(not resonance and "cell_files" not in t and not area.exists() and not area.is_symlink(),
@@ -152,6 +160,9 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
         _require(t["operator"]["cell_moments"] is True, "modular cell moment selection")
         expected.update(key+".bin" for key in _MATRICES | _EDGES)
         fields.add("moments")
+    if audit:
+        expected.update(key+".bin" for key in EXTREMA)
+        fields.add("support")
     _require(area.is_dir() and not area.is_symlink() and centre.is_dir() and not centre.is_symlink()
              and {p.name for p in area.iterdir()} == expected,
              "modular cell directory")
@@ -165,6 +176,7 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
         del op[key]
     op.pop("cell_rule", None)
     op.pop("cell_moments", None)
+    op.pop("cell_support", None)
     point = dict(t, operator=op, **{k: record[k] for k in ("mode_files", "metrics", "channels", "window")})
     direct = read_arrays(centre, point)
     _require({p.name for p in centre.iterdir()} == {k+".bin" for k in direct}
@@ -174,6 +186,7 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     row = t["checks"][i-1]
     verify_cell_centre(t, row, direct, record)
     info = row["cell"]
+    _require(audit == ("support" in info), "modular cell support witness")
     moments = None
     _require(resonance == ("panels" in info) and (not resonance or "moments" in record),
              "modular cell panel witness")
@@ -187,6 +200,16 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
         from .modular_cell_candidates import verify_candidates
 
         candidates = verify_candidates(t, low, high, moments, info["panels"])
+    if audit:
+        from .modular_cell_envelope import verify_cell_envelope
+
+        arrays = read_extrema(area, record["support"], t["axes"])
+        support = verify_cell_envelope(t, files, low, high, moments, direct, arrays, info)
+        _require(type(support["verification"]) is bool and support["coverage_verified"] is False,
+                 "modular cell support verification")
+        failed = support_failures(info["support"])
+        if parent:
+            return dict(step=i, verification=support["verification"], support_failures=failed, coverage_verified=False)
     if parent:
         return None
     _require(kernels is not None, "modular cell kernel witness")
@@ -217,6 +240,8 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
         result.update(moments=checked, checked_arrays=14+len(moments))
     if resonance:
         result["candidates"] = candidates
+    if audit:
+        result.update(support=support, support_failures=failed, checked_arrays=result["checked_arrays"]+len(arrays))
     if green:
         from .modular_cell_contour import verify_cell_contour
         from .modular_cell_green import verify_cell_green, verify_cell_green_groups

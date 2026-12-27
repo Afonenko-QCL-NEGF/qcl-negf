@@ -10,6 +10,7 @@ from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
 from .modular_cell_consistency import verify_cell_consistency
 from .modular_cell_history import verify_cell_history
+from .modular_cell_support import support_mode
 from .modular_newton_score import direct_mode
 from .modular_radial_history import radial_controls, radial_history
 from .modular_resolved_la import resolved_la
@@ -136,10 +137,14 @@ def _controls(t, mode, steps, free):
         if "cell_moments" in req:
             _require(req["cell_moments"] is True, "modular cell moments")
             cell["cell_moments"] = True
+        if "cell_support" in req:
+            _require(req["cell_support"] == "audit" and cell.get("cell_rule") == "resonance",
+                     "modular cell support option")
+            cell["cell_support"] = "audit"
         iteration.update(cell)
     else:
         _require(req.get("quadrature", "centres") == "centres"
-                 and not {"cell_level", "guard_order", "cell_rule", "cell_moments"} & req.keys()
+                 and not {"cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support"} & req.keys()
                  and "cell_files" not in t and "cell" not in t.get("plan", {}), "modular centre controls")
     radial = radial_controls(t)
     iteration.update(radial)
@@ -179,6 +184,7 @@ def _controls(t, mode, steps, free):
 def history(t, files):
     """Сверить журнал с последним сохранённым выходом, включая счётчик удачных шагов."""
     direct_mode(t)
+    audit = support_mode(t)
     if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton", "cell_files", "radial_files", "radial_faces"}) & t.keys():
         return dict(status="unavailable")
     _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")
@@ -263,6 +269,9 @@ def history(t, files):
         report["anderson"] = checked
     if adaptive:
         report["phase_balances"] = phase_checks
+    if audit:
+        report["support"] = dict(preparation_rows=len(prep), free_rows=free, saved_free_rows=len(t["cell_files"]),
+                                 coverage_verified=False, phase_matrices_saved=False)
     if assisted:
         report["newton"] = newton
     return report
