@@ -15,6 +15,7 @@ include("modular_radial.jl")
 include("modular_offgrid.jl")
 include("modular_resolved_la.jl")
 include("modular_fill_start.jl")
+include("modular_exchange_start.jl")
 include("modular_group_start.jl")
 include("modular_phase.jl")
 
@@ -108,6 +109,8 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         root = mkdir(joinpath(directory,"group_start"))
         files = Dict(k=>_equilibrium_binary(root,k,start[Symbol(k)]) for k in ("n","p","U"))
         report["group_start"] = Dict("info"=>_equilibrium_plain(group.info),"files"=>files)
+    elseif haskey(request.r,"start_exchange")
+        start = _modular_exchange_begin!(directory,report,parent,q,start)
     elseif haskey(request.r,"phase_start")
         start = _modular_phase_start!(report,parent,q,start)
     end
@@ -193,8 +196,13 @@ end
 В карточке перехода из нуля в поле `start_fraction` задаёт долю начального
 заполнения при той же ширине. Для БДД M3…M8 и S0…S5 другой старт `group_start`
 переносит заполнение между двумя компонентами при том же полном числе
-на первом полевом шаге. Поправку делают однократно до подготовки. Проверка
-`check=true` читает входы и рестарт, не создавая каталога результата.
+на первом полевом шаге. Поправку делают однократно до подготовки.
+Для двух стартов на совместной мере БДД `start_exchange=0.01` задаёт
+однократный обмен n и p на том же ненулевом поле. Требуется `from=:used`
+из одного свободного шага с `save_free=true`. По интегралам L и P задаются
+две доли обмена с неизменной Γ. При совпадении узлов и весов первого шага
+сохраняется полный лист. Подготовка поля при таком старте выключена.
+Проверка `check=true` читает входы и рестарт, не создавая каталога результата.
 При `quadrature = "adaptive"` контроль центров, фазы и две контурные
 массы хранятся вместе с ячеечными средними. Параметры `cell_level`,
 `cell_rule`, `cell_moments` и `guard_order` входят в оператор и сохраняются
@@ -284,6 +292,7 @@ function run_modular(card::AbstractString,directory::AbstractString;check::Bool=
             !isnothing(parent) && from===:fresh && parent.t["shift"]===admission.plan.shift ||
                 throw(ArgumentError("phase_start requires fresh offgrid data at the same bias"))
         end
+        _modular_exchange_parent(request,parent,admission.plan)
         check && return report
         return _modular_produce!(abspath(card),output,request,admission,report,parent,observe)
     end

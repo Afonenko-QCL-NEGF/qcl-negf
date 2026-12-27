@@ -145,6 +145,9 @@ function _modular_envelope_cost(t,actual,free,save)
         memory += extra
         disk += extra+2^16
     end
+    exchange = _modular_exchange_cost(t)
+    memory += exchange.extra_bytes
+    disk += exchange.disk_bytes
     if haskey(p,"joint_la")
         memory += p["la_sampling"]["extra_bytes"]+big(p["joint_la"]["extra_bytes"])
         disk += 3*_modular_record_bytes(p)+p["la_sampling"]["disk_bytes"]+2^20

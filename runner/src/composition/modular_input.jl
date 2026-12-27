@@ -1,6 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","mass_near","start_fraction","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments","cell_support","cell_candidate_limit",
+    "accelerator","mass_order","mass_near","start_fraction","start_exchange","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments","cell_support","cell_candidate_limit",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid","phase_power","phase_start","la_sampling","newton_acceptance")
 
 # Восстановление по исходному запросу, в том числе при проверке
@@ -138,6 +138,7 @@ function _modular_request(card)
         quadrature,check_pairs,shift)
     _modular_phase_options(r,model)
     _modular_la_sampling(r,model)
+    _modular_exchange_options(r,model)
     _modular_direct_options(r)
     base = abspath(dirname(card),r["base"])
     islink(base) && throw(ArgumentError("unexpected base symlink"))
@@ -357,6 +358,12 @@ function _modular_admission(request,output)
             disk += record+2^20
             plan = (;plan...,joint_la)
         end
+    end
+    if haskey(request.r,"start_exchange")
+        exchange_start = LinkedCore.linked_modular_exchange_plan(plan.nz,plan.ne,plan.nk)
+        memory += exchange_start.extra_bytes
+        disk += exchange_start.disk_bytes
+        plan = (;plan...,exchange_start)
     end
     if haskey(request.r,"phase_power")
         cost = LinkedCore.linked_modular_phase_plan(plan.nz,plan.ne,plan.nk,plan.offgrid.factor)

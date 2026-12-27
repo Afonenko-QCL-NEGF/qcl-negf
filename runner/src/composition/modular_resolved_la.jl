@@ -56,7 +56,9 @@ function _modular_check_la_sampling(directory,t,plan,la_input)
     it = t["iteration"]
     disk = _modular_base_disk(p,it["steps"],it["free"],get(req,"save_free",false))+
         2*_modular_record_bytes(p)+cost.disk_bytes
-    additional = big(cost.extra_bytes)
+    exchange = _modular_exchange_cost(t)
+    additional = big(cost.extra_bytes)+exchange.extra_bytes
+    disk += exchange.disk_bytes
     if joint
         actual = LinkedCore.linked_modular_joint_plan(plan)
         actual==plan.joint_la && _modular_pair_identical(p["joint_la"],_equilibrium_plain(actual)) ||
