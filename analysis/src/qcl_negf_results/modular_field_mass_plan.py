@@ -7,7 +7,7 @@ from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 
 
-def _convolution(ne, periods, stride):
+def _padding(ne, periods, stride):
     """Длина наименьшего дополнения 2ᵃ3ᵇ5ᶜ для свёртки без наложения краёв."""
     span = ne+(periods-1)*stride
     best, odd = 1 << (span-1).bit_length(), 1
@@ -17,6 +17,11 @@ def _convolution(ne, periods, stride):
             best = min(best, base << ((span-1)//base).bit_length())
             base *= 5
         odd *= 3
+    return best
+
+
+def _convolution(ne, periods, stride):
+    best = _padding(ne, periods, stride)
     return best if ne*periods > 8*best*math.ceil(math.log2(best)) else 0
 
 
@@ -80,6 +85,51 @@ def _fixed_bytes(t):
     return 16*(geometry+max(build, solve))+extra
 
 
+def _near_admission(t, order):
+    """Стоимость двух порядков с новыми полосами, до оценки радиуса по Γ."""
+    plan, env, req = t["plan"], t["environment"], t["request"]
+    enabled = "mass_near" in req
+    _require(enabled == ("mass_near" in plan) and (not enabled or req["mass_near"] is True),
+             "modular field mass near request")
+    if not enabled:
+        return
+    ne, nk, nz = plan["ne"], plan["nk"], plan["nz"]
+    h, d = plan["periods"]//2, abs(t["shift"])
+    threads, chain, kernel = env.get("julia_threads"), plan.get("chain_bytes"), plan.get("kernel_bytes")
+    memory, disk = env.get("required_memory_bytes"), env.get("required_disk_bytes")
+    safe, available = env.get("additional_safe_bytes"), env.get("available_disk_bytes", disk)
+    original, storage = plan.get("required_bytes"), t["storage"].get("required_bytes")
+    _require(all(type(x) is int and 0 < x < 2**63 for x in
+                 (threads, storage, original, chain, kernel, memory, disk, safe, available))
+             and original >= storage and identical(plan.get("matrix"), 16*nz**2*ne*nk),
+             "modular field mass near resource counters")
+    slots, z2 = min(threads, nk), nz*nz
+    extra = 16*z2*(2*nk+2*h*slots+4)+512*nk
+    output = 64*z2*nk
+    _require(identical(plan["mass_near"], dict(extra_bytes=extra, disk_bytes=output)),
+             "modular field mass near plan")
+    # Runner резервирует верхний порядок и максимальное дополнение FFT
+    # даже при последующем выборе прямой суммы. В plan.required_bytes
+    # рабочая область массы не входит.
+    p = (ne+d-1)//d+2*h
+    longest = _padding(ne, p, d)
+    work = z2*(2*ne+4*p+64)+(z2+4)*longest+40*ne
+    high = 2*order
+    capacity = (20+2*(ne-1).bit_length()+4*(6+1024))*high
+    need = original+chain+16*(slots*work+z2*(6*nk+8))+512*(p+nk)+3*192*capacity+64*high**2+extra
+    steps, free = req.get("steps", 0), req.get("free", 1)
+    copies = free if req.get("save_free", False) else 1
+    record = 7*plan["matrix"]+8*(nz+1)*ne*nk+32*nz+2**16
+    write = copies*record+kernel+2**24+2048*(ne+z2)+(steps+free)*(2**15+128*nz)
+    write += 32*z2*(5*nk+2)+2**17*nk+output
+    write += 2*plan.get("anderson", {}).get("log_bytes", 0)+plan.get("history_window", {}).get("disk_bytes", 0)
+    if "start_fraction" in req:
+        fill = 2*plan["matrix"]+8*nz
+        need += fill
+        write += fill+2**16
+    _require(need <= memory <= safe and write <= disk <= available, "modular field mass near admission")
+
+
 def validate_field_input(t, files):
     a, req, op = t["axes"], t["request"], t["operator"]
     nz, ne, nk, step = a["nz"], a["ne"], a["nk"], a["step"]
@@ -108,6 +158,7 @@ def validate_field_input(t, files):
     expected = {"nz": nz, "ne": ne, "nk": nk, "step": step, "shift": shift, "voltage": t["voltage"], "periods": p,
                 "classes": d, "lengths": sorted({ne//d, (ne+d-1)//d}), "pad": (p//2)*d, "modes": modes}
     _require(all(identical(t["plan"].get(k), v) for k, v in expected.items()), "modular field mass plan")
+    _near_admission(t, order)
     _require(all(files[k].shape == (nz, nz, ne, nk) and files[k].dtype == np.dtype("<c16")
                  for k in ("G", "used_n", "used_p")) and files["used_U"].shape == (nz,)
              and files["used_U"].dtype == np.dtype("<f8"), "modular field mass input shape or type")
@@ -138,6 +189,9 @@ def field_plan(t, order, bound):
     base = storage+16*(slots*working+nz**2*(6*nk+8))+512*(p+nk)+_fixed_bytes(t)
     capacity = (20+2*math.ceil(math.log2(ne))+4*(6+math.ceil(math.log2(ratio))))*order
     required = base+192*capacity*(len(bands)+1)+64*order**2
+    if "mass_near" in t["request"]:
+        required += t["plan"]["mass_near"]["extra_bytes"]
+        _require(required <= env["required_memory_bytes"], "modular field mass near memory budget")
     _require(required <= budget, "modular field mass memory budget")
     meta = {"domain": "shared_inner", "full_sum_rule": False, "inside": order, "outside": order,
             "points": sum(b["points"] for b in bands), "slots": slots, "required_bytes": required}

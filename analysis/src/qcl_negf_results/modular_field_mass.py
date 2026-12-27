@@ -8,6 +8,7 @@ from .equilibrium import _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_replay import _MATRIX
+from .modular_field_mass_near import EXTREMA, NEAR, check_near_records, near_layout
 from .modular_field_mass_plan import field_plan, validate_field_input
 from .modular_green import _geometry
 from .modular_mass import _check
@@ -45,10 +46,12 @@ def _read(root, name, t, primary):
              "modular field mass level "+name)
     records = saved["fileset"]
     nz, nk = t["axes"]["nz"], t["axes"]["nk"]
-    _require(isinstance(records, dict) and records.keys() == {*_MASSES, *_PROJECTORS}
+    extra = NEAR if "mass_near" in t["request"] else ()
+    _require(isinstance(records, dict) and records.keys() == {*_MASSES, *_PROJECTORS, *extra}
              and folder.is_dir() and {p.name for p in folder.iterdir()} == {k+".bin" for k in records}
              and type(saved["by_ring"]) is list and len(saved["by_ring"]) == nk,
              "modular field mass files or rings "+name)
+    check_near_records(t, saved)
     arrays = {}
     for key, meta in records.items():
         dims = [nz, nz] if key in _PROJECTORS else [nz, nz, nk]
@@ -153,6 +156,13 @@ def _row(saved, k, matrices, centre, radius):
            "sigma_error": _reported(saved, "sigma_error"), "piece_error": piece, "node_inner": inner_error,
            "window": norm(n-primary), "minimum_psd": min(low[:2]), "node_trace": float(n.trace().real),
            "inner_trace": float(inner.trace().real), "reference": reference}
+    if "near" in saved:
+        # У внешних полос та же цепь и тот же проектор, что у inner.
+        lband, rband = (matrices[key][:, :, k] for key in NEAR)
+        minimum = min(float(_spectrum(matrices[key][:, :, k], key)[0]) for key in NEAR)
+        row["near"] = dict(left_trace=float(lband.trace().real), right_trace=float(rband.trace().real),
+                           left_norm=norm(lband), right_norm=norm(rband), minimum_psd=minimum,
+                           extended_window=norm(inner+lband+rband-primary))
     _compare(saved, row, "ring")
     return row, error
 
@@ -188,6 +198,9 @@ def _summary(t, name, arrays, report, order, lo, hi):
         _check(variation, 0., "field coordinate variation")
     _check(t["window"]["variation"], variation, "field projector variation")
     actual.update(plan, lo=lo, hi=hi, projector_trace=float(primary.trace().real), variation=variation, reference=ref)
+    if "near" in metrics:
+        strips, worst["near"] = _extrema([r["near"] for r in rows], EXTREMA)
+        actual["near"] = dict(**near_layout(t, metrics, bands), **strips)
     _compare(metrics, actual, "summary")
     _check(t["metrics"]["window"], actual["window"], "field window aggregate")
     _check(t["window"]["trace"], actual["projector_trace"], "field projector trace")
@@ -199,12 +212,19 @@ def _difference(k, low, high, coarse, fine):
     a, b = coarse["by_ring"][k], fine["by_ring"][k]
     _check(a["mismatch"], b["mismatch"], "field mismatch between orders")
     delta = {}
-    for key in _MASSES:
+    for key in _MASSES+(NEAR if "near" in a else ()):
         divisor = high["reference_projector" if key.startswith("reference_") else "projector"]
         delta[key] = float(np.linalg.norm(low[key][:, :, k]-high[key][:, :, k])/np.linalg.norm(divisor))
     _require(delta["node"] <= _MATRIX, "modular field mass node between orders")
     change = sum(delta[key] for key in ("reference_inner", "reference_left", "reference_right"))
-    return dict(k=k+1, **delta, quadrature=max(delta.values()),
+    near = {}
+    if "near" in a:
+        # Сначала берём нормы отдельных разностей. Приращения левой и
+        # правой полос могут компенсироваться в суммарной матрице.
+        shift = delta["inner"]+delta["near_left"]+delta["near_right"]
+        near = dict(near_minimum_psd=min(a["near"]["minimum_psd"], b["near"]["minimum_psd"]),
+                    extended_window_plus_change=b["near"]["extended_window"]+shift)
+    return dict(k=k+1, **delta, **near, quadrature=max(delta.values()),
                 minimum_psd=min(a["minimum_psd"], b["minimum_psd"]),
                 reference_minimum_psd=min(a["reference"]["minimum_psd"], b["reference"]["minimum_psd"]),
                 node_inner_plus_change=b["node_inner"]+delta["inner"],
@@ -226,10 +246,22 @@ def _result(t, coarse, fine, differences):
         ("field_mass_reference_closure", extreme["reference_closure_plus_change"] > 1.e-3)) if failed]
     missing = ["shared_inner_integration", "reference_contour_integration", "field_mass_dyson",
                "field_mass_samples", "field_mass_piece_error"]
+    count = len(_MASSES)+len(_PROJECTORS)
+    if "near" in rows[0]:
+        _check(rows[0]["near"]["variation"], rows[1]["near"]["variation"], "field near variation between orders")
+        extra, indices = _extrema(differences, (*NEAR, "extended_window_plus_change"))
+        extreme.update(extra, near_minimum_psd=min(r["near_minimum_psd"] for r in differences))
+        worst.update(indices, near_minimum_psd=min(differences, key=lambda r: r["near_minimum_psd"])["k"])
+        if extreme["near_minimum_psd"] < -1.e-10:
+            failures.append("field_mass_near_psd")
+        missing.append("shared_near_integration")
+        if t["plan"]["modes"]:
+            missing.append("near_projector_variation")
+        count += len(NEAR)
     if t["plan"]["modes"]:
         missing.extend(("reference_projector_construction", "shared_projector_variation"))
     return dict(status="checked", scope="saved_matrices_and_centres", domain="shared_inner",
-                full_sum_rule=False, index_base=1, checked_arrays=2*(len(_MASSES)+len(_PROJECTORS)),
+                full_sum_rule=False, index_base=1, checked_arrays=2*count,
                 inner_contour_recomputed=False, external_rays_recomputed=False,
                 low=coarse, high=fine, by_ring=differences, worst_ring=worst,
                 minimum_psd=minimum, reference_minimum_psd=ref_min, **extreme,

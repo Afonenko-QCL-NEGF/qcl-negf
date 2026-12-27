@@ -101,6 +101,7 @@ def _inputs(card, t):
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
+    _require("mass_near" not in request or "request" in t, "modular field mass near request")
     _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
              or "request" in t, "modular radial request")
     _require("request" not in t or identical(t["request"], request), "modular request")
@@ -206,6 +207,10 @@ def _mass(root, t, files):
     order = request.get("mass_order", 0)
     _require(type(order) is int and (order == 0 or 2 <= order <= 64)
              and (order > 0) == ("mass" in t), "modular mass order")
+    near = "mass_near" in request
+    _require(near == ("mass_near" in t.get("plan", {})) and "mass_near" not in t
+             and (not near or (request["mass_near"] is True and order and t["shift"])),
+             "modular field mass near option")
     if order:
         if t["shift"]:
             from .modular_field_mass import verify_field_mass
@@ -308,15 +313,15 @@ def _read(card, root, prior, *, green=False, offset=False):
         result["unverified"].extend(("quadrature_coverage", "contour_construction", "phase_scatter_matrices"))
         if "moments" in cells:
             result["unverified"].extend("moment_"+key for key in cells["moments"]["unverified"])
-        if "external_used" in t:
-            external = t["external_used"]
-            _require(prior is None and not steps["prepared"] and steps["free"] == 1
-                     and all(identical(external["files"][k], t["mode_files"][k])
-                             for k in ("used_n", "used_p", "used_U")) and identical(t["mu"], external["mu"]),
-                     "modular cell external input")
-            _digest(external["summary_sha256"])
-            result["external_used"] = external
-            result["unverified"].append("original_external_state")
+    if "external_used" in t:
+        external = t["external_used"]
+        _require(prior is None and not steps["prepared"] and steps["free"] == 1
+                 and all(identical(external["files"][k], t["mode_files"][k])
+                         for k in ("used_n", "used_p", "used_U")) and identical(t["mu"], external["mu"]),
+                 "modular external input")
+        _digest(external["summary_sha256"])
+        result["external_used"] = external
+        result["unverified"].append("original_external_state")
     result["diagnostic_failures"].extend(steps.get("newton", {}).get("diagnostic_failures", []))
     mass = _mass(root, t, files)
     if mass is not None:
