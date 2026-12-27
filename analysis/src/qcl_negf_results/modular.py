@@ -258,11 +258,17 @@ def _read(card, root, prior, *, green=False):
         # Выборочные срезы дополняют интегралы. Не объявляем все узлы проверенными.
         result["green_samples"] = verify_green(t, files)
     if kernels is not None:
+        from .modular_groups import verify_groups
+
         measured = scatter(t, files, kernels)
         result["kernel_replay"] = measured
         result["diagnostic_failures"].extend(measured["pair_failures"])
         result["unverified"].remove("fresh_injections")
         result["unverified"].append("kernel_construction")
+        groups = verify_groups(t, files, kernels)
+        result["group_replay"] = groups
+        result["diagnostic_failures"].extend(groups["diagnostic_failures"])
+        result["unverified"].extend(groups["unverified"])
     if authors["status"] != "checked":
         result["unverified"].append("author_chain")
     if restart is not None and not restart["input_verified"]:
