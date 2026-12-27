@@ -2,16 +2,16 @@
 # Новая акустика входит в рабочую задачу, наследуемая нужна для опоры.
 function _modular_la_sampling(r,model)
     haskey(r,"la_sampling") || return nothing
-    r["la_sampling"]=="resolved" && model.id in (:M5,:M8) &&
+    r["la_sampling"]=="resolved" && model.id in (:M5,:M6,:M7,:M8) &&
         model.representation===:bdd_coordinates && get(r,"offgrid",nothing) isa Int &&
         r["offgrid"] in (3,5) && get(r,"backend","band")=="band" &&
-        get(r,"dispersion","causal")=="causal" && get(r,"quadrature","centres")=="centres" &&
+        get(r,"dispersion","causal")=="causal" && get(r,"quadrature","centres") in ("centres","adaptive") &&
         get(r,"accelerator","none") in ("none","diagonal") && get(r,"check_pairs",true)===true &&
         get(r,"prepare","none") in ("none","thermal","damped","charge","transfer") &&
         get(r,"mass_order",0)===0 && get(r,"offset",false)===false &&
         !any(k->haskey(r,k),("phase_start","phase_power","group_start","start_fraction",
             "anderson","save_history","radial_rule","mass_near")) ||
-        throw(ArgumentError("resolved LA needs paired M5/M8 on 3 or 5 subcells in the causal BDD band path"))
+        throw(ArgumentError("resolved LA needs paired M5…M8 on 3 or 5 subcells in the causal BDD band path"))
     return nothing
 end
 
@@ -45,6 +45,10 @@ function _modular_check_la_sampling(directory,t,plan,la_input)
         haskey(t,"inherited_kernels")==ispath(root)==haskey(t,"la_pairs")==ispath(ringdir)==
         !isnothing(la_input) && !islink(root) && !islink(ringdir) &&
         !haskey(t["iteration"],"la_sampling") || throw(ArgumentError("inconsistent LA witness"))
+    joint = active && get(op,"quadrature","centres")=="adaptive"
+    hasproperty(plan,:joint_la)==haskey(p,"joint_la")==joint &&
+        all(x->!haskey(x,"joint_la"),(op,req,t,t["iteration"],t["storage"])) ||
+        throw(ArgumentError("inconsistent joint LA witness"))
     active || return false
     model = LinkedCore.linked_modular_model(req["model"])
     _modular_la_sampling(req,model)
@@ -52,6 +56,15 @@ function _modular_check_la_sampling(directory,t,plan,la_input)
     it = t["iteration"]
     disk = _modular_base_disk(p,it["steps"],it["free"],get(req,"save_free",false))+
         2*_modular_record_bytes(p)+cost.disk_bytes
+    additional = big(cost.extra_bytes)
+    if joint
+        actual = LinkedCore.linked_modular_joint_plan(plan)
+        actual==plan.joint_la && _modular_pair_identical(p["joint_la"],_equilibrium_plain(actual)) ||
+            throw(ArgumentError("changed joint LA resource plan"))
+        additional += actual.extra_bytes
+        cell_cost = _modular_cell_cost(p,plan.cell,it["steps"],it["free"],get(req,"save_free",false))
+        disk += cell_cost.disk+_modular_record_bytes(p)+2^20
+    end
     ac = t["passport"]["acoustic"]
     op["la_sampling"]=="resolved" && op["backend"]=="band" &&
         isequal(_equilibrium_plain(model),t["model"]) &&
@@ -62,7 +75,7 @@ function _modular_check_la_sampling(directory,t,plan,la_input)
         get(req,"prepare","none")==it["prepare"] && it["steps"]===get(req,"steps",0) &&
         it["free"]===get(req,"free",1) && it["check_pairs"]===true &&
         env["required_memory_bytes"] isa Int && p["required_bytes"] isa Int &&
-        big(p["required_bytes"])+cost.extra_bytes==env["required_memory_bytes"]<=env["additional_safe_bytes"] &&
+        big(p["required_bytes"])+additional==env["required_memory_bytes"]<=env["additional_safe_bytes"] &&
         env["required_disk_bytes"] isa Int && env["required_disk_bytes"]==disk ||
         throw(ArgumentError("changed resolved LA plan, budget or material"))
     prior,current = t["inherited_kernels"],t["kernel_witness"]
@@ -150,9 +163,9 @@ end
 function _modular_check_la_gaps(t)
     files,controls = t["offgrid_files"],t["offgrid_controls"]
     info = t["offgrid"]
-    for (left,right,old,new,name) in (
-            (files["transfer"],files["rebuilt"],controls["transfer"],controls["rebuilt"],"exchange"),
-            (files["retained"],t["mode_files"],controls["retained"],t,"exchange_actual"))
+    joint = haskey(t["plan"],"joint_la")
+    direct = joint ? last(t["cell_files"]) : t
+    function matched(left,right,old,new,name)
         for key in ("used_n","used_p","used_U","G","L","P","profile","face_current","current","fresh_U")
             _modular_pair_identical(left[key],right[key]) ||
                 throw(ArgumentError("LA comparison changed $key"))
@@ -162,6 +175,14 @@ function _modular_check_la_gaps(t)
             all(k->iszero(info[name][k]),("number","profile","current","potential","G","L","P","used_n","used_p")) &&
             info[name]["power"]===abs(new["metrics"]["fresh"]-old["metrics"]["fresh"]) ||
             throw(ArgumentError("incorrect LA comparison on common electron data"))
+    end
+    matched(files["transfer"],files["rebuilt"],controls["transfer"],controls["rebuilt"],"exchange")
+    matched(files["retained"],direct["mode_files"],controls["retained"],direct,"exchange_actual")
+    if joint
+        matched(files["held"],t["mode_files"],controls["held"],t,"exchange_integrated")
+        a,b = info["within"],info["within_inherited"]
+        all(k->k in ("power","fresh_n","fresh_p") || a[k]===b[k],keys(a)) ||
+            throw(ArgumentError("inconsistent integration on shared electron data"))
     end
     a,b = info["sources"],info["sources_inherited"]
     all(k->k in ("power","fresh_n","fresh_p") || a[k]===b[k],keys(a)) ||

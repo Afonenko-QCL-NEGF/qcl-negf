@@ -179,7 +179,7 @@ end
         check(c;restart=nothing,from=:fresh) = R.run_modular(c,unused;restart,from,check=true)
         for bad in ((;offgrid=7),(;model="M2"),(;model="M9"),(;backend="direct"),
                 (;check_pairs=false),(;dispersion="truncated"),(;free=2),(;free=2,save_free=false),
-                (;history=2),(;la_sampling="resolved"),(;phase_power=true),(;start_fraction=.25),
+                (;history=2),(;la_sampling="resolved",model="M4"),(;phase_power=true),(;start_fraction=.25),
                 (;offset=true),(;mass_order=2),(;radial_rule="gauss"),
                 (;prepare="transfer_newton",steps=250,accelerator="diagonal"))
             @test_throws ArgumentError check(card(root,"bad";bad...))

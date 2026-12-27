@@ -22,15 +22,19 @@ end
 
 function check_options(root)
     group = Dict("a"=>1,"b"=>2,"sign"=>1,"fraction"=>.01)
-    for opt in ((;model="M4"),(;model="M6"),(;model="M7"),(;model="M9"),
+    for opt in ((;model="M4"),(;model="M9"),
             (;offgrid=nothing),(;offgrid=7),(;la_sampling="inherited"),(;la_sampling=true),
             (;backend="direct"),(;dispersion="truncated"),(;check_pairs=false),
             (;accelerator="block"),(;offset=true),(;mass_order=2),(;mass_near=false),
-            (;quadrature="adaptive"),(;radial_rule="gauss"),(;group_start=group),
+            (;quadrature="adaptive",offgrid=7),(;radial_rule="gauss"),(;group_start=group),
             (;start_fraction=.5),(;phase_start="mean"),(;phase_power=true),
             (;history=2,anderson="joint_floor"),(;prepare="damped",steps=1,history=2,save_history=true),
             (;prepare="transfer_newton",steps=1,accelerator="diagonal"))
         @test_throws ArgumentError R._modular_request(card(root,"bad";opt...))
+    end
+    for model in ("M6","M7")
+        request = R._modular_request(card(root,"ok";model))
+        @test request.model.id===Symbol(model) && request.r["la_sampling"]=="resolved"
     end
     for prepare in ("thermal","damped","charge","transfer")
         path = card(root,"ok";prepare,shift=prepare=="thermal" ? 0 : 1,steps=1,

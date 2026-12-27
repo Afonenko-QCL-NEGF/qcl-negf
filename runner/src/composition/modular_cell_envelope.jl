@@ -145,6 +145,10 @@ function _modular_envelope_cost(t,actual,free,save)
         memory += extra
         disk += extra+2^16
     end
+    if haskey(p,"joint_la")
+        memory += p["la_sampling"]["extra_bytes"]+big(p["joint_la"]["extra_bytes"])
+        disk += 3*_modular_record_bytes(p)+p["la_sampling"]["disk_bytes"]+2^20
+    end
     memory==env["required_memory_bytes"]<=env["additional_safe_bytes"] &&
         disk==env["required_disk_bytes"]<=env["available_disk_bytes"] ||
         throw(ArgumentError("incorrect spectral support memory or disk budget"))

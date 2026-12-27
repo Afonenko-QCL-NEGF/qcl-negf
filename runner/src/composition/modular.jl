@@ -138,7 +138,9 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     end
     report["groups"] = _equilibrium_plain(LinkedCore.linked_modular_groups(q,stats.value.result))
     if hasproperty(plan,:offgrid)
-        witness = @timed if resolved
+        witness = @timed if resolved && adaptive
+            LinkedCore.linked_modular_joint_control(base,inherited,q,stats.value.result)
+        elseif resolved
             LinkedCore.linked_modular_resolved_control(base,inherited,q,stats.value.result)
         elseif adaptive
             LinkedCore.linked_modular_subcell_control(base,q,stats.value.result)
@@ -212,9 +214,9 @@ end
 обе инжекции каждой части при единой внутренней мере. Сравнение `within`
 показывает переход от центра к интегралу при фиксированном входе.
 Внутри части n и p постоянны, в нуле это требует отдельной проверки KMS.
-Нужны исходные передачи LA, ленточная цепь и отсутствие истории.
+Нужна ленточная цепь без истории подготовительных шагов.
 При нескольких свободных шагах укажите `save_free=true`.
-На БДД M5 и M8 при дроблении на 3 или 5 частей `la_sampling="resolved"`
+На БДД M5…M8 при дроблении на 3 или 5 частей `la_sampling="resolved"`
 пересобирает акустические переходы на шаге подузлов. Исходная дискретизация
 и её перенос сохраняются для сравнения с подстановкой новой LA на двух
 входах. На каждом входе обе меры используют общие G, L и P. До
@@ -228,6 +230,10 @@ end
 только при входе. Для нескольких шагов необходимо `save_free=true`.
 Сдвиг в карточке относится к исходному шагу, в результате — к дроблёному.
 Сохраняются прямой контроль на старых центрах и его перенос в новую меру.
+При совместном выборе LA и адаптивной квадратуры опора `retained`
+показывает ответ с исходной LA в центре, `held` — на средних L и P.
+Изменение ядра при фиксированных L и P измеряют `exchange_actual`
+и `exchange_integrated`. Среднее пофазных произведений хранится отдельно.
 Для проверки спектра в поле по центрам выберите `mass_order` от 2 до 64.
 Опция `mass_near=true` дополнительно сохраняет доступную массу с обеих
 сторон энергетического окна на существующих внешних периодах.

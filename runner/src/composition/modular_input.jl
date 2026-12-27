@@ -335,6 +335,12 @@ function _modular_admission(request,output)
         memory += cost.extra_bytes
         disk += 2record+big(cost.disk_bytes)
         plan = (;plan...,la_sampling=cost)
+        if hasproperty(plan,:cell)
+            joint_la = LinkedCore.linked_modular_joint_plan(plan;max_bytes)
+            memory += joint_la.extra_bytes
+            disk += record+2^20
+            plan = (;plan...,joint_la)
+        end
     end
     if haskey(request.r,"phase_power")
         cost = LinkedCore.linked_modular_phase_plan(plan.nz,plan.ne,plan.nk,plan.offgrid.factor)
