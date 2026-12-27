@@ -5,7 +5,7 @@ QCLNEGFRunner = "5a147728-d76f-4a23-a474-c91379216907"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [sources]
-QCLNEGF = {rev = "ac597de35af8b516740844f8da68ad5442aa7968", url = "https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl.git"}
+QCLNEGF = {rev = "89a1ea03546c21610d93ffa1a3366f3644d694dd", url = "https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl.git"}
 QCLNEGFRunner = {path = ".."}
 
 [compat]
