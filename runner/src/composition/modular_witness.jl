@@ -84,9 +84,10 @@ end
 const _MODULAR_MASSES = ("node","inner","left","right","projector")
 include("modular_field_mass.jl")
 
-function _modular_mass_witness(directory,q,r,order)
+function _modular_mass_witness(directory,q,r,order;near=false)
     root = mkdir(joinpath(directory,"mass"))
-    !iszero(q.line.shift) && return _modular_field_mass_witness(root,q,r,order)
+    !iszero(q.line.shift) && return _modular_field_mass_witness(root,q,r,order;near)
+    near && throw(ArgumentError("near strips require a field"))
     function integrate(name,n,bound=nothing)
         area = mkdir(joinpath(root,name))
         data = LinkedCore.linked_modular_mass(q,r;inside=n,outside=n,bound)
@@ -107,6 +108,10 @@ function _modular_check_mass(directory,t,plan)
     root = joinpath(directory,"mass")
     order = get(t["request"],"mass_order",0)
     order isa Int || throw(ArgumentError("invalid modular mass order"))
+    near = haskey(t["request"],"mass_near")
+    near==haskey(t["plan"],"mass_near") &&
+        (!near || (t["request"]["mass_near"]===true && order>0 && !iszero(t["shift"]))) ||
+        throw(ArgumentError("inconsistent near-strip request"))
     if iszero(order)
         !haskey(t,"mass") && !ispath(root) && !islink(root) ||
             throw(ArgumentError("unexpected modular mass"))

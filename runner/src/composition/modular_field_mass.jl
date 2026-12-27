@@ -3,15 +3,18 @@
 const _MODULAR_FIELD_MASSES = ("projector","node","inner","reference_projector",
     "reference_inner","reference_left","reference_right")
 
-function _modular_field_mass_witness(root,q,r,order)
+function _modular_field_mass_witness(root,q,r,order;near=false)
     function integrate(name,n,bound=nothing)
         data = LinkedCore.linked_modular_field_mass(q,r;inside=n,outside=n,bound,
-            reference=true,continuation=:auto)
+            reference=true,continuation=:auto,near)
         area = mkdir(joinpath(root,name))
         fileset = Dict{String,Any}()
         fixed = data.reference
         blocks = (;data.projector,data.node,data.inner,reference_projector=fixed.projector,
             reference_inner=fixed.inner,reference_left=fixed.left,reference_right=fixed.right)
+        if near
+            blocks = (;blocks...,near_left=data.near.left,near_right=data.near.right)
+        end
         for (key,A) in pairs(blocks)
             all(isfinite,A) || error("nonfinite modular field mass $key")
             fileset[String(key)] = _equilibrium_binary(area,String(key),
@@ -40,12 +43,12 @@ function _modular_field_mass_bands(ne,shift,periods)
     end
 end
 
-function _modular_field_mass_files(area,files,plan)
-    isdir(area) && !islink(area) && files isa AbstractDict &&
-        keys(files)==Set(_MODULAR_FIELD_MASSES) &&
-        Set(readdir(area))==Set(k*".bin" for k in _MODULAR_FIELD_MASSES) ||
+function _modular_field_mass_files(area,files,plan,near)
+    names = near ? (_MODULAR_FIELD_MASSES...,"near_left","near_right") : _MODULAR_FIELD_MASSES
+    isdir(area) && !islink(area) && files isa AbstractDict && keys(files)==Set(names) &&
+        Set(readdir(area))==Set(k*".bin" for k in names) ||
         throw(ArgumentError("invalid modular field mass fileset"))
-    for k in _MODULAR_FIELD_MASSES
+    for k in names
         meta = files[k]
         projector = endswith(k,"projector")
         dims = projector ? [plan.nz,plan.nz] : [plan.nz,plan.nz,plan.nk]
@@ -86,6 +89,34 @@ function _modular_field_mass_rows(level,nk,extent)
     return bound
 end
 
+# Ближние полосы учитываются только на существующих внешних периодах.
+# Число периодов проверяем для старого сдвига, даже при смене полярности.
+function _modular_check_near(level,near,shift,h,voltage)
+    m,rows = level["metrics"],level["by_ring"]
+    haskey(m,"near")==near && all(r->haskey(r,"near")==near,rows) ||
+        throw(ArgumentError("missing or unexpected near-strip diagnostics"))
+    near || return
+    a = m["near"]
+    labels = ("minimum_psd","left_norm","right_norm","extended_window")
+    a isa AbstractDict && keys(a)==Set(("lo","hi","periods","cells","variation",labels...)) &&
+        a["cells"]===h*abs(shift) && a["periods"]===h &&
+        a["lo"]===m["lo"]-h*abs(voltage) && a["hi"]===m["hi"]+h*abs(voltage) &&
+        a["variation"] isa Float64 && 0<=a["variation"]<Inf ||
+        throw(ArgumentError("invalid near-strip boundaries"))
+    for r in rows
+        x = r["near"]
+        x isa AbstractDict && keys(x)==Set(("left_trace","right_trace",labels...)) &&
+            all(v->v isa Float64 && isfinite(v),values(x)) &&
+            all(k->x[k]>=0,("left_norm","right_norm","extended_window")) ||
+            throw(ArgumentError("invalid near-strip ring diagnostics"))
+    end
+    for key in labels
+        extreme = key=="minimum_psd" ? minimum : maximum
+        a[key]===extreme(r->r["near"][key],rows) ||
+            throw(ArgumentError("inconsistent near-strip aggregate $key"))
+    end
+end
+
 function _modular_check_field_mass(root,t,plan,levels,order)
     (;nz,ne,nk,periods,step) = plan
     shift,req,op,source = t["shift"],t["request"],t["operator"],t["plan"]
@@ -109,6 +140,12 @@ function _modular_check_field_mass(root,t,plan,levels,order)
     hi = lo+ne*step
     bands = _modular_field_mass_bands(ne,shift,periods)
     extent = max(abs(lo),abs(hi))+(periods÷2)*abs(t["voltage"])
+    near = haskey(req,"mass_near")
+    if near
+        cost = LinkedCore.linked_modular_field_near_plan(nz,nk,periods÷2,t["environment"]["julia_threads"])
+        isequal(source["mass_near"],_equilibrium_plain(cost)) ||
+            throw(ArgumentError("invalid near-strip resource plan"))
+    end
     for (name,n) in (("low",order),("high",2order))
         level = levels[name]
         level isa AbstractDict && keys(level)==Set(("metrics","by_ring","bands","fileset")) ||
@@ -132,7 +169,8 @@ function _modular_check_field_mass(root,t,plan,levels,order)
             m["points"]===sum(r->r["points"],rows) && m["reference"]["points"] isa Int &&
             m["reference"]["points"]>0 && m["reference"]["method"] in ("fft","direct") ||
             throw(ArgumentError("inconsistent modular field mass orders"))
-        _modular_field_mass_files(joinpath(root,name),level["fileset"],plan)
+        _modular_check_near(level,near,shift,periods÷2,t["voltage"])
+        _modular_field_mass_files(joinpath(root,name),level["fileset"],plan,near)
     end
     return nothing
 end

@@ -118,7 +118,8 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         report["offset"] = _equilibrium_plain(LinkedCore.linked_modular_offset(q,stats.value.result))
     end
     if request.mass_order>0
-        report["mass"] = _modular_mass_witness(directory,q,stats.value.result,request.mass_order)
+        report["mass"] = _modular_mass_witness(directory,q,stats.value.result,request.mass_order;
+            near=haskey(request.r,"mass_near"))
     end
     report["iteration_resources"] = _equilibrium_plain((;seconds=stats.time,bytes=stats.bytes,
         gc_seconds=stats.gctime,compile_seconds=stats.compile_time))
@@ -158,6 +159,10 @@ end
 Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
 Сдвиг в карточке относится к исходному шагу, в результате — к дроблёному.
 Сохраняются прямой контроль на старых центрах и его перенос в новую меру.
+Для проверки спектра в поле по центрам выберите `mass_order` от 2 до 64.
+Опция `mass_near=true` дополнительно сохраняет доступную массу с обеих
+сторон энергетического окна на существующих внешних периодах.
+Дальнее продолжение не определено, `full_sum_rule` остаётся ложным.
 При `history >= 2` варианты `anderson = "joint"` и `"joint_floor"`
 записывают нормы шести невязок. Вторая схема ограничивает вес уже
 малых поправок U, профиля и числа. Рестарт проверяет прошлую историю.

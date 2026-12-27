@@ -1,6 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule","cell_moments",
+    "accelerator","mass_order","mass_near","start_fraction","quadrature","cell_level","guard_order","cell_rule","cell_moments",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid")
 
 function _modular_request(card)
@@ -31,6 +31,10 @@ function _modular_request(card)
     mass_order isa Int &&
         (iszero(mass_order) || (2<=mass_order<=64 && (iszero(shift) || dispersion===:causal))) ||
         throw(ArgumentError("mass_order requires order 2:64 and causal dispersion in a field"))
+    if haskey(r,"mass_near")
+        r["mass_near"]===true && !iszero(shift) && mass_order>0 ||
+            throw(ArgumentError("mass_near requires a nonzero shift, mass_order and true or omission"))
+    end
     steps,free = get(r,"steps",0),get(r,"free",1)
     blend,check_pairs,factor = get(r,"blend",0.5),get(r,"check_pairs",true),get(r,"seed_factor",1.)
     save_free,offset = get(r,"save_free",false),get(r,"offset",false)
@@ -221,6 +225,12 @@ function _modular_admission(request,output)
             memory += plan.chain_bytes+16*(slots*working+z2*(6big(plan.nk)+8))+
                 512(big(periods)+plan.nk)+3*192big(capacity)+64big(order)^2
             disk += 32z2*(5plan.nk+2)+2^17*big(plan.nk)
+            if get(request.r,"mass_near",false)
+                near = LinkedCore.linked_modular_field_near_plan(plan.nz,plan.nk,plan.periods÷2,options.workers)
+                memory += near.extra_bytes
+                disk += near.disk_bytes
+                plan = (;plan...,mass_near=near)
+            end
         end
     end
     if request.iteration.prepare===:transfer_newton
