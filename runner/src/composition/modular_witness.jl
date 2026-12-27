@@ -82,9 +82,11 @@ function _modular_check_steps(directory,t,plan)
 end
 
 const _MODULAR_MASSES = ("node","inner","left","right","projector")
+include("modular_field_mass.jl")
 
 function _modular_mass_witness(directory,q,r,order)
     root = mkdir(joinpath(directory,"mass"))
+    !iszero(q.line.shift) && return _modular_field_mass_witness(root,q,r,order)
     function integrate(name,n,bound=nothing)
         area = mkdir(joinpath(root,name))
         data = LinkedCore.linked_modular_mass(q,r;inside=n,outside=n,bound)
@@ -111,9 +113,10 @@ function _modular_check_mass(directory,t,plan)
         return
     end
     levels = get(t,"mass",nothing)
-    iszero(t["shift"]) && 2<=order<=64 && levels isa AbstractDict &&
+    2<=order<=64 && levels isa AbstractDict &&
         isdir(root) && !islink(root) && keys(levels)==Set(readdir(root))==Set(("low","high")) ||
         throw(ArgumentError("missing modular mass"))
+    !iszero(t["shift"]) && return _modular_check_field_mass(root,t,plan,levels,order)
     for (name,n) in (("low",order),("high",2order))
         area = joinpath(root,name)
         level = levels[name]

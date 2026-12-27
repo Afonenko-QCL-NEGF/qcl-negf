@@ -1,5 +1,52 @@
 _modular_seal(t) = filter(p->first(p) ∉ ("elapsed_seconds","maxrss_bytes","seal_sha256"),t)
 
+# Начальный участок transfer и действия F, Jv учитываются раздельно.
+# Для восстановления берём только полный свободный шаг с исходным μ.
+function _modular_check_newton(t)
+    it = t["iteration"]
+    enabled = it["prepare"]=="transfer_newton"
+    enabled==(get(t["request"],"prepare","none")=="transfer_newton")==haskey(t,"newton") ||
+        throw(ArgumentError("inconsistent modular Newton strategy"))
+    enabled || return
+    j = t["newton"]
+    j isa AbstractDict &&
+        all(k->get(j,k,nothing) isa Int && 0<=j[k]<=1050,
+            ("warmup","budget","calls","f_calls","jv_calls","accepted")) &&
+        get(j,"history",nothing) isa AbstractVector ||
+        throw(ArgumentError("missing modular Newton counts"))
+    steps = it["steps"]
+    warmup = length(t["preparation"])
+    calls = j["calls"]
+    start = warmup+calls
+    it["accelerator"]=="diagonal" && !iszero(t["shift"]) &&
+        t["model"]["id"] in ("M5","M6","M7","M8") &&
+        t["groups"]["groups"]==t["groups"]["rings"]["groups"]==1 &&
+        steps==t["request"]["steps"] && 1<=steps<=1049 &&
+        1<=warmup==j["warmup"]<=min(224,steps) &&
+        all(r->r["mode"]=="transfer",t["preparation"]) &&
+        calls==j["f_calls"]+j["jv_calls"]<=j["budget"]==steps-warmup &&
+        j["accepted"]==count(r->r["accepted"]===true,j["history"]) &&
+        ((calls==0)==(j["status"] in ("warmup_only","warmup_ready"))) &&
+        t["steps"]==start+length(t["checks"])==start+it["free"]<=1050 &&
+        all(i->t["checks"][i]["step"]==start+i && t["checks"][i]["mode"]=="free",
+            eachindex(t["checks"])) ||
+        throw(ArgumentError("invalid modular Newton budget or free step"))
+    nf,nj = Int(calls>0),0
+    for (i,r) in enumerate(j["history"])
+        stopped = i==length(j["history"]) && isempty(r["trials"]) &&
+            j["status"] in ("border_cancelled","linear_failure") && !r["accepted"]
+        r["outer"]==i && r["f_calls"]>=nf && r["jv_calls"]>=nj &&
+            (stopped || nf+nj<r["calls"]) &&
+            r["calls"]==r["f_calls"]+r["jv_calls"]<=calls &&
+            r["step"]==warmup+r["calls"] ||
+            throw(ArgumentError("invalid modular Newton progress"))
+        nf,nj = r["f_calls"],r["jv_calls"]
+    end
+    (nf,nj)==(j["f_calls"],j["jv_calls"]) ||
+        throw(ArgumentError("incomplete modular Newton history"))
+    return nothing
+end
+
 function _modular_shapes(plan)
     (;nz,ne,nk) = plan
     shapes = Dict{String,Tuple}(
@@ -44,13 +91,16 @@ function _modular_parent(directory,report,plan,from)
     for key in ("base_sha256","model","configuration","versions","passport","source_identity","operator")
         isequal(get(t,key,nothing),report[key]) || throw(ArgumentError("changed modular $key"))
     end
-    t["mu"] isa Float64 && isfinite(t["mu"]) && t["shift"] isa Int && -plan.ne<t["shift"]<plan.ne &&
+    get(t["request"],"shift",nothing)===t["shift"] &&
+        get(t["request"],"dispersion","causal")==t["operator"]["dispersion"] &&
+        t["mu"] isa Float64 && isfinite(t["mu"]) && t["shift"] isa Int && -plan.ne<t["shift"]<plan.ne &&
         t["voltage"]==t["shift"]*plan.step &&
         t["axes"]["faces_nm"]==report["passport"]["faces_nm"] &&
         (t["input_sha256"]!=report["input_sha256"] || t["shift"]==plan.shift) ||
         throw(ArgumentError("invalid modular axes, bias or mu"))
     shapes = _modular_check_arrays(directory,t["mode_files"],plan)
     _modular_check_witness(directory,t)
+    _modular_check_newton(t)
     _modular_check_steps(directory,t,plan)
     _modular_check_mass(directory,t,plan)
     _linked_file_digest(summary)==digest || throw(ArgumentError("changed modular parent"))
@@ -83,6 +133,8 @@ function _modular_save!(directory,report,out,plan)
     files = _modular_write_arrays(directory,r,plan)
     merge!(report,_equilibrium_plain((;process="completed",mode_files=files,used.mu,
         metrics,channels,window,out.steps,out.tail,out.preparation,out.checks)))
+    hasproperty(out,:newton) && (report["newton"]=_equilibrium_plain(out.newton))
+    _modular_check_newton(report)
     _equilibrium_publish(directory,report,"modular.toml")
     report["seal_sha256"] = _linked_file_digest(joinpath(directory,"modular.toml"))
     return report

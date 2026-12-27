@@ -108,6 +108,7 @@ end
                 modular_card(root,"thermal";prepare="thermal",steps=1,backend="direct"),
                 modular_card(root,"charge";shift=1,prepare="charge",steps=1,history=2),
                 modular_card(root,"compact";shift=-1,prepare="transfer",steps=2,accelerator="diagonal"),
+                modular_card(root,"mixed";shift=1,prepare="transfer_newton",steps=1042,free=8,accelerator="diagonal"),
                 modular_card(root,"wannier";model="M1",prepare="thermal",steps=2,accelerator="wannier"),
                 modular_card(root,"block";shift=1,model="M9",prepare="transfer",steps=2,accelerator="block"),
                 modular_card(root,"negative";shift=-1,prepare="damped",steps=1))
@@ -120,7 +121,10 @@ end
                 (;accelerator=true),(;accelerator="other"),(;accelerator="diagonal",model="M10"),
                 (;accelerator="wannier"),(;accelerator="wannier",model="M1",backend="direct"),
                 (;accelerator="block",model="M9",backend="direct"),(;accelerator="block",model="M8"),
-                (;mass_order=true),(;mass_order=1),(;mass_order=65),(;mass_order=4,shift=-1),
+                (;mass_order=true),(;mass_order=1),(;mass_order=65),(;mass_order=4,shift=-1,dispersion="truncated"),
+                (;prepare="transfer_newton",steps=250,shift=1),
+                (;prepare="transfer_newton",steps=250,accelerator="diagonal"),
+                (;prepare="transfer_newton",steps=250,shift=1,model="M4",accelerator="diagonal"),
                 (;accelerator="diagonal",model="M2"),(;accelerator="diagonal",backend="direct"),
                 (;steps=1),(;save_free="yes"),(;offset=1),(;prepare="transfer",steps=1),(;free=0),(;free=1051),(;prepare="thermal",steps=1050),
                 (;prepare="charge",steps=1),(;prepare="thermal",steps=1,shift=1),
@@ -168,6 +172,20 @@ end
         for key in ("n","p","U")
             @test d["mode_files"]["used_"*key]==a["mode_files"]["fresh_"*key]
         end
+        mixed = modular_card(root,"warm";shift=1,prepare="transfer_newton",steps=1,
+            accelerator="diagonal",free=2,save_free=true)
+        path_warm = joinpath(root,"warm")
+        warm = R.run_modular(mixed,path_warm;restart=cold,from=:used)
+        @test warm["steps"]==3 && warm["newton"]["warmup"]==1 && warm["newton"]["calls"]==0
+        @test warm["checks"][1]["step"]==2 && warm["preparation"][1]["mode"]=="transfer"
+        @test R.run_modular(field_card,unused;restart=path_warm,check=true)["process"]=="checked"
+        for key in ("calls","accepted","warmup","budget","f_calls","jv_calls")
+            broken = deepcopy(warm)
+            broken["newton"][key] += 1
+            @test_throws ArgumentError R._modular_check_newton(broken)
+        end
+        @test_throws ArgumentError R._modular_check_newton(merge(warm,Dict("newton"=>nothing)))
+        @test_throws ArgumentError R._modular_check_newton(merge(d,Dict("newton"=>warm["newton"])))
         @test_throws ArgumentError R.run_modular(other,joinpath(root,"changed");restart=cold)
         path = joinpath(cold,"fresh_n.bin")
         saved = read(path)

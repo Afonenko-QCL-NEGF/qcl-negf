@@ -27,8 +27,9 @@ function _modular_request(card)
     history,prepare = get(r,"history",0),Symbol(get(r,"prepare","none"))
     accelerator = Symbol(get(r,"accelerator","none"))
     mass_order = get(r,"mass_order",0)
-    mass_order isa Int && (iszero(mass_order) || (2<=mass_order<=64 && iszero(shift))) ||
-        throw(ArgumentError("mass_order requires zero bias and order 2:64"))
+    mass_order isa Int &&
+        (iszero(mass_order) || (2<=mass_order<=64 && (iszero(shift) || dispersion===:causal))) ||
+        throw(ArgumentError("mass_order requires order 2:64 and causal dispersion in a field"))
     steps,free = get(r,"steps",0),get(r,"free",1)
     blend,check_pairs,factor = get(r,"blend",0.5),get(r,"check_pairs",true),get(r,"seed_factor",1.)
     save_free,offset = get(r,"save_free",false),get(r,"offset",false)
@@ -41,7 +42,10 @@ function _modular_request(card)
             (model.representation===:bdd_coordinates ?
                 accelerator===(model.covariance===:D ? :diagonal : :block) :
                 accelerator===:wannier))) &&
-        prepare in (:none,:thermal,:damped,:charge,:transfer) && (prepare===:none)==iszero(steps) &&
+        prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
+        (prepare===:none)==iszero(steps) &&
+        (prepare!==:transfer_newton || (!iszero(shift) && accelerator===:diagonal &&
+            model.id in (:M5,:M6,:M7,:M8))) &&
         (prepare!==:thermal || iszero(shift)) && (!(prepare in (:charge,:transfer)) || !iszero(shift)) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<=history<=24 &&
         finite(blend) && 0<blend<=1 && check_pairs isa Bool && finite(factor) && factor>0 ||
@@ -94,9 +98,25 @@ function _modular_admission(request,output)
         slots = min(options.workers,plan.nk)
         order = 2request.mass_order
         capacity = (20+2ceil(Int,log2(plan.ne))+4*(6+1024))*order
-        buffers = nz^2*(4plan.nk+1)+slots*(nz^2*(ne+plan.periods+40)+16ne)
-        memory += 16buffers+256big(plan.nk)+192capacity+64order^2
-        disk += 32big(nz)^2*(4plan.nk+1)+2^16*big(plan.nk)
+        z2 = big(nz)^2
+        if iszero(plan.shift)
+            buffers = z2*(4plan.nk+1)+slots*(z2*(ne+plan.periods+40)+16ne)
+            memory += 16buffers+256big(plan.nk)+192capacity+64order^2
+            disk += 32z2*(4plan.nk+1)+2^16*big(plan.nk)
+        else
+            d = abs(plan.shift)
+            periods = Base.checked_add(cld(plan.ne,d),plan.periods-1)
+            longest = nextprod((2,3,5),Base.checked_add(plan.ne,Base.checked_mul(periods-1,d)))
+            working = z2*(2big(ne)+4big(periods)+64)+(z2+4)*longest+40big(ne)
+            memory += plan.chain_bytes+16*(slots*working+z2*(6big(plan.nk)+8))+
+                512(big(periods)+plan.nk)+3*192big(capacity)+64big(order)^2
+            disk += 32z2*(5plan.nk+2)+2^17*big(plan.nk)
+        end
+    end
+    if request.iteration.prepare===:transfer_newton
+        # Подготовка и спектральная квадратура выполняются последовательно.
+        extra = LinkedCore._modular_transfer_newton_bytes(nz,ne,plan.nk,request.iteration.steps)
+        memory = max(memory,big(plan.required_bytes)+extra)
     end
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("modular data exceed address space"))
     environment = _admit_execution_resources(;memory_bytes=Int(memory),disk_bytes=Int(disk),directory)
