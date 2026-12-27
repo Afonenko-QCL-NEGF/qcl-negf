@@ -9,6 +9,7 @@ from .equilibrium import _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
+from .modular_cell_consistency import verify_cell_centre
 from .modular_cell_mass import count_weak_cells, verify_cell_mass
 from .modular_observables import _change, metric_header, projector, replay
 from .modular_scatter import scatter
@@ -135,10 +136,11 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
              and all(identical(record["mode_files"][key], t["mode_files"][key])
                      for key in ("used_n", "used_p", "used_U")), "modular cell changed centre input")
     low, high = (_mass_file(area, key, record[key], t["axes"]) for key in ("low", "high"))
+    row = t["checks"][i-1]
+    verify_cell_centre(t, row, direct, record)
     if parent:
         return None
     _require(kernels is not None, "modular cell kernel witness")
-    row = t["checks"][i-1]
     info = row["cell"]
     direct_result = replay(point, direct)
     sc = scatter(point, direct, kernels)

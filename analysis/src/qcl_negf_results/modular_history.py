@@ -8,6 +8,7 @@ import numpy as np
 from .equilibrium import _current_profile, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
+from .modular_cell_consistency import verify_cell_consistency
 from .modular_cell_history import verify_cell_history
 from .modular_observables import _OPTIONAL, _REQUIRED, metric_header
 
@@ -171,6 +172,7 @@ def history(t, files):
         newton = verify_newton(t)
         prepared += newton["calls"]
     tail = 0
+    phase_checks = []
     for i, row in enumerate(checks, prepared+1):
         m = _row(row, i, "free", adaptive)
         metric_header(m)
@@ -180,6 +182,7 @@ def history(t, files):
         failures = solver_failures(m, t["shift"])
         if adaptive:
             failures.extend(verify_cell_history(operator, row, free=True, compact=False))
+            phase_checks.append(verify_cell_consistency(t, row))
         tail = 0 if failures else tail+1
         _require(identical(failures, row["failures"]) and identical(tail, row["tail"]),
                  "modular free failures or tail")
@@ -191,6 +194,8 @@ def history(t, files):
              "modular history totals")
     report = dict(status="checked", prepare=mode, prepared=prepared, free=free, tail=tail,
                   last_failures=last["failures"], matrix_steps_checked=1)
+    if adaptive:
+        report["phase_balances"] = phase_checks
     if assisted:
         report["newton"] = newton
     return report
