@@ -44,7 +44,7 @@ def verify_cell_plan(t):
     extra = contour+36*(16*z*z+8*(z+1))*e*k+16*e*k+128*(1 << level)**2+2**20
     cell = dict(level=level, guard_order=order, max_nodes=(1 << level)-1, max_complex=6*order,
                 max_real=1+sum((2 << j)-2 for j in range(2, level+1)),
-                extra_bytes=extra, rule="fejer2", check="split_gauss_7_16")
+                extra_bytes=extra, rule=op.get("cell_rule", "fejer2"), check="split_gauss_7_16")
     _require(identical(plan["cell"], cell)
              and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra,
              "modular cell plan or memory")
@@ -128,6 +128,7 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     op = dict(t["operator"], quadrature="centres")
     for key in ("cell_level", "guard_order"):
         del op[key]
+    op.pop("cell_rule", None)
     point = dict(t, operator=op, **{k: record[k] for k in ("mode_files", "metrics", "channels", "window")})
     direct = read_arrays(centre, point)
     _require({p.name for p in centre.iterdir()} == {k+".bin" for k in direct}

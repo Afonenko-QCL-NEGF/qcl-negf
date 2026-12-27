@@ -17,6 +17,7 @@ function _modular_report(request,admission)
     operator = (;phases,tails,dispersion,periods,backend,quadrature=:centres)
     if hasproperty(iteration,:quadrature)
         operator = (;operator...,iteration.quadrature,iteration.cell_level,iteration.guard_order)
+        hasproperty(iteration,:cell_rule) && (operator = (;operator...,iteration.cell_rule))
     end
     return _equilibrium_plain((;schema="qcl-modular/v1",process="checked",physical_validation="pending",
         diagnostic_only=true,mode_endian="little",request=r,input_sha256=digest,base_sha256=input.digest,
@@ -115,8 +116,8 @@ end
 заполнения при той же ширине. Это отдельный старт до подготовки. Проверка
 `check=true` читает входы и рестарт, не создавая каталога результата.
 При `quadrature = "adaptive"` контроль центров, фазы и две контурные
-массы хранятся вместе с ячеечными средними. Параметры `cell_level`
-и `guard_order` входят в оператор и сохраняются при рестарте.
+массы хранятся вместе с ячеечными средними. Параметры `cell_level`,
+`cell_rule` и `guard_order` входят в оператор и сохраняются при рестарте.
 """
 function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
         restart=nothing,from=:fresh,observe=identity)

@@ -110,10 +110,10 @@ end
 const _MODULAR_CELL_BALANCE = (:spread,:seam_L1,:continuity_L1,:collision_used,:collision_fresh,
     :energy_continuity,:seam_power,:field,:used,:fresh,:field_plus_used,:field_plus_fresh)
 
-function _modular_cell_energy_record(info,axes,channels,consistent)
-    # Узлы и веса зависят лишь от уровня. Отдельно сверяем каждую
+function _modular_cell_energy_record(info,axes,channels,consistent,operator)
+    # Узлы и веса заданы уровнем и заменой переменной. Сверяем каждую
     # запись, чтобы перестановка фаз с прежней суммой не прошла проверку.
-    rule = LinkedCore._modular_cell_fejer(info["level"])
+    rule = LinkedCore._modular_cell_fejer(info["level"],Symbol(get(operator,"cell_rule","fejer2")))
     rows = info["rows"]
     n = length(rule.nodes)
     _modular_cell_vector(info["nodes"],n) && isequal(info["nodes"],rule.nodes) &&
@@ -186,7 +186,7 @@ function _modular_cell_log(t,axes,operator)
             haskey(r["metrics"],"kms")==iszero(t["shift"]) ||
             throw(ArgumentError("invalid modular cell free step"))
         consistent = _modular_cell_history(r["cell"],axes,operator;free=true)
-        gates = _modular_cell_energy_record(r["cell"],axes,t["channels"],consistent)
+        gates = _modular_cell_energy_record(r["cell"],axes,t["channels"],consistent,operator)
         m = _modular_cell_numbers(r["metrics"],iszero(t["shift"]) ? (fields...,:kms) : fields)
         failed = append!(LinkedCore.linked_modular_failures(m,t["shift"]),gates)
         tail = isempty(failed) ? tail+1 : 0
@@ -264,15 +264,17 @@ function _modular_check_cell_records(directory,t)
         !haskey(t,"cell_files") && !ispath(area) && !islink(area) &&
             all(r->!haskey(r,"cell"),t["preparation"]) && all(r->!haskey(r,"cell"),t["checks"]) &&
             all(r->get(r,"quadrature","centres")=="centres" &&
-                !haskey(r,"cell_level") && !haskey(r,"guard_order"),(op,it,req)) ||
+                !haskey(r,"cell_level") && !haskey(r,"guard_order") && !haskey(r,"cell_rule"),(op,it,req)) ||
             throw(ArgumentError("unexpected modular cell records"))
         return nothing
     end
     level,order,save = op["cell_level"],op["guard_order"],get(req,"save_free",false)
+    rule = get(op,"cell_rule","fejer2")
     mode=="adaptive" && op["dispersion"]==get(req,"dispersion","causal")=="causal" &&
         level isa Int && 2<=level<=8 && order isa Int && 2<=order<=64 && save isa Bool &&
         all(r->get(r,"quadrature","centres")==mode && get(r,"cell_level",4)===level &&
-            get(r,"guard_order",8)===order,(it,req)) ||
+            get(r,"guard_order",8)===order && get(r,"cell_rule","fejer2")==rule &&
+            haskey(r,"cell_rule")==haskey(op,"cell_rule"),(it,req)) && rule in ("fejer2","edge_cubic") ||
         throw(ArgumentError("inconsistent modular cell options"))
     get(req,"offset",false)===false && get(req,"mass_order",0)===0 &&
         !haskey(t,"offset") && !haskey(t,"mass") ||
@@ -280,7 +282,7 @@ function _modular_check_cell_records(directory,t)
     axes = _modular_cell_axes(t)
     workers,plan = t["environment"]["julia_threads"],t["plan"]
     actual = LinkedCore.linked_modular_cell_plan(axes.nz,axes.ne,axes.nk,plan["pad"],workers;
-        level,guard_order=order)
+        level,guard_order=order,cell_rule=Symbol(rule))
     isequal(plan["cell"],_equilibrium_plain(actual)) &&
         plan["required_bytes"]>=big(t["storage"]["required_bytes"])+actual.extra_bytes ||
         throw(ArgumentError("invalid modular cell resource plan"))

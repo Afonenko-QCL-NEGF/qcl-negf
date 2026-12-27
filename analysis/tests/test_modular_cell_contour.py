@@ -161,6 +161,30 @@ def test_fortran_order_and_signed_width_cancellation(tmp_path):
     assert not verify_cell_contour(t, files, low, high, samples)["samples"][0]["diagonal"]
 
 
+def test_last_cell_uses_left_neighbor_and_only_current_step(tmp_path):
+    t, files = _sample(tmp_path, 2)
+    t["operator"]["backend"] = "direct"
+    t["model"] = _model("E0", "bdd_coordinates")
+    points = [(4, 1), (3, 1)]
+    low, high = _masses(t, files, points)
+    files["P"][1, 1, -1, 1] = 100.
+    t["checks"] = [{"cell": {"history": []}}]
+    result = verify_cell_contour(t, files, low, high)
+    assert [(s["e"], s["k"]) for s in result["samples"]] == points
+    assert result["samples"][0]["mass_error"] > 1.
+    # Границы, шаг и объявленный порядок обязательны и при прямом backend.
+    t["plan"] = dict(pad=0)
+    with pytest.raises(ValueError, match="contour plan"):
+        verify_cell_contour(t, files, low, high)
+    t["plan"].update(pad=4, cell=dict(guard_order=8))
+    with pytest.raises(ValueError, match="contour plan"):
+        verify_cell_contour(t, files, low, high)
+    t["plan"]["cell"]["guard_order"] = 4
+    t["axes"]["en"][1] += .01
+    with pytest.raises(ValueError, match="contour grid"):
+        verify_cell_contour(t, files, low, high)
+
+
 def test_complex_log_at_both_near_endpoints_and_telescoping_band():
     side, z, _ = _arc(128, 1.)
     fft = _kernel(side, z, 7, 16)

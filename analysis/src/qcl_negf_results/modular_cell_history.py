@@ -107,6 +107,20 @@ def _fejer(level):
                  for j in range(1, n))
 
 
+def _cell_rule(level, rule):
+    base = _fejer(level)
+    if rule == "fejer2":
+        return base
+    _require(rule == "edge_cubic", "modular cell variable transformation")
+    # Интеграл полинома 15(1-u²)²/16 на [-1,u] c вычитанием 1/2.
+    # Форму по степеням u используем независимо от вычисления с края в Solver.
+    u = [2*x for x, _ in base]
+    nodes = [x*(15.+x*x*(3.*x*x-10.))/16. for x in u]
+    weights = [w*(1.-x*x)**2 for (_, w), x in zip(base, u, strict=True)]
+    scale = math.fsum(weights)
+    return tuple((x, w/scale) for x, w in zip(nodes, weights, strict=True))
+
+
 def _vectors(row, nz):
     for key, size in (("profile", nz), ("current", nz+1)):
         v = row[key]
@@ -123,7 +137,7 @@ def _moments(row, channels):
 
 
 def _nodes(row, cell, operator):
-    rule, phases = _fejer(cell["level"]), cell["rows"]
+    rule, phases = _cell_rule(cell["level"], operator.get("cell_rule", "fejer2")), cell["rows"]
     x, w = cell["nodes"], cell["weights"]
     _require(all(type(v) is list and len(v) == len(rule) for v in (phases, x, w))
              and all(type(v) is float and -.5 < v < .5 for v in x)
@@ -179,6 +193,7 @@ def verify_cell_history(operator, row, *, free, compact):
     try:
         level, order = operator["cell_level"], operator["guard_order"]
         _require(operator["quadrature"] == "adaptive" and _integer(level, 2) and level <= 8
+                 and operator.get("cell_rule", "fejer2") in ("fejer2", "edge_cubic")
                  and _integer(order, 2) and order <= 64 and type(free) is bool and type(compact) is bool
                  and not (free and compact), "modular cell operator")
         cell = row["cell"]

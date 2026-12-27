@@ -1,6 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order")
+    "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -16,7 +16,7 @@ function _modular_request(card)
         get(r,"base",nothing) isa String && !isempty(r["base"]) && !isabspath(r["base"]) &&
         get(r,"model",nothing) isa String && get(r,"shift",nothing) isa Int ||
         throw(ArgumentError("expected modular input, relative base, model and integer shift"))
-    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature")
+    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature","cell_rule")
         get(r,name,"") isa String || throw(ArgumentError("expected a string for $name"))
     end
     rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
@@ -36,12 +36,14 @@ function _modular_request(card)
     save_free isa Bool && offset isa Bool || throw(ArgumentError("Boolean save_free and offset required"))
     quadrature = Symbol(get(r,"quadrature","centres"))
     cell_level,guard_order = get(r,"cell_level",4),get(r,"guard_order",8)
+    cell_rule = Symbol(get(r,"cell_rule","fejer2"))
     if quadrature===:adaptive
+        cell_rule in (:fejer2,:edge_cubic) || throw(ArgumentError("expected fejer2 or edge_cubic"))
         cell_level isa Int && 2<=cell_level<=8 && guard_order isa Int && 2<=guard_order<=64 &&
             accelerator in (:none,:diagonal) && prepare!==:transfer_newton && dispersion===:causal &&
             !offset && iszero(mass_order) ||
             throw(ArgumentError("adaptive needs causal dispersion, level 2:8, guard 2:64, none or diagonal, no Newton or centre-only diagnostics"))
-    elseif quadrature!==:centres || haskey(r,"cell_level") || haskey(r,"guard_order")
+    elseif quadrature!==:centres || haskey(r,"cell_level") || haskey(r,"guard_order") || haskey(r,"cell_rule")
         throw(ArgumentError("unknown quadrature or cell options on centre grid"))
     end
     finite(v) = v isa Union{Int,Float64} && isfinite(v)
@@ -88,6 +90,7 @@ function _modular_request(card)
     haskey(r,"accelerator") && (iteration = (;iteration...,accelerator))
     if quadrature===:adaptive
         iteration = (;iteration...,quadrature,cell_level,guard_order)
+        haskey(r,"cell_rule") && (iteration = (;iteration...,cell_rule))
     end
     return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order)
 end
@@ -113,7 +116,7 @@ function _modular_admission(request,output)
     if hasproperty(request.iteration,:quadrature)
         (;cell_level,guard_order,steps,free) = request.iteration
         cell = LinkedCore.linked_modular_cell_plan(plan.nz,plan.ne,plan.nk,plan.pad,options.workers;
-            level=cell_level,guard_order)
+            level=cell_level,guard_order,cell_rule=get(request.iteration,:cell_rule,:fejer2))
         # На каждом сохранённом шаге отдельный прямой шаг и две матрицы
         # контурных масс. Числа и токи фаз входят в обе копии TOML.
         logs = (steps+free)*(2^14+big(cell_level)*2^14)+

@@ -86,9 +86,12 @@ def _controls(t, mode, steps, free):
                  and req.get("offset", False) is False and identical(req.get("mass_order", 0), 0)
                  and not {"offset", "mass"} & t.keys(), "modular adaptive controls")
         cell = dict(quadrature="adaptive", cell_level=level, guard_order=order)
+        if "cell_rule" in req:
+            _require(req["cell_rule"] in ("fejer2", "edge_cubic"), "modular cell rule")
+            cell["cell_rule"] = req["cell_rule"]
         iteration.update(cell)
     else:
-        _require(req.get("quadrature", "centres") == "centres" and not {"cell_level", "guard_order"} & req.keys()
+        _require(req.get("quadrature", "centres") == "centres" and not {"cell_level", "guard_order", "cell_rule"} & req.keys()
                  and "cell_files" not in t and "cell" not in t.get("plan", {}), "modular centre controls")
     _require("iteration" not in t or identical(t["iteration"], iteration), "modular iteration")
     phases, tails = req.get("phases", 17), req.get("tails", 0 if coord else 1)

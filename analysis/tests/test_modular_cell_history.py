@@ -12,7 +12,7 @@ def _count(level):
     return 2**(level+2)-2*level-5
 
 
-def _sample(level=3, *, free=True, compact=False, exhausted=False, bad_balance=False):
+def _sample(level=3, *, free=True, compact=False, exhausted=False, bad_balance=False, edge=False):
     order = 8
     op = dict(quadrature="adaptive", cell_level=level if exhausted else min(level+1, 8),
               guard_order=order, axes=dict(ne=5, nk=2, nz=2), channels=["LO", "acoustic"])
@@ -40,6 +40,13 @@ def _sample(level=3, *, free=True, compact=False, exhausted=False, bad_balance=F
     nodes = (-.5*np.cos(theta)).tolist()
     nodes[n//2-1] = 0.
     weights = (2/n*np.sin(theta)*sum(np.sin(j*theta)/j for j in range(1, n, 2))).tolist()
+    if edge:
+        op["cell_rule"] = "edge_cubic"
+        u = 2*np.array(nodes)
+        d = 1.-abs(u)
+        nodes = np.copysign(.5-d**3*(20.+d*(3.*d-15.))/16., u).tolist()
+        jac = (15./8.)*(d*(1.+abs(u)))**2
+        weights = (jac*weights/np.sum(jac*weights)).tolist()
     rows = []
     for j, (x, w) in enumerate(zip(nodes, weights, strict=True)):
         current = [x, 1.+x, -2.*x]
@@ -65,6 +72,19 @@ def _sample(level=3, *, free=True, compact=False, exhausted=False, bad_balance=F
         row[key] = [math.fsum(t["weight"]*t[key][i] for t in rows) for i in range(len(rows[0][key]))]
     row["metrics"] = dict(dyson=rows[-1]["dyson"])
     return op, row
+
+
+@pytest.mark.parametrize("level", range(2, 9))
+def test_edge_rule_rejects_relabelled_nodes_and_preserves_charge(level):
+    op, row = _sample(level, edge=True)
+    assert verify_cell_history(op, row, free=True, compact=False) == []
+    x, w = row["cell"]["nodes"], row["cell"]["weights"]
+    assert max(map(abs, x)) < .5 and min(w) > 0
+    if level >= 4:
+        assert np.dot(w, np.square(x)) == pytest.approx(1/12, abs=1.e-14)
+    for other in ("fejer2", "unknown", 1):
+        with pytest.raises(ValueError):
+            verify_cell_history(dict(op, cell_rule=other), row, free=True, compact=False)
 
 
 @pytest.mark.parametrize("level", [2, 3, 5, 8])
