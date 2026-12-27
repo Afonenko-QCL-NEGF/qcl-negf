@@ -61,9 +61,9 @@ function _modular_request(card)
     cell_level,guard_order = get(r,"cell_level",4),get(r,"guard_order",8)
     cell_rule = Symbol(get(r,"cell_rule","fejer2"))
     if haskey(r,"cell_support")
-        r["cell_support"]=="audit" && quadrature===:adaptive && cell_rule===:resonance &&
+        r["cell_support"] in ("audit","refine") && quadrature===:adaptive && cell_rule===:resonance &&
             get(r,"cell_moments",false)===true ||
-            throw(ArgumentError("cell_support requires audit, resonance and cell moments"))
+            throw(ArgumentError("cell_support requires audit or refine, resonance and cell moments"))
     end
     if haskey(r,"cell_moments")
         quadrature===:adaptive && r["cell_moments"]===true ||
@@ -155,7 +155,7 @@ function _modular_request(card)
         iteration = (;iteration...,quadrature,cell_level,guard_order)
         haskey(r,"cell_rule") && (iteration = (;iteration...,cell_rule))
         haskey(r,"cell_moments") && (iteration = (;iteration...,cell_moments=true))
-        haskey(r,"cell_support") && (iteration = (;iteration...,cell_support=:audit))
+        haskey(r,"cell_support") && (iteration = (;iteration...,cell_support=Symbol(r["cell_support"])))
     end
     isnothing(radial) || (iteration = (;iteration...,radial...))
     return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order,group_start)
@@ -199,6 +199,11 @@ function _modular_cell_cost(plan,cell,steps,free,save)
     if hasproperty(cell,:cell_support)
         disk += copies*(32*(nz+1)*ne*nk+2^14)
         logs += (steps+free)*big(2^14)
+    end
+    if hasproperty(cell,:pilot_nodes)
+        # Диагонали и след каждой пробной фазы, шесть полей метки.
+        disk += copies*(8*(nz+1)*ne*nk*cell.pilot_nodes+48big(cell.candidate_capacity)+2^14)
+        logs += (steps+free)*(2^14+512big(cell.pilot_nodes))
     end
     return (;disk=disk+2logs,memory=cell.extra_bytes+3logs)
 end

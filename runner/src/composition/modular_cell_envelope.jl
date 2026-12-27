@@ -96,9 +96,14 @@ function _modular_check_envelope(area,record,axes,info,plan)
     # Форма, тип, путь и подписи дуг проверены до чтения.
     matrix(k) = read!(joinpath(area,k*".bin"),Array{ComplexF64}(undef,nz,nz,ne,nk))
     arc(k) = (;mass=matrix(k),m1=matrix(k*"_m1"),m2=matrix(k*"_m2"))
+    low,high = arc("low"),arc("high")
     r = info["panels"]
+    if haskey(info,"refinement")
+        _modular_check_pilot(area,record["pilot"],axes,plan,info,low,high)
+        r = info["refinement"]["decision"]
+    end
     split = LinkedCore._modular_cell_panels(r["bounds"],r["orders"];max_nodes=plan["max_nodes"])
-    replay = LinkedCore.linked_modular_cell_envelope(arc("low"),arc("high"),info["guard"]["scale"],
+    replay = LinkedCore.linked_modular_cell_envelope(low,high,info["guard"]["scale"],
         split.high,split.shifted,arrays)
     _modular_pair_identical(info["support"],_equilibrium_plain(replay)) ||
         throw(ArgumentError("spectral support differs from saved contours and extrema"))

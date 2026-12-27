@@ -26,6 +26,10 @@ function _modular_write_cell(root,folder,i,result)
         support = _modular_write_envelope(area,result.cells.support,nz,ne,nk)
         table = (;table...,support)
     end
+    if hasproperty(result.cells,:pilot)
+        pilot = _modular_write_pilot(area,result.cells.pilot,result.cells.info,nz,ne,nk)
+        table = (;table...,pilot)
+    end
     return _equilibrium_plain(table)
 end
 
@@ -85,6 +89,8 @@ function _modular_cell_history(info,axes,operator,plan;free)
     history,g = info["history"],info["guard"]
     resonance = plan.rule===:resonance
     support = hasproperty(plan,:cell_support)
+    refine = get(plan,:cell_support,:none)===:refine
+    haskey(info,"refinement")==refine || throw(ArgumentError("missing or unexpected pilot rule"))
     haskey(info,"support")==support || throw(ArgumentError("missing or unexpected support check"))
     level isa Int && 2<=level<=limit && compact isa Bool && (!free || !compact) &&
         info["coverage_verified"]===false && history isa AbstractVector && haskey(info,"panels")==resonance &&
@@ -99,6 +105,7 @@ function _modular_cell_history(info,axes,operator,plan;free)
     _modular_cell_peak(info["centre_mass"],axes,compact)
     _modular_cell_distance_record(info["direct"],compact)
     split = resonance ? _check_modular_cell_panels(info,plan,axes.ne,axes.nk,axes.nz,axes.step) : nothing
+    refine && (split = _modular_pilot_history(info,axes,plan,split))
     count = 1
     for (j,h) in enumerate(history)
         n = resonance ? level : j+1
@@ -121,6 +128,10 @@ function _modular_cell_history(info,axes,operator,plan;free)
         if support
             envelope = _modular_support_record(info["support"],axes,split)
             append!(failed,LinkedCore._modular_envelope_failures(envelope))
+            if refine
+                action = Symbol(info["refinement"]["decision"]["action"])
+                append!(failed,LinkedCore._modular_cell_refine_failures(action))
+            end
         end
         h["failures"]==String.(failed) && (n==level || !isempty(failed)) ||
             throw(ArgumentError("inconsistent modular cell history"))
@@ -233,12 +244,15 @@ function _modular_cell_files(base,record,axes,main,check,t,i)
     enabled && push!(fields,"moments")
     support = haskey(t["operator"],"cell_support")
     support && push!(fields,"support")
+    refine = get(t["operator"],"cell_support","")=="refine"
+    refine && push!(fields,"pilot")
     record isa AbstractDict && keys(record)==fields &&
         record["step"]===i && _modular_cell_dir(base) && _modular_cell_dir(area) &&
         _modular_cell_dir(centre) ||
         throw(ArgumentError("missing modular cell directories or metadata at step $i"))
     names = _modular_check_moment_files(area,record,axes,enabled)
     support && union!(names,_MODULAR_ENVELOPE_FILES)
+    refine && union!(names,_MODULAR_PILOT_FILES)
     Set(readdir(area))==names ||
         throw(ArgumentError("missing or misplaced modular cell files at step $i"))
     files = record["mode_files"]
@@ -308,7 +322,9 @@ function _modular_check_cell_records(directory,t)
     rule = get(op,"cell_rule","fejer2")
     cell_moments = haskey(op,"cell_moments")
     support = haskey(op,"cell_support")
-    all(r->haskey(r,"cell_support")==support && (!support || r["cell_support"]=="audit"),(op,it,req)) &&
+    policy = get(op,"cell_support","none")
+    all(r->haskey(r,"cell_support")==support &&
+        (!support || r["cell_support"]==policy && policy in ("audit","refine")),(op,it,req)) &&
         (!support || cell_moments && rule=="resonance") ||
         throw(ArgumentError("inconsistent modular cell support option"))
     all(r->haskey(r,"cell_moments")==cell_moments && get(r,"cell_moments",false)===cell_moments,
@@ -326,7 +342,7 @@ function _modular_check_cell_records(directory,t)
     axes = _modular_cell_axes(t)
     workers,plan = t["environment"]["julia_threads"],t["plan"]
     actual = LinkedCore.linked_modular_cell_plan(axes.nz,axes.ne,axes.nk,plan["pad"],workers;
-        level,guard_order=order,cell_rule=Symbol(rule),cell_moments,cell_support=support ? :audit : :none)
+        level,guard_order=order,cell_rule=Symbol(rule),cell_moments,cell_support=Symbol(policy))
     isequal(plan["cell"],_equilibrium_plain(actual)) &&
         plan["required_bytes"]>=big(t["storage"]["required_bytes"])+actual.extra_bytes ||
         throw(ArgumentError("invalid modular cell resource plan"))

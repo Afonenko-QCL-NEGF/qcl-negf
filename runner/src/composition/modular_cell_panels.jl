@@ -174,7 +174,7 @@ function _modular_panel_record(info,plan,ne,nk,nz,step)
     # Проверка достижимости массы следует за проверкой панелей.
     # Полный список и порядок воспроизводятся в _modular_cell_history.
     last_panel = hasproperty(plan,:cell_support) ?
-        findlast(k->!(k in ("support_invalid","support_gap","support_mass")),failed) : lastindex(failed)
+        findlast(k->!(k in ("support_invalid","support_gap","support_mass","pilot_resolution")),failed) : lastindex(failed)
     h["level"]===level && h["count"]===p.max_real && failed isa AbstractVector &&
         all(x->x isa String,failed) && allunique(failed) &&
         ("panel_resolution" in failed)==bad &&

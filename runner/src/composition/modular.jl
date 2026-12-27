@@ -8,6 +8,7 @@ include("modular_cell_moments.jl")
 include("modular_cell.jl")
 include("modular_cell_panels.jl")
 include("modular_cell_envelope.jl")
+include("modular_cell_refinement.jl")
 include("modular_inertia.jl")
 include("modular_radial.jl")
 include("modular_offgrid.jl")
@@ -195,6 +196,10 @@ end
 объединения с контрольными сохраняются экстремумы до взвешивания.
 Проверяются достижимость M₀ и открытые промежутки по M₀, M₁ и M₂.
 Режим не меняет фаз или весов, явный пропуск блокирует приёмку.
+В `cell_support="refine"` возможен один повторный выбор панелей внутри
+подстановки. Сохраняются исходная и окончательная геометрии, ограничения
+вкладов, диагонали и след по пробным узлам, список исходных отметок.
+При изменении поля контроль выполняется заново.
 При `radial_rule = "gauss"` или `"rational"` на центрах энергии два
 прямых расчёта и правила по площади кольца входят в ту же опись.
 При `radial_inertia=true` на гранях пересчитывается инерция, отдельно
