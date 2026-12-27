@@ -36,12 +36,14 @@ function _modular_la_kernel(t,kernel,count,step,stride)
     return nothing
 end
 
-function _modular_check_la_sampling(directory,t,plan)
+function _modular_check_la_sampling(directory,t,plan,la_input)
     root = joinpath(directory,"inherited")
     req,op,p = t["request"],t["operator"],t["plan"]
+    ringdir = joinpath(directory,"la_pairs")
     active = hasproperty(plan,:la_sampling)
     active==haskey(req,"la_sampling")==haskey(op,"la_sampling")==haskey(p,"la_sampling")==
-        haskey(t,"inherited_kernels")==ispath(root) && !islink(root) &&
+        haskey(t,"inherited_kernels")==ispath(root)==haskey(t,"la_pairs")==ispath(ringdir)==
+        !isnothing(la_input) && !islink(root) && !islink(ringdir) &&
         !haskey(t["iteration"],"la_sampling") || throw(ArgumentError("inconsistent LA witness"))
     active || return false
     model = LinkedCore.linked_modular_model(req["model"])
@@ -49,10 +51,11 @@ function _modular_check_la_sampling(directory,t,plan)
     cost,a,env = plan.la_sampling,t["axes"],t["environment"]
     it = t["iteration"]
     disk = _modular_base_disk(p,it["steps"],it["free"],get(req,"save_free",false))+
-        _modular_record_bytes(p)+cost.disk_bytes
+        2*_modular_record_bytes(p)+cost.disk_bytes
     ac = t["passport"]["acoustic"]
     op["la_sampling"]=="resolved" && op["backend"]=="band" &&
-        isequal(_equilibrium_plain(model),t["model"]) && isequal(p["la_sampling"],_equilibrium_plain(cost)) &&
+        isequal(_equilibrium_plain(model),t["model"]) &&
+        cost.pair_version===1 && _modular_pair_identical(p["la_sampling"],_equilibrium_plain(cost)) &&
         cost.coarse_shifts===ac["shifts"] && cost.step===a["step"] &&
         ac["step"]===plan.offgrid.step && ac["kT"]===a["kT"] &&
         get(it,"accelerator","none")==get(req,"accelerator","none") &&
@@ -69,11 +72,99 @@ function _modular_check_la_sampling(directory,t,plan)
     _modular_check_witness(root,Dict("kernel_witness"=>prior,"channels"=>t["channels"]))
     _modular_la_kernel(t,prior["acoustic"],cost.coarse_shifts,plan.offgrid.step,plan.offgrid.factor)
     _modular_la_kernel(t,current["acoustic"],cost.fine_shifts,cost.step,1)
-    # При одном входе в Дайсон сначала меняется только рассеяние.
-    files = t["offgrid_files"]
-    left,right = files["transfer"],files["rebuilt"]
-    for key in ("used_n","used_p","used_U","G","L","P","profile","face_current","current","fresh_U")
-        isequal(left[key],right[key]) || throw(ArgumentError("LA comparison changed $key"))
-    end
+    _modular_check_la_pairs(directory,t,plan,la_input)
     return true
+end
+
+function _modular_pair_witness(directory,r)
+    root = mkdir(joinpath(directory,"la_pairs"))
+    out = _equilibrium_plain((;r.hv,r.original_support,r.fine_support))
+    for k in (:original_rings,:fine_rings)
+        dir = mkdir(joinpath(root,String(k)))
+        out[String(k)] = _modular_kernel_witness(dir,(;terms=(r[k],)))["acoustic"]
+    end
+    return out
+end
+
+# Не принимать 1.0 или true вместо номера кольца, числа пар либо версии.
+function _modular_pair_identical(a,b)
+    if b isa AbstractDict
+        return a isa AbstractDict && keys(a)==keys(b) &&
+            all(k->_modular_pair_identical(a[k],b[k]),keys(b))
+    elseif b isa AbstractVector
+        return a isa AbstractVector && length(a)==length(b) &&
+            all(i->_modular_pair_identical(a[i],b[i]),eachindex(b))
+    end
+    return typeof(a)===typeof(b) && isequal(a,b)
+end
+
+function _modular_la_diagonals(dir,row,dims)
+    rec = row["covariance"]
+    file = joinpath(dir,"kernels","acoustic_covariance.bin")
+    rec["element"]=="Float64" && _modular_pair_identical(rec["shape"],collect(dims)) &&
+        isdir(joinpath(dir,"kernels")) && !islink(joinpath(dir,"kernels")) &&
+        isfile(file) && !islink(file) && filesize(file)==8prod(big,dims) ||
+        throw(ArgumentError("invalid LA covariance shape or file"))
+    data = read!(file,Array{Float64}(undef,dims))
+    bytes2hex(sha256(reinterpret(UInt8,vec(data))))==rec["sha256"] ||
+        throw(ArgumentError("modified LA covariance"))
+    return data
+end
+
+function _modular_check_la_pairs(directory,t,plan,la_input)
+    (;p,s,g,la_options) = la_input
+    (;nz,nk,la_sampling,offgrid) = plan
+    root = joinpath(directory,"la_pairs")
+    r = t["la_pairs"]
+    keys(r)==Set(("original_rings","fine_rings","original_support","fine_support","hv")) &&
+        isdir(root) && readdir(root)==["fine_rings","original_rings"] &&
+        t["axes"]["nk"]===nk && t["axes"]["nz"]===nz &&
+        _modular_pair_identical(t["axes"]["wk"],g.wᵏ) ||
+        throw(ArgumentError("changed LA pair witness, axes or weights"))
+    for (name,src,base,step,n,stride) in
+            (("original",t["inherited_kernels"],joinpath(directory,"inherited"),offgrid.step,
+                la_sampling.coarse_shifts,offgrid.factor),
+             ("fine",t["kernel_witness"],directory,la_sampling.step,la_sampling.fine_shifts,1))
+        k = name*"_rings"
+        dir = joinpath(root,k)
+        raw,mean = r[k],src["acoustic"]
+        keys(raw)==keys(mean) && isdir(dir) && !islink(dir) && readdir(dir)==["kernels"] &&
+            _modular_pair_identical(raw["group"],collect(1:nk)) &&
+            all(j->_modular_pair_identical(raw[j],mean[j]),("shifts","emission","absorption")) ||
+            throw(ArgumentError("changed LA ring groups or shell factors"))
+        acoustic = Dict("acoustic"=>raw)
+        _modular_check_witness(dir,Dict("kernel_witness"=>acoustic,"channels"=>acoustic))
+        C = _modular_la_diagonals(dir,raw,(nz,1,n+1,LinkedCore._modular_pairs(nk)))
+        A = _modular_la_diagonals(base,mean,(nz,1,n+1,1))
+        checked = LinkedCore.linked_modular_la_replay(p,s,g,step,C,A;
+            la_options.cutoff,la_options.nangle,stride)
+        checked.hv===r["hv"] &&
+            _modular_pair_identical(r[name*"_support"],_equilibrium_plain(checked.support)) ||
+            throw(ArgumentError("changed LA kinematic thresholds, zeros or opened pairs"))
+    end
+    return nothing
+end
+
+# На каждом из двух входов меняется только рассеяние. Расхождение в
+# свежей паре независимо восстанавливается по L, P и ядрам в Analysis.
+function _modular_check_la_gaps(t)
+    files,controls = t["offgrid_files"],t["offgrid_controls"]
+    info = t["offgrid"]
+    for (left,right,old,new,name) in (
+            (files["transfer"],files["rebuilt"],controls["transfer"],controls["rebuilt"],"exchange"),
+            (files["retained"],t["mode_files"],controls["retained"],t,"exchange_actual"))
+        for key in ("used_n","used_p","used_U","G","L","P","profile","face_current","current","fresh_U")
+            _modular_pair_identical(left[key],right[key]) ||
+                throw(ArgumentError("LA comparison changed $key"))
+        end
+        all(k->k=="acoustic" || isequal(old["channels"][k],new["channels"][k]),keys(t["channels"])) &&
+            isequal(old["window"],new["window"]) && old["metrics"]["I"]===new["metrics"]["I"] &&
+            all(k->iszero(info[name][k]),("number","profile","current","potential","G","L","P","used_n","used_p")) &&
+            info[name]["power"]===abs(new["metrics"]["fresh"]-old["metrics"]["fresh"]) ||
+            throw(ArgumentError("incorrect LA comparison on common electron data"))
+    end
+    a,b = info["sources"],info["sources_inherited"]
+    all(k->k in ("power","fresh_n","fresh_p") || a[k]===b[k],keys(a)) ||
+        throw(ArgumentError("inconsistent electron comparison on X and Y"))
+    return nothing
 end

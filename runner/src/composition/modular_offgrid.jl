@@ -9,7 +9,7 @@ function _modular_save_offgrid!(directory,t,control,plan)
     root = mkdir(joinpath(directory,"offgrid"))
     files = Dict{String,Any}()
     measurements = Dict{String,Any}()
-    names = hasproperty(plan,:la_sampling) ? (:centres,:transfer,:rebuilt) : (:centres,:transfer)
+    names = hasproperty(plan,:la_sampling) ? (:centres,:transfer,:rebuilt,:retained) : (:centres,:transfer)
     for key in names
         name = String(key)
         r = control[key]
@@ -62,9 +62,9 @@ function _modular_offgrid_check_grid(t,plan)
     return nothing
 end
 
-function _modular_check_offgrid(directory,t,plan)
+function _modular_check_offgrid(directory,t,plan,la_input=nothing)
     try
-        _modular_check_offgrid_records(directory,t,plan)
+        _modular_check_offgrid_records(directory,t,plan,la_input)
     catch e
         e isa Union{KeyError,BoundsError,TypeError,MethodError,DimensionMismatch} || rethrow()
         throw(ArgumentError("incomplete or malformed offgrid checkpoint"))
@@ -72,7 +72,7 @@ function _modular_check_offgrid(directory,t,plan)
     return nothing
 end
 
-function _modular_check_offgrid_records(directory,t,plan)
+function _modular_check_offgrid_records(directory,t,plan,la_input)
     root = joinpath(directory,"offgrid")
     op,it,req = t["operator"],t["iteration"],t["request"]
     enabled = hasproperty(plan,:offgrid)
@@ -81,7 +81,7 @@ function _modular_check_offgrid_records(directory,t,plan)
         all(k->haskey(t,k)==enabled,("offgrid","offgrid_files","offgrid_controls","offgrid_resources")) &&
         ispath(root)==enabled && !islink(root) ||
         throw(ArgumentError("incorrect offgrid witness set"))
-    resolved = _modular_check_la_sampling(directory,t,plan)
+    resolved = _modular_check_la_sampling(directory,t,plan,la_input)
     enabled || return nothing
     op["quadrature"]==get(req,"quadrature","centres")=="centres" &&
         it["prepare"]!="transfer_newton" && op["dispersion"]=="causal" &&
@@ -91,7 +91,7 @@ function _modular_check_offgrid_records(directory,t,plan)
         throw(ArgumentError("incompatible offgrid checkpoint"))
     _modular_offgrid_check_grid(t,plan)
     files,controls = t["offgrid_files"],t["offgrid_controls"]
-    names = resolved ? ("centres","transfer","rebuilt") : ("centres","transfer")
+    names = resolved ? ("centres","transfer","rebuilt","retained") : ("centres","transfer")
     isdir(root) && keys(files)==keys(controls)==Set(names)==Set(readdir(root)) ||
         throw(ArgumentError("missing offgrid controls"))
     for name in names
@@ -105,7 +105,8 @@ function _modular_check_offgrid_records(directory,t,plan)
         _modular_check_arrays(path,files[name],dims)
     end
     info = t["offgrid"]
-    gaps = resolved ? ("integral","exchange","sources") : ("integral","sources")
+    gaps = resolved ? ("integral","exchange","sources","exchange_actual","sources_inherited") :
+        ("integral","sources")
     keys(info)==Set(("dispersion",gaps...)) && 0<=info["dispersion"]<Inf ||
         throw(ArgumentError("invalid offgrid dispersion"))
     for key in gaps
@@ -115,5 +116,6 @@ function _modular_check_offgrid_records(directory,t,plan)
             all(k->r[k] isa Float64 && isfinite(r[k]) && (k=="number" || r[k]>=0),keys(r)) ||
             throw(ArgumentError("incomplete offgrid comparison"))
     end
+    resolved && _modular_check_la_gaps(t)
     return nothing
 end

@@ -312,7 +312,7 @@ function _modular_admission(request,output)
         cost = LinkedCore.linked_modular_resolved_la_plan(plan,model,p,s,g;
             options.la_options,options.workers,max_bytes)
         memory += cost.extra_bytes
-        disk += record+big(cost.disk_bytes)
+        disk += 2record+big(cost.disk_bytes)
         plan = (;plan...,la_sampling=cost)
     end
     if haskey(request.r,"phase_power")
@@ -323,5 +323,6 @@ function _modular_admission(request,output)
     end
     max(memory,disk)<=typemax(Int) || throw(ArgumentError("modular data exceed address space"))
     environment = _admit_execution_resources(;memory_bytes=Int(memory),disk_bytes=Int(disk),directory)
-    return (;point,plan,environment,max_bytes=min(max_bytes,Int(environment["additional_safe_bytes"])))
+    la_input = hasproperty(plan,:la_sampling) ? (;p,s,g,options.la_options) : nothing
+    return (;point,plan,environment,la_input,max_bytes=min(max_bytes,Int(environment["additional_safe_bytes"])))
 end

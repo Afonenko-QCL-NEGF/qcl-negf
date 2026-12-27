@@ -78,7 +78,7 @@ function _modular_check_arrays(directory,files,plan)
     return shapes
 end
 
-function _modular_parent(directory,report,plan,from)
+function _modular_parent(directory,report,plan,from;la_input=nothing)
     regular(path) = isfile(path) && !islink(path)
     summary = joinpath(directory,"summary.toml")
     seal = joinpath(directory,"modular.toml")
@@ -110,7 +110,7 @@ function _modular_parent(directory,report,plan,from)
     from===:history && _modular_window_link(t,report)
     _modular_check_cells(directory,t)
     _modular_check_radial(directory,t)
-    _modular_check_offgrid(directory,t,plan)
+    _modular_check_offgrid(directory,t,plan,la_input)
     _modular_check_fill_start(directory,t,plan)
     _modular_check_group_start(directory,t,plan)
     _modular_check_phase(directory,t,plan)
@@ -142,7 +142,7 @@ function _modular_resume(parent,axes)
     return state
 end
 
-function _modular_save!(directory,report,out,plan;prefix=nothing)
+function _modular_save!(directory,report,out,plan;prefix=nothing,la_input=nothing)
     r = out.result
     (;used,fresh,data,profile,metrics,channels,window) = r
     used.mu==fresh.mu || error("mu changed during a free step")
@@ -157,7 +157,7 @@ function _modular_save!(directory,report,out,plan;prefix=nothing)
     _modular_check_newton(report)
     _modular_check_anderson(report)
     _modular_check_radial(directory,report)
-    _modular_check_offgrid(directory,report,plan)
+    _modular_check_offgrid(directory,report,plan,la_input)
     _modular_check_fill_start(directory,report,plan)
     _modular_check_group_start(directory,report,plan)
     _modular_phase_files!(report)

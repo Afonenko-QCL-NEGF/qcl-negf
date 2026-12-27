@@ -84,6 +84,10 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         isnothing(parent) || isequal(parent.t["inherited_kernels"],old) ||
             throw(ArgumentError("inherited modular kernels differ on restart"))
         report["inherited_kernels"] = old
+        rings = _modular_pair_witness(directory,q.la_pairs)
+        isnothing(parent) || _modular_pair_identical(parent.t["la_pairs"],rings) ||
+            throw(ArgumentError("LA ring pairs or their masks differ on restart"))
+        report["la_pairs"] = rings
     end
     if !isnothing(parent)
         report["kernel_witness"]==parent.t["kernel_witness"] ||
@@ -158,7 +162,7 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         (isnothing(parent) || _linked_file_digest(parent.summary)==parent.digest) ||
         throw(ArgumentError("modular input changed during execution"))
     prefix = isnothing(resume_history) ? nothing : parent.t["preparation"]
-    _modular_save!(directory,report,stats.value,plan;prefix)
+    _modular_save!(directory,report,stats.value,plan;prefix,admission.la_input)
     report["elapsed_seconds"] = time()-t
     report["maxrss_bytes"] = Int(Sys.maxrss())
     _equilibrium_publish(directory,report)
@@ -193,7 +197,10 @@ end
 Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
 На БДД M5 и M8 при дроблении на 3 или 5 частей `la_sampling="resolved"`
 пересобирает акустические переходы на шаге подузлов. Исходная дискретизация
-и её перенос сохраняются для сравнения с подстановкой новой LA на той же паре.
+и её перенос сохраняются для сравнения с подстановкой новой LA на двух
+входах. На каждом входе обе меры используют общие G, L и P. До
+усреднения сохраняются диагонали ковариаций LA для каждой пары колец,
+её вес и кинематическая граница. При рестарте они сверяются с входом.
 Для смены оператора нужен новый старт. Обычный рестарт требует прежний выбор.
 В поле на M3…M8 `phase_power=true` на свободном шаге сравнивает порядок
 усреднения мощности. При рестарте `from=:fresh` на прежнем поле
@@ -232,7 +239,7 @@ function run_modular(card::AbstractString,directory::AbstractString;check::Bool=
         request = _modular_request(abspath(card))
         admission = _modular_admission(request,output)
         report = _modular_report(request,admission)
-        parent = isnothing(restart) ? nothing : _modular_parent(abspath(restart),report,admission.plan,from)
+        parent = isnothing(restart) ? nothing : _modular_parent(abspath(restart),report,admission.plan,from;admission.la_input)
         if haskey(request.r,"start_fraction") || !isnothing(request.group_start)
             !isnothing(parent) && from===:fresh && iszero(parent.t["shift"]) ||
                 throw(ArgumentError("start_fraction and group_start require fresh data from zero bias"))
