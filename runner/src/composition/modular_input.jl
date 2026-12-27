@@ -1,7 +1,7 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
     "accelerator","mass_order","mass_near","start_fraction","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments",
-    "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid","phase_power","phase_start","la_sampling")
+    "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid","phase_power","phase_start","la_sampling","newton_acceptance")
 
 function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,quadrature,check_pairs,shift)
     haskey(r,"group_start") || return nothing
@@ -118,6 +118,7 @@ function _modular_request(card)
         quadrature,check_pairs,shift)
     _modular_phase_options(r,model)
     _modular_la_sampling(r,model)
+    _modular_direct_options(r)
     base = abspath(dirname(card),r["base"])
     islink(base) && throw(ArgumentError("unexpected base symlink"))
     input = _equilibrium_card(base)
@@ -139,6 +140,7 @@ function _modular_request(card)
         lo_longitudinal=Symbol(cfg["lo_longitudinal"]),la_options,projection_tolerance=cfg["projection_limit"])
     iteration = (;prepare,steps,free,blend=Float64(blend),check_pairs)
     haskey(r,"accelerator") && (iteration = (;iteration...,accelerator))
+    haskey(r,"newton_acceptance") && (iteration = (;iteration...,newton_acceptance=:direct))
     if haskey(r,"anderson")
         r["anderson"] in ("joint","joint_floor") && history>=2 ||
             throw(ArgumentError("anderson requires joint or joint_floor and history >= 2"))
@@ -283,6 +285,12 @@ function _modular_admission(request,output)
         # Подготовка и спектральная квадратура выполняются последовательно.
         extra = LinkedCore._modular_transfer_newton_bytes(nz,ne,plan.nk,request.iteration.steps)
         memory = max(memory,big(plan.required_bytes)+extra)
+        if haskey(request.r,"newton_acceptance")
+            cost = LinkedCore.linked_modular_direct_plan()
+            plan = (;plan...,newton_acceptance=cost)
+            memory += cost.extra_bytes
+            disk += cost.disk_bytes
+        end
     end
     if haskey(request.r,"start_fraction")
         extra = LinkedCore._modular_fill_start_bytes(plan.nz,plan.ne,plan.nk)

@@ -7,6 +7,7 @@ function _modular_check_newton(t)
     enabled = it["prepare"]=="transfer_newton"
     enabled==(get(t["request"],"prepare","none")=="transfer_newton")==haskey(t,"newton") ||
         throw(ArgumentError("inconsistent modular Newton strategy"))
+    direct = _modular_direct_markers(t)
     enabled || return
     j = t["newton"]
     j isa AbstractDict &&
@@ -18,13 +19,14 @@ function _modular_check_newton(t)
     warmup = length(t["preparation"])
     calls = j["calls"]
     start = warmup+calls
+    reserved = direct ? LinkedCore._MODULAR_TRANSFER_WARMUP : warmup
     it["accelerator"]=="diagonal" && !iszero(t["shift"]) &&
         t["model"]["id"] in ("M5","M6","M7","M8") &&
         t["groups"]["groups"]==t["groups"]["rings"]["groups"]==1 &&
         steps==t["request"]["steps"] && 1<=steps<=1049 &&
         1<=warmup==j["warmup"]<=min(224,steps) &&
         all(r->r["mode"]=="transfer",t["preparation"]) &&
-        calls==j["f_calls"]+j["jv_calls"]<=j["budget"]==steps-warmup &&
+        calls==j["f_calls"]+j["jv_calls"]<=j["budget"]==steps-reserved &&
         j["accepted"]==count(r->r["accepted"]===true,j["history"]) &&
         ((calls==0)==(j["status"] in ("warmup_only","warmup_ready"))) &&
         t["steps"]==start+length(t["checks"])==start+it["free"]<=1050 &&
@@ -44,6 +46,7 @@ function _modular_check_newton(t)
     end
     (nf,nj)==(j["f_calls"],j["jv_calls"]) ||
         throw(ArgumentError("incomplete modular Newton history"))
+    direct && _modular_check_direct_newton(t)
     return nothing
 end
 
