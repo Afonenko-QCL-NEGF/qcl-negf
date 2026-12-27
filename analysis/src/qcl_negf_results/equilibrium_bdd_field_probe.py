@@ -31,6 +31,7 @@ def _links(rows, hashes):
                            "area_stencil", "area_format", "verify_transfer"} and free["mode"] == "free"
              and free["verify_transfer"] is True, "BDD probe zero controls")
     driven = first["causal"]
+    _require(_boundary(driven) == "shared_paired", "BDD probe requires shared paired boundary")
     shift = {"drive_shift", "voltage", "drive_boundary"}
     _require(identical({k: v for k, v in driven.items() if k not in shift}, dict(free, mode="driven")),
              "BDD probe changed method or prepared input")

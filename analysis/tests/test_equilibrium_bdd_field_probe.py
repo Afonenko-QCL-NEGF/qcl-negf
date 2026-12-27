@@ -46,7 +46,7 @@ def _step(root, earlier, hashes, role, n, u, i, fresh_n):
     op = dict(mode="free", interpolation="hermite5", limiter="continuous", subdivisions=1, area_order=2,
               area_rule="midpoint", area_stencil=5, area_format="hermitian-v1", verify_transfer=True)
     if i:
-        op.update(mode="driven", drive_shift=-1, voltage=-.125)
+        op.update(mode="driven", drive_boundary="shared_paired", drive_shift=-1, voltage=-.125)
     terms, metrics, flow = _response(i)
     metrics.update(I=1.+i/16, H=1.+i/16, L1=.125 if i else 0., mean=0., rP=0., dU=float(i), roots=0)
     flow.update(equation=np.zeros(2), maximum_current=float(max(abs(flow["current"]))))
@@ -156,10 +156,11 @@ def test_two_steps_and_controls(bundle, monkeypatch, capsys):
 def test_mixed_step_cannot_be_a_restart_or_a_regular_step(bundle):
     args, paths = bundle
     causal.verify_causal_step(*args[:2], paths["A"], restart=paths["Z"])
+    causal.verify_causal_step(*args[:2], paths["C"], restart=paths["A"])
     for role in ("B", "D"):
-        t, _ = probe._document(paths[role], "summary.toml")
         with pytest.raises(ValueError, match="field probe identity"):
-            causal._arrays(paths[role], t)
+            causal.verify_causal_step(*args[:2], paths[role], restart=paths["A"])
+        t, _ = probe._document(paths[role], "summary.toml")
         seal, _ = probe._document(paths[role], "causal.toml")
         del seal["field_probe"]
         t["causal_sha256"] = _write(paths[role], seal, "causal.toml")
@@ -186,11 +187,14 @@ def test_wrong_parents_measure_roles_or_replay(bundle):
         changed[role]["mode_files"]["bdd_used_"+key]["sha256"] = "0"*64
         with pytest.raises(ValueError, match="input "+role+" "+key):
             probe._links(changed, hashes)
-    for row in rows.values():
-        if row["causal"]["mode"] == "driven":
-            row["causal"]["prepare_charge"] = True
-    with pytest.raises(ValueError, match="prepared input"):
-        probe._links(rows, hashes)
+    for key, value, reason in (("prepare_charge", True, "prepared input"),
+                               ("drive_boundary", "shared", "shared paired boundary")):
+        changed = deepcopy(rows)
+        for row in changed.values():
+            if row["causal"]["mode"] == "driven":
+                row["causal"][key] = value
+        with pytest.raises(ValueError, match=reason):
+            probe._links(changed, hashes)
 
 
 def test_real_files_checked_even_when_record_matches(bundle):
