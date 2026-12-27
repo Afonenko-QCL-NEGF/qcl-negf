@@ -314,7 +314,8 @@ function _modular_check_cell_records(directory,t)
             all(r->!haskey(r,"cell"),t["preparation"]) && all(r->!haskey(r,"cell"),t["checks"]) &&
             all(r->get(r,"quadrature","centres")=="centres" &&
                 !haskey(r,"cell_level") && !haskey(r,"guard_order") && !haskey(r,"cell_rule") &&
-                !haskey(r,"cell_moments") && !haskey(r,"cell_support"),(op,it,req)) ||
+                !haskey(r,"cell_moments") && !haskey(r,"cell_support") &&
+                !haskey(r,"cell_candidate_limit"),(op,it,req)) ||
             throw(ArgumentError("unexpected modular cell records"))
         return nothing
     end
@@ -323,6 +324,12 @@ function _modular_check_cell_records(directory,t)
     cell_moments = haskey(op,"cell_moments")
     support = haskey(op,"cell_support")
     policy = get(op,"cell_support","none")
+    specified = haskey(op,"cell_candidate_limit")
+    limit = get(op,"cell_candidate_limit",4096)
+    limit isa Int && limit>0 && (!specified || rule=="resonance" && cell_moments) &&
+        all(r->haskey(r,"cell_candidate_limit")==specified &&
+            get(r,"cell_candidate_limit",4096)===limit,(it,req)) ||
+        throw(ArgumentError("inconsistent modular cell candidate limit"))
     all(r->haskey(r,"cell_support")==support &&
         (!support || r["cell_support"]==policy && policy in ("audit","refine")),(op,it,req)) &&
         (!support || cell_moments && rule=="resonance") ||
@@ -342,7 +349,8 @@ function _modular_check_cell_records(directory,t)
     axes = _modular_cell_axes(t)
     workers,plan = t["environment"]["julia_threads"],t["plan"]
     actual = LinkedCore.linked_modular_cell_plan(axes.nz,axes.ne,axes.nk,plan["pad"],workers;
-        level,guard_order=order,cell_rule=Symbol(rule),cell_moments,cell_support=Symbol(policy))
+        level,guard_order=order,cell_rule=Symbol(rule),cell_moments,cell_support=Symbol(policy),
+        cell_candidate_limit=limit)
     isequal(plan["cell"],_equilibrium_plain(actual)) &&
         plan["required_bytes"]>=big(t["storage"]["required_bytes"])+actual.extra_bytes ||
         throw(ArgumentError("invalid modular cell resource plan"))

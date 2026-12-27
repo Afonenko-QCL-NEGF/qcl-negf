@@ -3,7 +3,7 @@
 function _modular_direct_options(r)
     haskey(r,"newton_acceptance") || return
     r["newton_acceptance"]=="direct" && get(r,"prepare","none")=="transfer_newton" &&
-        get(r,"model","") in ("M5","M6","M7","M8") && get(r,"accelerator","none")=="diagonal" &&
+        LinkedCore._modular_la_profile(_modular_model(r)) && get(r,"accelerator","none")=="diagonal" &&
         get(r,"steps",0) isa Int && 225<=r["steps"]<=1042 && get(r,"free",1)===8 &&
         get(r,"shift",0) isa Int && !iszero(get(r,"shift",0)) &&
         get(r,"check_pairs",true)===true && get(r,"save_free",false)===true &&
@@ -12,7 +12,7 @@ function _modular_direct_options(r)
         get(r,"offset",false)===false &&
         !any(k->haskey(r,k),("save_history","anderson","start_fraction","group_start",
             "radial_rule","offgrid","phase_start","phase_power","la_sampling","mass_near")) ||
-        throw(ArgumentError("direct Newton acceptance needs 225:1042 transfer_newton actions on causal M5…M8 centres, pair checks and 8 saved free steps"))
+        throw(ArgumentError("direct Newton acceptance needs 225:1042 transfer_newton actions on causal M5…M8 or S0…S5 BDD centres, pair checks and 8 saved free steps"))
 end
 
 function _modular_direct_markers(t)

@@ -6,10 +6,10 @@ function _modular_group_start_plan(t,plan)
     axes,env = t["axes"],t["environment"]
     (;nz,ne,nk,step,periods) = plan
     shift = t["shift"]
-    id = r["model"]
+    model = _modular_model(r)
     accelerator = get(it,"accelerator","none")
     prepare = it["prepare"]
-    id in ("M3","M4","M5","M6","M7","M8") && !haskey(r,"representation") &&
+    LinkedCore._modular_diagonal_profile(model) &&
         op["backend"]==get(r,"backend","band")=="band" &&
         op["dispersion"]==get(r,"dispersion","causal")=="causal" &&
         op["quadrature"]==get(r,"quadrature","centres")=="centres" &&
@@ -20,7 +20,6 @@ function _modular_group_start_plan(t,plan)
         !any(k->haskey(source,k),("cell","radial","history_window","mass_near")) &&
         _modular_requested_shift(t) && -ne<shift<ne && !iszero(shift) ||
         throw(ArgumentError("incompatible group start options or field"))
-    model = LinkedCore.linked_modular_model(id)
     isequal(t["model"],_equilibrium_plain(model)) ||
         throw(ArgumentError("group start requires the unmodified BDD model"))
     options = _modular_group_options(r,model,:band,:causal,Symbol(accelerator),
@@ -165,10 +164,7 @@ function _modular_group_start_kernels(directory,t,model,plan)
     factor = get(t["request"],"offgrid",1)
     wk = collect(Float64,axes["wk"])
     options = LinkedCore._modular_choice(model,nk).options
-    channels = [:LO,:acoustic]
-    model.impurity && push!(channels,:impurity)
-    model.ifr && push!(channels,:IFR)
-    model.alloy && push!(channels,:alloy)
+    channels = _modular_diagonal_channels(model)
     names = String.(channels)
     isdir(area) && !islink(area) && keys(kernel)==keys(t["channels"])==Set(names) &&
         Set(readdir(area))==Set(s*"_covariance.bin" for s in names) ||

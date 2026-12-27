@@ -7,7 +7,7 @@ function _modular_phase_options(r,model)
     free = get(r,"free",1)
     r["phase_power"]===true &&
         get(r,"phase_start","resolved") in ("resolved","mean","mean_n","mean_p") &&
-        model.id in (:M3,:M4,:M5,:M6,:M7,:M8) && model.representation===:bdd_coordinates &&
+        LinkedCore._modular_diagonal_profile(model) &&
         get(r,"offgrid",nothing) isa Int && r["offgrid"] in 3:2:15 &&
         r["shift"] isa Int && !iszero(r["shift"]) &&
         get(r,"dispersion","causal")=="causal" && get(r,"backend","band")=="band" &&
@@ -17,7 +17,7 @@ function _modular_phase_options(r,model)
         free isa Int && 1<=free<=1050 && (free==1 || get(r,"save_free",false)===true) &&
         get(r,"mass_order",0)===0 && get(r,"offset",false)===false &&
         !any(k->haskey(r,k),("start_fraction","group_start","save_history","radial_rule")) ||
-        throw(ArgumentError("phase diagnostics require paired free offgrid field steps on BDD M3…M8"))
+        throw(ArgumentError("phase diagnostics require paired free offgrid field steps on BDD M3…M8 or S0…S5"))
     return nothing
 end
 
@@ -40,7 +40,7 @@ end
 
 function _modular_phase_layout(t,plan)
     r,p,it,op,env = t["request"],t["plan"],t["iteration"],t["operator"],t["environment"]
-    model = LinkedCore.linked_modular_model(r["model"])
+    model = _modular_model(r)
     _modular_phase_options(r,model)
     free,save = get(r,"free",1),get(r,"save_free",false)
     s = r["offgrid"]

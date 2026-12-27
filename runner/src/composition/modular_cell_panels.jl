@@ -125,9 +125,11 @@ end
 
 function _modular_panel_record(info,plan,ne,nk,nz,step)
     all(x->x isa Int && x>0,(ne,nk,nz)) && nz>=2 && ne>=2 &&
-        info isa AbstractDict && plan isa NamedTuple ||
+        info isa AbstractDict && plan isa NamedTuple &&
+        get(plan,:candidate_capacity,nothing) isa Int && plan.candidate_capacity>0 ||
         throw(ArgumentError("invalid resonance record or axes"))
-    limit = LinkedCore.linked_modular_cell_candidates_plan(nz,ne,nk)
+    limit = LinkedCore.linked_modular_cell_candidates_plan(nz,ne,nk;
+        cell_candidate_limit=plan.candidate_capacity)
     level = get(plan,:level,nothing)
     level isa Int && 5<=level<=8 && get(plan,:rule,nothing)===:resonance &&
         get(plan,:cell_moments,nothing)===true && get(plan,:check,nothing)===:split_gauss_7_16 &&

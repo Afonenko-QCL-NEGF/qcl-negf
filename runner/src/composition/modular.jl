@@ -2,6 +2,7 @@ include("modular_input.jl")
 include("modular_direct_newton.jl")
 include("modular_anderson.jl")
 include("modular_history_window.jl")
+include("modular_profile.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
 include("modular_cell_moments.jl")
@@ -33,6 +34,7 @@ function _modular_report(request,admission)
         hasproperty(iteration,:cell_rule) && (operator = (;operator...,iteration.cell_rule))
         hasproperty(iteration,:cell_moments) && (operator = (;operator...,iteration.cell_moments))
         hasproperty(iteration,:cell_support) && (operator = (;operator...,iteration.cell_support))
+        hasproperty(iteration,:cell_candidate_limit) && (operator = (;operator...,iteration.cell_candidate_limit))
     end
     haskey(r,"offgrid") && (operator=(;operator...,offgrid=r["offgrid"]))
     haskey(r,"la_sampling") && (operator=(;operator...,la_sampling=r["la_sampling"]))
@@ -139,11 +141,13 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     report["groups"] = _equilibrium_plain(LinkedCore.linked_modular_groups(q,stats.value.result))
     if hasproperty(plan,:offgrid)
         witness = @timed if resolved && adaptive
-            LinkedCore.linked_modular_joint_control(base,inherited,q,stats.value.result)
+            LinkedCore.linked_modular_joint_control(base,inherited,q,stats.value.result;
+                cell_candidate_limit=get(request.iteration,:cell_candidate_limit,4096))
         elseif resolved
             LinkedCore.linked_modular_resolved_control(base,inherited,q,stats.value.result)
         elseif adaptive
-            LinkedCore.linked_modular_subcell_control(base,q,stats.value.result)
+            LinkedCore.linked_modular_subcell_control(base,q,stats.value.result;
+                cell_candidate_limit=get(request.iteration,:cell_candidate_limit,4096))
         else
             LinkedCore.linked_modular_offgrid_control(base,q,stats.value.result)
         end
@@ -179,12 +183,15 @@ end
 """
     run_modular(card, directory; check=false, restart=nothing, from=:fresh, observe=identity)
 
-Проверить или выполнить диагностическую точку E0 либо M1…M10. Карточка
+Проверить или выполнить диагностическую точку E0, M1…M10 либо S0…S5. Карточка
 задаёт путь к физическому входу, модель и целый сдвиг на решётке энергий.
+В S основное представление `bdd_coordinates`, у S0…S3 также доступны
+`wannier_5` и `wannier_8`. При одном радиальном блоке в каждом канале
+электронная сетка сохраняется, обе свежие инжекции общие по выходному кольцу.
 Для повтора последнего свободного шага выберите его вход `from=:used`,
 для продолжения — пересобранную пару и потенциал `from=:fresh`.
 В карточке перехода из нуля в поле `start_fraction` задаёт долю начального
-заполнения при той же ширине. Для M3…M8 другой старт `group_start`
+заполнения при той же ширине. Для БДД M3…M8 и S0…S5 другой старт `group_start`
 переносит заполнение между двумя компонентами при том же полном числе
 на первом полевом шаге. Поправку делают однократно до подготовки. Проверка
 `check=true` читает входы и рестарт, не создавая каталога результата.
@@ -210,20 +217,20 @@ end
 сохраняются интегралы по половинам колец. Правило, порядок, пределы
 числа узлов и ранга и выбор контроля инерции при рестарте сохраняются.
 Нечётное `offgrid = 3` … `15` делит каждую исходную ячейку на равные части.
-На БДД M3…M8 при 3 или 5 частях и `quadrature = "adaptive"` сохраняются
+На БДД M3…M8 и S0…S5 при 3 или 5 частях и `quadrature = "adaptive"` сохраняются
 обе инжекции каждой части при единой внутренней мере. Сравнение `within`
 показывает переход от центра к интегралу при фиксированном входе.
 Внутри части n и p постоянны, в нуле это требует отдельной проверки KMS.
 Нужна ленточная цепь без истории подготовительных шагов.
 При нескольких свободных шагах укажите `save_free=true`.
-На БДД M5…M8 при дроблении на 3 или 5 частей `la_sampling="resolved"`
+На БДД M5…M8 и S0…S5 при дроблении на 3 или 5 частей `la_sampling="resolved"`
 пересобирает акустические переходы на шаге подузлов. Исходная дискретизация
 и её перенос сохраняются для сравнения с подстановкой новой LA на двух
 входах. На каждом входе обе меры используют общие G, L и P. До
 усреднения сохраняются диагонали ковариаций LA для каждой пары колец,
 её вес и кинематическая граница. При рестарте они сверяются с входом.
 Для смены оператора нужен новый старт. Обычный рестарт требует прежний выбор.
-В поле на M3…M8 `phase_power=true` на свободном шаге сравнивает порядок
+В поле на БДД M3…M8 и S0…S5 `phase_power=true` на свободном шаге сравнивает порядок
 усреднения мощности. При рестарте `from=:fresh` на прежнем поле
 `phase_start="resolved"` сохраняет обе инжекции. Варианты `"mean"`,
 `"mean_n"`, `"mean_p"` усредняют по ячейке обе или указанную инжекцию
@@ -234,6 +241,10 @@ end
 показывает ответ с исходной LA в центре, `held` — на средних L и P.
 Изменение ядра при фиксированных L и P измеряют `exchange_actual`
 и `exchange_integrated`. Среднее пофазных произведений хранится отдельно.
+При `cell_rule="resonance"` параметр `cell_candidate_limit` задаёт предел
+хранения отметок до выбора панелей. Положительное целое, по умолчанию 4096.
+Лимит хранения отделён от числа узлов и от длины подготовки. Изменение
+явно заданного предела требует нового старта даже при одинаковом размере буфера.
 Для проверки спектра в поле по центрам выберите `mass_order` от 2 до 64.
 Опция `mass_near=true` дополнительно сохраняет доступную массу с обеих
 сторон энергетического окна на существующих внешних периодах.

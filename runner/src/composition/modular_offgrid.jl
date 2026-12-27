@@ -4,12 +4,12 @@ function _modular_subcell_options(r,model)
     free = get(r,"free",1)
     r["offgrid"] isa Int && r["offgrid"] in (3,5) &&
         r["quadrature"]=="adaptive" && get(r,"backend","band")=="band" &&
-        model.id in (:M3,:M4,:M5,:M6,:M7,:M8) && model.representation===:bdd_coordinates &&
+        LinkedCore._modular_diagonal_profile(model) &&
         get(r,"accelerator","none") in ("none","diagonal") && get(r,"history",0)===0 &&
         free isa Int && 1<=free<=1050 && (free==1 || get(r,"save_free",false)===true) &&
         !any(k->haskey(r,k),("phase_power","phase_start","group_start",
             "start_fraction","anderson","save_history","radial_rule")) ||
-        throw(ArgumentError("adaptive offgrid needs 3 or 5 subcells, BDD M3…M8, band, no history and all free steps saved"))
+        throw(ArgumentError("adaptive offgrid needs 3 or 5 subcells, BDD M3…M8 or S0…S5, band, no history and all free steps saved"))
     return nothing
 end
 
@@ -115,7 +115,7 @@ function _modular_check_offgrid_records(directory,t,plan,la_input)
         throw(ArgumentError("incompatible offgrid checkpoint"))
     _modular_offgrid_check_grid(t,plan)
     if adaptive
-        _modular_subcell_options(req,LinkedCore.linked_modular_model(req["model"]))
+        _modular_subcell_options(req,_modular_model(req))
         t["model"]["id"]==req["model"] && t["model"]["representation"]=="bdd_coordinates" &&
             t["plan"]["history"]===0 && op["backend"]=="band" &&
             it["quadrature"]=="adaptive" && it["free"]===get(req,"free",1) &&

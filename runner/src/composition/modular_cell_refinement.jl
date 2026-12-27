@@ -110,7 +110,8 @@ function _modular_check_pilot(area,saved,axes,plan,info,low,high)
     end
     scale = info["guard"]["scale"]
     control = (;low=arc(low,"low"),high=arc(high,"high"),guard=(;scale))
-    result = LinkedCore._modular_cell_candidates((;op=axes),control)
+    result = LinkedCore._modular_cell_candidates((;op=axes),control;
+        cell_candidate_limit=plan["candidate_capacity"])
     _modular_pair_identical(_equilibrium_plain(result.summary),r["summary"]) &&
         isequal(_modular_pilot_matrix(result.candidates),table) ||
         throw(ArgumentError("initial candidates differ from contour data"))

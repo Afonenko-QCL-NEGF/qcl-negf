@@ -1,7 +1,16 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","mass_near","start_fraction","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments","cell_support",
+    "accelerator","mass_order","mass_near","start_fraction","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments","cell_support","cell_candidate_limit",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid","phase_power","phase_start","la_sampling","newton_acceptance")
+
+# Восстановление по исходному запросу, в том числе при проверке
+# сохранённой точки без построения численной задачи.
+function _modular_model(r)
+    get(r,"model",nothing) isa String && get(r,"representation","") isa String ||
+        throw(ArgumentError("invalid modular model or representation"))
+    rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
+    return LinkedCore.linked_modular_model(r["model"];representation=rep)
+end
 
 function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,quadrature,check_pairs,shift)
     haskey(r,"group_start") || return nothing
@@ -12,12 +21,12 @@ function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,q
     a isa Int && b isa Int && min(a,b)>0 && a!=b &&
         sign isa Int && sign in (-1,0,1) && f isa Union{Int,Float64} && 0<f<=1 ||
         throw(ArgumentError("expected distinct positive group indices, sign in -1:1 and fraction in (0,1]"))
-    model.id in (:M3,:M4,:M5,:M6,:M7,:M8) && model.representation===:bdd_coordinates &&
+    LinkedCore._modular_diagonal_profile(model) &&
         !iszero(shift) && backend===:band && dispersion===:causal && quadrature===:centres &&
         check_pairs===true && accelerator in (:none,:diagonal) && prepare!==:transfer_newton &&
         !any(k->haskey(r,k),("start_fraction","save_history","radial_rule")) &&
         get(r,"offset",false)===false && get(r,"mass_order",0)===0 ||
-        throw(ArgumentError("group_start requires the paired causal BDD field step of M3…M8 on the original rings"))
+        throw(ArgumentError("group_start requires the paired causal BDD field step of M3…M8 or S0…S5 on the original rings"))
     return (;a,b,sign,fraction=Float64(f))
 end
 
@@ -38,8 +47,7 @@ function _modular_request(card)
     for name in ("backend","dispersion","representation","prepare","accelerator","quadrature","cell_rule","cell_support","radial_rule","anderson")
         get(r,name,"") isa String || throw(ArgumentError("expected a string for $name"))
     end
-    rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
-    model = LinkedCore.linked_modular_model(r["model"];representation=rep)
+    model = _modular_model(r)
     shift = r["shift"]
     phases,tails = get(r,"phases",17),get(r,"tails",model.representation===:bdd_coordinates ? 0 : 1)
     backend,dispersion = Symbol(get(r,"backend","band")),Symbol(get(r,"dispersion","causal"))
@@ -60,6 +68,12 @@ function _modular_request(card)
     quadrature = Symbol(get(r,"quadrature","centres"))
     cell_level,guard_order = get(r,"cell_level",4),get(r,"guard_order",8)
     cell_rule = Symbol(get(r,"cell_rule","fejer2"))
+    if haskey(r,"cell_candidate_limit")
+        limit = r["cell_candidate_limit"]
+        limit isa Int && limit>0 && quadrature===:adaptive && cell_rule===:resonance &&
+            get(r,"cell_moments",false)===true ||
+            throw(ArgumentError("cell_candidate_limit requires a positive integer, adaptive resonance and cell moments"))
+    end
     if haskey(r,"cell_support")
         r["cell_support"] in ("audit","refine") && quadrature===:adaptive && cell_rule===:resonance &&
             get(r,"cell_moments",false)===true ||
@@ -110,7 +124,7 @@ function _modular_request(card)
         prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
         (prepare===:none)==iszero(steps) &&
         (prepare!==:transfer_newton || (!iszero(shift) && accelerator===:diagonal &&
-            model.id in (:M5,:M6,:M7,:M8))) &&
+            LinkedCore._modular_la_profile(model))) &&
         (prepare!==:thermal || iszero(shift)) && (!(prepare in (:charge,:transfer)) || !iszero(shift)) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<=history<=24 &&
         finite(blend) && 0<blend<=1 && check_pairs isa Bool && finite(factor) && factor>0 ||
@@ -157,6 +171,7 @@ function _modular_request(card)
         haskey(r,"cell_rule") && (iteration = (;iteration...,cell_rule))
         haskey(r,"cell_moments") && (iteration = (;iteration...,cell_moments=true))
         haskey(r,"cell_support") && (iteration = (;iteration...,cell_support=Symbol(r["cell_support"])))
+        haskey(r,"cell_candidate_limit") && (iteration = (;iteration...,cell_candidate_limit=r["cell_candidate_limit"]))
     end
     isnothing(radial) || (iteration = (;iteration...,radial...))
     return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order,group_start)
@@ -252,7 +267,8 @@ function _modular_admission(request,output)
         cell = LinkedCore.linked_modular_cell_plan(plan.nz,plan.ne,plan.nk,plan.pad,options.workers;
             level=cell_level,guard_order,cell_rule=get(request.iteration,:cell_rule,:fejer2),
             cell_moments=get(request.iteration,:cell_moments,false),
-            cell_support=get(request.iteration,:cell_support,:none))
+            cell_support=get(request.iteration,:cell_support,:none),
+            cell_candidate_limit=get(request.iteration,:cell_candidate_limit,4096))
         cell_cost = _modular_cell_cost(plan,cell,steps,free,request.save_free)
         disk += cell_cost.disk
         memory += cell_cost.memory

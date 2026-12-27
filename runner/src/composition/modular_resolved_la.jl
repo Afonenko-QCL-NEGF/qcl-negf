@@ -2,8 +2,8 @@
 # Новая акустика входит в рабочую задачу, наследуемая нужна для опоры.
 function _modular_la_sampling(r,model)
     haskey(r,"la_sampling") || return nothing
-    r["la_sampling"]=="resolved" && model.id in (:M5,:M6,:M7,:M8) &&
-        model.representation===:bdd_coordinates && get(r,"offgrid",nothing) isa Int &&
+    r["la_sampling"]=="resolved" && LinkedCore._modular_la_profile(model) &&
+        get(r,"offgrid",nothing) isa Int &&
         r["offgrid"] in (3,5) && get(r,"backend","band")=="band" &&
         get(r,"dispersion","causal")=="causal" && get(r,"quadrature","centres") in ("centres","adaptive") &&
         get(r,"accelerator","none") in ("none","diagonal") && get(r,"check_pairs",true)===true &&
@@ -11,7 +11,7 @@ function _modular_la_sampling(r,model)
         get(r,"mass_order",0)===0 && get(r,"offset",false)===false &&
         !any(k->haskey(r,k),("phase_start","phase_power","group_start","start_fraction",
             "anderson","save_history","radial_rule","mass_near")) ||
-        throw(ArgumentError("resolved LA needs paired M5…M8 on 3 or 5 subcells in the causal BDD band path"))
+        throw(ArgumentError("resolved LA needs paired M5…M8 or S0…S5 on 3 or 5 subcells in the causal BDD band path"))
     return nothing
 end
 
@@ -50,7 +50,7 @@ function _modular_check_la_sampling(directory,t,plan,la_input)
         all(x->!haskey(x,"joint_la"),(op,req,t,t["iteration"],t["storage"])) ||
         throw(ArgumentError("inconsistent joint LA witness"))
     active || return false
-    model = LinkedCore.linked_modular_model(req["model"])
+    model = _modular_model(req)
     _modular_la_sampling(req,model)
     cost,a,env = plan.la_sampling,t["axes"],t["environment"]
     it = t["iteration"]

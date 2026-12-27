@@ -21,7 +21,7 @@ function _modular_check_newton(t)
     start = warmup+calls
     reserved = direct ? LinkedCore._MODULAR_TRANSFER_WARMUP : warmup
     it["accelerator"]=="diagonal" && !iszero(t["shift"]) &&
-        t["model"]["id"] in ("M5","M6","M7","M8") &&
+        LinkedCore._modular_la_profile(_modular_model(t["request"])) &&
         t["groups"]["groups"]==t["groups"]["rings"]["groups"]==1 &&
         steps==t["request"]["steps"] && 1<=steps<=1049 &&
         1<=warmup==j["warmup"]<=min(224,steps) &&
@@ -101,6 +101,7 @@ function _modular_parent(directory,report,plan,from;la_input=nothing)
         t["axes"]["faces_nm"]==report["passport"]["faces_nm"] &&
         (t["input_sha256"]!=report["input_sha256"] || t["shift"]==plan.shift) ||
         throw(ArgumentError("invalid modular axes, bias or mu"))
+    _modular_check_profile(t,plan)
     shapes = _modular_check_arrays(directory,t["mode_files"],plan)
     _modular_check_witness(directory,t)
     _modular_check_newton(t)
@@ -153,6 +154,7 @@ function _modular_save!(directory,report,out,plan;prefix=nothing,la_input=nothin
     if !isnothing(prefix)
         report["preparation"] = vcat(prefix,report["preparation"])
     end
+    _modular_check_profile(report,plan)
     _modular_check_window(directory,report)
     _modular_check_newton(report)
     _modular_check_anderson(report)
