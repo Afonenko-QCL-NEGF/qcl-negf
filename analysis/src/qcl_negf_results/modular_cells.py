@@ -163,9 +163,11 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
                   centre_failures=direct_result["diagnostic_failures"]+sc["pair_failures"],
                   centre_fresh_relative=sc["fresh_relative"], weak=guard["weak"], empty_rings=empty)
     if green:
+        from .modular_cell_contour import verify_cell_contour
         from .modular_cell_green import verify_cell_green
         from .modular_green import verify_green
 
         result["centre_samples"] = verify_green(point, direct)
         result["samples"] = verify_cell_green(t, files, info["nodes"], info["weights"])
+        result["contour_samples"] = verify_cell_contour(t, files, low, high)
     return result

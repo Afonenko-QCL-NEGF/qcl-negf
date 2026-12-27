@@ -1,0 +1,221 @@
+"""Контроли двух верхних дуг на малой полной цепи и изолированном полюсе."""
+import json
+import math
+
+import numpy as np
+import pytest
+
+from test_modular_green import _point
+from qcl_negf_results.modular import _model
+from qcl_negf_results.modular_cell_contour import _arc, _kernel, verify_cell_contour
+from qcl_negf_results.modular_green import _geometry
+
+
+def _sample(tmp_path, shift=1, *, diagonal=False, order=4):
+    t, files = _point(tmp_path, shift)
+    t["operator"].update(quadrature="adaptive", guard_order=order)
+    # Название модели специально противоречит структуре ширины.
+    t["model"] = _model("M10" if diagonal else "M5")
+    if diagonal:
+        for key in ("used_n", "used_p"):
+            files[key] *= np.eye(3)[:, :, None, None]
+    return t, files
+
+
+def _chain(t, files, e, k):
+    shift = t["shift"]
+    indices = [i for i in range(5) if (i-e) % shift == 0] if shift else [e]
+    if shift < 0:
+        indices.reverse()
+    centre = indices.index(e)+2
+    indices = [indices[0]-2*shift, indices[0]-shift, *indices, indices[-1]+shift, indices[-1]+2*shift]
+    d, links, (hop, l, r) = _geometry(t, files)
+    diagonal = np.concatenate([d[:, k]-(m-centre)*t["voltage"] for m in range(len(indices))])
+    diagonal[0] += l
+    diagonal[-1] += r
+    bonds = np.tile(np.r_[links, hop], len(indices))[:-1]
+    return np.diag(diagonal)+np.diag(bonds, 1)+np.diag(bonds, -1), indices, slice(3*centre, 3*centre+3)
+
+
+def _dense(t, files, e, k, degree):
+    # Независимый параметр — угол от положительной вещественной оси.
+    # Все блоки обращаем вместе. Свёртку заменяет прямая сумма логарифмов.
+    h, indices, centre = _chain(t, files, e, k)
+    step = t["axes"]["step"]
+    width = files["used_n"][:, :, :, k]+files["used_p"][:, :, :, k]
+    result = np.zeros((3, 3), complex)
+    nodes, weights = np.polynomial.legendre.leggauss(degree)
+    for x, w in zip(nodes, weights, strict=True):
+        y = (x+1.)/2.
+        angle = math.pi*y**3/2.
+        for phi in (angle, math.pi-angle):
+            z = .5*np.exp(1j*phi)
+            weight = -1j*z*(3*math.pi*y*y/4)*w*step/(2*math.pi)
+            b = (t["axes"]["en"][e]+z*step)*np.eye(len(h))-h
+            for m, index in enumerate(indices):
+                lag = index-np.arange(5)
+                coeff = (np.log(lag+.5+z)-np.log(lag-.5+z))/(2*np.pi)
+                s = slice(3*m, 3*m+3)
+                b[s, s] -= width@coeff
+            g = weight*np.linalg.inv(b)[centre, centre]
+            result += 1j*(g-g.conj().T)
+    return result
+
+
+def _masses(t, files, samples):
+    low, high = (np.zeros_like(files["used_n"]) for _ in range(2))
+    for e, k in samples:
+        for multiple, dest in ((1, low), (2, high)):
+            dest[:, :, e, k] = _dense(t, files, e, k, multiple*t["operator"]["guard_order"])
+    return low, high
+
+
+@pytest.mark.parametrize("shift", [0, 1, -1, 2, -2, 3, -3])
+@pytest.mark.parametrize("diagonal", [False, True])
+def test_full_inverse_matches_selected_blocks_and_actual_width(tmp_path, shift, diagonal):
+    t, files = _sample(tmp_path, shift, diagonal=diagonal)
+    samples = [(0, 0), (1, 0), (3, 0), (4, 0), (2, 1)]
+    low, high = _masses(t, files, samples)
+    for x in (*files.values(), low, high):
+        x.flags.writeable = False
+    report = verify_cell_contour(t, files, low, high, samples)
+    json.dumps(report, allow_nan=False)
+    assert report["status"] == "checked" and not report["coverage_verified"]
+    assert report["orders"] == dict(low=4, high=8) and report["max_error"] < 5.e-13
+    for row, (e, k) in zip(report["samples"], samples, strict=True):
+        assert row["e"] == e and row["k"] == k and row["diagonal"] is diagonal
+        assert row["origin"]+row["offset"]*shift == e
+        assert row["guard_error"] == pytest.approx(np.linalg.norm(low[:, :, e, k]-high[:, :, e, k])/math.sqrt(3))
+    if not diagonal:
+        assert abs(high[:, :, 2, 1].imag).max() > 1.e-7
+
+
+def test_exact_projector_of_hidden_pole_and_per_step_peak(tmp_path):
+    t, files = _sample(tmp_path, 0, order=64)
+    for key in ("used_n", "used_p"):
+        files[key].fill(0.)
+    h, _, centre = _chain(t, files, 2, 0)
+    eigenvalues, vectors = np.linalg.eigh(h)
+    # Помещаем первый полюс между центром и границей. При нулевой
+    # ширине точная спектральная масса — сумма проекций собственных мод.
+    step = t["axes"]["step"]
+    delta = .13*step-eigenvalues[0]
+    files["used_U"] += delta
+    poles = eigenvalues+delta
+    high = np.zeros_like(files["L"])
+    for e in range(5):
+        modes = vectors[centre, abs(poles-t["axes"]["en"][e]) < step/2]
+        high[:, :, e, 0] = modes@modes.T
+    assert np.linalg.norm(high[:, :, 2, 0]) > .1
+    # На вещественных узлах L=P=0 пропускают эту массу.
+    # Итоговая строка из другого шага содержит заведомо неверный пик.
+    t["checks"] = [{"cell": {"history": [{"mass": {"peak": dict(e=1, k=2, value=9.)}}]}}]
+    peak = int(np.linalg.norm(high[:, :, :, 0], axis=(0, 1)).argmax())
+    report = verify_cell_contour(t, files, high.copy(), high)
+    first, second = report["samples"]
+    assert first["e"] == peak and first["k"] == 0 and first["mass_error"] > .05
+    assert abs(first["e"]-second["e"]) == 1 and second["k"] == 0
+    assert report["max_error"] < 1.e-9
+
+
+def test_positive_width_below_sample_resolution(tmp_path):
+    # Синтетический контроль риска b20-risk-v58. Скалярная Γ на всей
+    # полосе оставляет собственные векторы полной БДД неизменными.
+    t, files = _sample(tmp_path, 0, order=32)
+    gamma = 2.44e-4*2.**-40
+    e, k = 2, 1
+    step = t["axes"]["step"]
+    h, _, centre = _chain(t, files, e, k)
+    values, states = np.linalg.eigh(h)
+    shift = .21*step-values[0]
+    files["used_U"] += shift
+    poles = values+shift
+    for key in ("used_n", "used_p"):
+        files[key][:] = .5*gamma*np.eye(3)[:, :, None, None]
+    # В центре симметричного окна дисперсия равна нулю. На этой
+    # вещественной энергии высота узкой линии мала.
+    amplitude = gamma/(poles**2+(.5*gamma)**2)
+    spectral = (states[centre]*amplitude)@states[centre].T
+    files["L"][:, :, e, k] = files["P"][:, :, e, k] = .5*spectral
+    low, high = _masses(t, files, [(e, k)])
+    modes = states[centre, abs(poles) < step/2]
+    assert np.linalg.norm(spectral)*step < 1.e-10
+    assert np.linalg.norm(high[:, :, e, k]-modes@modes.T) < 1.e-9
+    row = verify_cell_contour(t, files, low, high, [(e, k)])["samples"][0]
+    assert row["mass_error"] > .05 and row["guard_error"] < 1.e-6
+
+
+def test_fortran_order_and_signed_width_cancellation(tmp_path):
+    t, files = _sample(tmp_path, -1, diagonal=True)
+    # Две непустые внедиагональные пары дают ровно диагональную Γ.
+    for name, sign in (("used_n", 1), ("used_p", -1)):
+        files[name][0, 1] = sign*.01j
+        files[name][1, 0] = -sign*.01j
+    files = {k: np.asfortranarray(x) for k, x in files.items()}
+    samples = [(2, 0)]
+    low, high = _masses(t, files, samples)
+    assert verify_cell_contour(t, files, low, high, samples)["samples"][0]["diagonal"]
+    files["used_n"][0, 1, 0, 0] += 1.e-12j
+    files["used_n"][1, 0, 0, 0] -= 1.e-12j
+    low, high = _masses(t, files, samples)
+    assert not verify_cell_contour(t, files, low, high, samples)["samples"][0]["diagonal"]
+
+
+def test_complex_log_at_both_near_endpoints_and_telescoping_band():
+    side, z, _ = _arc(128, 1.)
+    fft = _kernel(side, z, 7, 16)
+    values = np.fft.ifft(fft, axis=1)
+    assert np.isfinite(values).all() and np.all(values[:, 0].imag < 0.)
+    assert z[0].real > 0. and z[1].real < 0. and 1.+z[1].real == 1.
+    for i, (edge, d) in enumerate(zip(side, z, strict=True)):
+        # Выбираем лаги по обе стороны от ближайшего края.
+        for lag in (-1, 0, 1):
+            exact = (np.log((lag+edge)+d)-np.log((lag+edge-1)+d))/(2*np.pi)
+            assert abs(values[i, lag]-exact) < 3.e-15
+        total = values[i, np.arange(-3, 4)].sum()
+        expected = (np.log((3+edge)+d)-np.log((-4+edge)+d))/(2*np.pi)
+        assert abs(total-expected) < 3.e-15
+
+
+def test_both_orders_off_diagonal_and_same_used_state_are_required(tmp_path):
+    t, files = _sample(tmp_path, -2)
+    samples = [(3, 1)]
+    low, high = _masses(t, files, samples)
+    for label, saved in (("low", low), ("high", high)):
+        old = saved.copy()
+        saved[0, 1, 3, 1] += .003j
+        saved[1, 0, 3, 1] -= .003j
+        with pytest.raises(ValueError, match="contour "+label):
+            verify_cell_contour(t, files, low, high, samples)
+        saved[:] = old
+    for key in ("used_n", "used_p", "used_U"):
+        changed = dict(files, **{key: files[key].copy()})
+        if key == "used_U":
+            changed[key][0] += .2
+        else:
+            # Вне целевой энергии, но участвует в дисперсии.
+            changed[key][1, 1, 0, 1] += .2
+        with pytest.raises(ValueError, match="contour low"):
+            verify_cell_contour(t, changed, low, high, samples)
+
+
+def test_reject_unsupported_or_over_budget_and_split_batches(tmp_path):
+    t, files = _sample(tmp_path)
+    points = [(2, 0)]
+    low, high = _masses(t, files, points)
+    report = verify_cell_contour(t, files, low, high, points)
+    small = verify_cell_contour(t, files, low, high, points, max_bytes=report["estimated_bytes"]//3)
+    assert small["max_error"] < 1.e-12 and small["estimated_bytes"] < report["estimated_bytes"]
+    for kw in (dict(max_bytes=4096), dict(max_work=report["estimated_work"]-1)):
+        with pytest.raises(ValueError, match="budget"):
+            verify_cell_contour(t, files, low, high, points, **kw)
+    for op in (dict(guard_order=65), dict(guard_order=True), dict(quadrature="centres"), dict(dispersion="truncated")):
+        with pytest.raises(ValueError, match="operator"):
+            verify_cell_contour(dict(t, operator=dict(t["operator"], **op)), files, low, high, points)
+    with pytest.raises(ValueError, match="operator"):
+        verify_cell_contour(dict(t, model=_model("M2")), files, low, high, points)
+    with pytest.raises(ValueError, match="matrix"):
+        verify_cell_contour(t, files, low[:, :, :-1], high, points)
+    for bad in ([], points*2, [(True, 1)], [(5, 0)]):
+        with pytest.raises(ValueError, match="sample|indices"):
+            verify_cell_contour(t, files, low, high, bad)
