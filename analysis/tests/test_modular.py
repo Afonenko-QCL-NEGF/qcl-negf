@@ -1,5 +1,6 @@
 """Искусственные матрицы на сетке с ячейками разной ширины и двумя кольцами."""
 from copy import deepcopy
+import json
 import math
 import tomllib
 
@@ -197,6 +198,16 @@ def test_modular_cli(tmp_path, monkeypatch, capsys, shift):
     assert report["replay_errors"]["fresh_U_E0"] < 1e-13
     assert report["metrics"]["current_mean"] == report["mean_current_A_cm2"]
     assert report["window"]["independent"] and not report["unverified_metrics"]
+
+
+def test_missing_offset_cli_keeps_report(tmp_path, monkeypatch, capsys):
+    card, root = _point(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        _cli(monkeypatch, capsys, "verify-modular", card, root, "--offset")
+    assert exc.value.code == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["offset_replay"]["status"] == "unavailable"
+    assert "offset_replay" in result["unverified"]
 
 
 def test_model_ladder():

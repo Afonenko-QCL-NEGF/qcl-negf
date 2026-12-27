@@ -238,7 +238,7 @@ def _restart(root, prior, t):
                 kernel_files_checked="kernel_witness" in old)
 
 
-def _read(card, root, prior, *, green=False):
+def _read(card, root, prior, *, green=False, offset=False):
     t, digest = _summary(root)
     inputs, authors = _inputs(card, t)
     _axes(t)
@@ -269,6 +269,15 @@ def _read(card, root, prior, *, green=False):
         result["group_replay"] = groups
         result["diagnostic_failures"].extend(groups["diagnostic_failures"])
         result["unverified"].extend(groups["unverified"])
+    if offset:
+        from .modular_offset import verify_offset
+
+        moved = verify_offset(t, files, kernels)
+        result["offset_replay"] = moved
+        result["diagnostic_failures"].extend(moved["diagnostic_failures"])
+        result["unverified"].extend(moved["unverified"])
+    elif "offset" in t:
+        result["unverified"].append("offset_replay")
     if authors["status"] != "checked":
         result["unverified"].append("author_chain")
     if restart is not None and not restart["input_verified"]:
@@ -295,10 +304,11 @@ def _read(card, root, prior, *, green=False):
                 checked_arrays=len(files), author_chain=authors, history=steps, **result)
 
 
-def verify_modular(card: Path, result: Path, *, restart: Path | None = None, green: bool = False) -> dict:
+def verify_modular(card: Path, result: Path, *, restart: Path | None = None,
+                   green: bool = False, offset: bool = False) -> dict:
     """Проверить диагностическую точку независимо от Runner, в том числе при смене поля."""
     try:
         with np.errstate(over="raise", divide="raise", invalid="raise"):
-            return _read(card, result, restart, green=green)
+            return _read(card, result, restart, green=green, offset=offset)
     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError, np.linalg.LinAlgError) as exc:
         raise ValueError(f"invalid modular result {exc}") from exc
