@@ -48,6 +48,12 @@ function verify(root,card,report)
     @test t["input_sha256"]==digest(card)
     @test t["base_sha256"]==digest(joinpath(dirname(card),"base.toml"))
     @test t["versions"]["tree_verified"]===true
+    @test keys(t["kernel_witness"])==keys(t["channels"])
+    @test t["groups"]["groups"]>=1 && t["groups"]["rings"]["groups"]>=t["groups"]["groups"]
+    @test sum(t["groups"]["charge"])≈t["metrics"]["I"]
+    for (name,kernel) in t["kernel_witness"]
+        @test kernel["covariance"]["sha256"]==digest(joinpath(root,"kernels",name*"_covariance.bin"))
+    end
     @test t["model"]["id"]=="M5" && t["model"]["representation"]=="bdd_coordinates"
     @test t["model"]["la"]=="inelastic_paired" && t["model"]["groups"]=="two_lo_one_elsewhere"
     @test isempty(t["preparation"]) && length(t["checks"])==1
@@ -108,7 +114,7 @@ end
             @test !ispath(unused)
         end
         for bad in ((;schema="wrong"),(;model="M11"),(;shift=true),(;shift=49),
-                (;steps=1),(;free=0),(;free=1051),(;prepare="thermal",steps=1050),
+                (;steps=1),(;save_free="yes"),(;offset=1),(;prepare="transfer",steps=1),(;free=0),(;free=1051),(;prepare="thermal",steps=1050),
                 (;prepare="charge",steps=1),(;prepare="thermal",steps=1,shift=1),
                 (;prepare="other",steps=1),(;history=-1),(;history=25),(;backend="other"),
                 (;dispersion="other"),(;blend=0.),(;check_pairs=1),(;seed_factor=0.),
@@ -151,6 +157,26 @@ end
             write(path,saved)
         end
         @test digest(path)==a["mode_files"]["fresh_n"]["sha256"]
+        full_card = modular_card(root,"series";shift=-1,free=3,save_free=true,offset=true)
+        result = joinpath(root,"trajectory")
+        t = R.run_modular(full_card,result;restart=cold)
+        @test length(t["free_files"])==2 && t["steps"]==3
+        @test t["offset"]["fraction"]==.25
+        for key in ("n","p","U")
+            @test t["free_files"][1]["fresh_"*key]==t["free_files"][2]["used_"*key]
+            @test t["free_files"][2]["fresh_"*key]==t["mode_files"]["used_"*key]
+        end
+        @test R.run_modular(field_card,unused;restart=result,check=true)["process"]=="checked"
+        for rel in (joinpath("free_1","L.bin"),joinpath("kernels","LO_covariance.bin"))
+            binary = joinpath(result,rel)
+            bytes = read(binary)
+            try
+                write(binary,bytes[1:end-1])
+                @test_throws ArgumentError R.run_modular(field_card,unused;restart=result,check=true)
+            finally
+                write(binary,bytes)
+            end
+        end
         @test digest(joinpath(cold,"summary.toml"))==previous
     end
 end

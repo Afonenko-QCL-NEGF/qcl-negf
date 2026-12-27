@@ -1,5 +1,6 @@
 include("modular_input.jl")
 include("modular_checkpoint.jl")
+include("modular_witness.jl")
 
 export run_modular
 
@@ -49,7 +50,27 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     else
         _modular_resume(parent,axes)
     end
-    stats = @timed LinkedCore.linked_modular_iterate(q,start;iteration...,observe)
+    mkpath(dirname(directory))
+    mkdir(directory)
+    report["kernel_witness"] = _modular_kernel_witness(directory,q.op)
+    if !isnothing(parent)
+        report["kernel_witness"]==parent.t["kernel_witness"] ||
+            throw(ArgumentError("modular kernels differ on restart"))
+    end
+    free_files = Any[]
+    function save(i,r)
+        i<iteration.free || return
+        folder = joinpath(directory,"free_"*string(i))
+        mkdir(folder)
+        push!(free_files,_modular_write_arrays(folder,r,plan))
+    end
+    save_step = request.save_free ? save : nothing
+    stats = @timed LinkedCore.linked_modular_iterate(q,start;iteration...,observe,save_step)
+    request.save_free && (report["free_files"]=free_files)
+    report["groups"] = _equilibrium_plain(LinkedCore.linked_modular_groups(q,stats.value.result))
+    if request.offset
+        report["offset"] = _equilibrium_plain(LinkedCore.linked_modular_offset(q,stats.value.result))
+    end
     report["iteration_resources"] = _equilibrium_plain((;seconds=stats.time,bytes=stats.bytes,
         gc_seconds=stats.gctime,compile_seconds=stats.compile_time))
     isfile(card) && _linked_file_digest(card)==request.digest &&
@@ -57,8 +78,6 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         _linked_file_digest(input.study)==point.witness["study_sha256"] &&
         (isnothing(parent) || _linked_file_digest(parent.summary)==parent.digest) ||
         throw(ArgumentError("modular input changed during execution"))
-    mkpath(dirname(directory))
-    mkdir(directory)
     _modular_save!(directory,report,stats.value,plan)
     report["elapsed_seconds"] = time()-t
     report["maxrss_bytes"] = Int(Sys.maxrss())

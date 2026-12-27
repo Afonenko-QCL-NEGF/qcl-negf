@@ -1,5 +1,5 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
-    "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor")
+    "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -26,12 +26,14 @@ function _modular_request(card)
     history,prepare = get(r,"history",0),Symbol(get(r,"prepare","none"))
     steps,free = get(r,"steps",0),get(r,"free",1)
     blend,check_pairs,factor = get(r,"blend",0.5),get(r,"check_pairs",true),get(r,"seed_factor",1.)
+    save_free,offset = get(r,"save_free",false),get(r,"offset",false)
+    save_free isa Bool && offset isa Bool || throw(ArgumentError("Boolean save_free and offset required"))
     finite(v) = v isa Union{Int,Float64} && isfinite(v)
     all(x->x isa Int,(steps,free,history,phases,tails)) && phases>=1 && isodd(phases) && tails>=0 &&
         (model.representation!==:bdd_coordinates || iszero(tails)) &&
         backend in (:band,:direct) && dispersion in (:causal,:truncated) &&
-        prepare in (:none,:thermal,:damped,:charge) && (prepare===:none)==iszero(steps) &&
-        (prepare!==:thermal || iszero(shift)) && (prepare!==:charge || !iszero(shift)) &&
+        prepare in (:none,:thermal,:damped,:charge,:transfer) && (prepare===:none)==iszero(steps) &&
+        (prepare!==:thermal || iszero(shift)) && (!(prepare in (:charge,:transfer)) || !iszero(shift)) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<=history<=24 &&
         finite(blend) && 0<blend<=1 && check_pairs isa Bool && finite(factor) && factor>0 ||
         throw(ArgumentError("incompatible modular geometry, preparation or free steps"))
@@ -55,7 +57,7 @@ function _modular_request(card)
         dispersion,phases,tails,history,roughness=Symbol(cfg["roughness"]),
         lo_longitudinal=Symbol(cfg["lo_longitudinal"]),la_options,projection_tolerance=cfg["projection_limit"])
     iteration = (;prepare,steps,free,blend=Float64(blend),check_pairs)
-    return (;r,digest,base,input,model,width_meV,options,iteration)
+    return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset)
 end
 
 function _modular_admission(request,output)
@@ -71,7 +73,9 @@ function _modular_admission(request,output)
     (;p,n,s,g) = point
     max_bytes = Int(env["additional_safe_bytes"])
     plan = LinkedCore.linked_modular_plan(p,n,s,g,model;options...,max_bytes)
-    disk = 7big(plan.matrix)+8(nz+1)*ne*plan.nk+2^24+512*(ne+nz^2)+
+    copies = request.save_free ? request.iteration.free : 1
+    record = 7big(plan.matrix)+8(nz+1)*ne*plan.nk+32nz+2^16
+    disk = copies*record+plan.kernel_bytes+2^24+2048*(ne+nz^2)+
         (request.iteration.steps+request.iteration.free)*(2^15+128nz)
     disk<=typemax(Int) || throw(ArgumentError("modular files exceed address space"))
     environment = _admit_execution_resources(;memory_bytes=plan.required_bytes,disk_bytes=Int(disk),directory)
