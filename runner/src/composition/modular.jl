@@ -2,6 +2,7 @@ include("modular_input.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
 include("modular_cell.jl")
+include("modular_radial.jl")
 include("modular_fill_start.jl")
 
 export run_modular
@@ -19,6 +20,8 @@ function _modular_report(request,admission)
         operator = (;operator...,iteration.quadrature,iteration.cell_level,iteration.guard_order)
         hasproperty(iteration,:cell_rule) && (operator = (;operator...,iteration.cell_rule))
     end
+    radial = _modular_radial_options(r)
+    isnothing(radial) || (operator = (;operator...,radial...))
     return _equilibrium_plain((;schema="qcl-modular/v1",process="checked",physical_validation="pending",
         diagnostic_only=true,mode_endian="little",request=r,input_sha256=digest,base_sha256=input.digest,
         versions,source_identity=_linked_package_identity(),toolchain=_runtime_toolchain_provenance(),
@@ -37,6 +40,7 @@ function _modular_axes!(report,q,plan)
     axes = _equilibrium_plain((;op.en,op.wk,op.step,op.kT,op.nz,op.nk,op.ne,units...,
         space.geometry.links,faces_nm=report["passport"]["faces_nm"]))
     report["axes"] = axes
+    hasproperty(plan,:radial) && (report["radial_faces"]=copy(q.radial.faces))
     report["groups"] = _equilibrium_plain(q.groups)
     report["storage"] = _equilibrium_plain(storage)
     report["projector_re"] = vec(real(project))
@@ -68,14 +72,16 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
         start = LinkedCore.linked_modular_fill_start(q,start;fraction)
         report["fill_start"] = _modular_fill_witness(directory,start,fraction)
     end
-    free_files,cell_files = Any[],Any[]
+    free_files,cell_files,radial_files = Any[],Any[],Any[]
     adaptive = hasproperty(iteration,:quadrature)
+    radial = hasproperty(iteration,:radial_rule)
     function save(i,r)
         i<iteration.free || return
         folder = joinpath(directory,"free_"*string(i))
         mkdir(folder)
         push!(free_files,_modular_write_arrays(folder,r,plan))
         adaptive && push!(cell_files,_modular_write_cell(directory,basename(folder),i,r))
+        radial && push!(radial_files,_modular_write_radial(folder,i,r,plan))
     end
     save_step = request.save_free ? save : nothing
     stats = @timed LinkedCore.linked_modular_iterate(q,start;iteration...,observe,save_step)
@@ -83,6 +89,10 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     if adaptive
         push!(cell_files,_modular_write_cell(directory,"",iteration.free,stats.value.result))
         report["cell_files"] = cell_files
+    end
+    if radial
+        push!(radial_files,_modular_write_radial(directory,iteration.free,stats.value.result,plan))
+        report["radial_files"] = radial_files
     end
     report["groups"] = _equilibrium_plain(LinkedCore.linked_modular_groups(q,stats.value.result))
     if request.offset
@@ -118,6 +128,9 @@ end
 При `quadrature = "adaptive"` контроль центров, фазы и две контурные
 массы хранятся вместе с ячеечными средними. Параметры `cell_level`,
 `cell_rule` и `guard_order` входят в оператор и сохраняются при рестарте.
+При `radial_rule = "gauss"` или `"rational"` на центрах энергии два
+прямых расчёта и правила по площади кольца входят в ту же опись.
+Менять `radial_order`, `radial_nodes` или `radial_rank` при рестарте нельзя.
 """
 function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
         restart=nothing,from=:fresh,observe=identity)

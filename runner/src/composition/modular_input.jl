@@ -1,6 +1,7 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule")
+    "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule",
+    "radial_rule","radial_order","radial_nodes","radial_rank")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -16,7 +17,7 @@ function _modular_request(card)
         get(r,"base",nothing) isa String && !isempty(r["base"]) && !isabspath(r["base"]) &&
         get(r,"model",nothing) isa String && get(r,"shift",nothing) isa Int ||
         throw(ArgumentError("expected modular input, relative base, model and integer shift"))
-    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature","cell_rule")
+    for name in ("backend","dispersion","representation","prepare","accelerator","quadrature","cell_rule","radial_rule")
         get(r,name,"") isa String || throw(ArgumentError("expected a string for $name"))
     end
     rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
@@ -45,6 +46,12 @@ function _modular_request(card)
             throw(ArgumentError("adaptive needs causal dispersion, level 2:8, guard 2:64, none or diagonal, no Newton or centre-only diagnostics"))
     elseif quadrature!==:centres || haskey(r,"cell_level") || haskey(r,"guard_order") || haskey(r,"cell_rule")
         throw(ArgumentError("unknown quadrature or cell options on centre grid"))
+    end
+    radial = _modular_radial_options(r)
+    if !isnothing(radial)
+        quadrature===:centres && accelerator===:none && prepare!==:transfer_newton &&
+            !offset && iszero(mass_order) ||
+            throw(ArgumentError("radial comparison needs full centre solutions without Newton, offset or post hoc masses"))
     end
     finite(v) = v isa Union{Int,Float64} && isfinite(v)
     if haskey(r,"start_fraction")
@@ -92,6 +99,7 @@ function _modular_request(card)
         iteration = (;iteration...,quadrature,cell_level,guard_order)
         haskey(r,"cell_rule") && (iteration = (;iteration...,cell_rule))
     end
+    isnothing(radial) || (iteration = (;iteration...,radial...))
     return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order)
 end
 
@@ -125,6 +133,18 @@ function _modular_admission(request,output)
         memory += cell.extra_bytes+3logs
         memory<=typemax(Int) || throw(ArgumentError("adaptive plan exceeds address space"))
         plan = (;plan...,cell,required_bytes=Int(memory))
+    end
+    if hasproperty(request.iteration,:radial_rule)
+        (;steps,free) = request.iteration
+        radial = LinkedCore.linked_modular_radial_plan(plan.nz,plan.ne,plan.nk,plan.modes,
+            plan.periods,plan.shift;_modular_radial_options(request.r)...)
+        # На каждом сохранённом шаге исходные радиусы и удвоенный
+        # прямой порядок. Опись панелей и полюсов входит в оба TOML.
+        logs = copies*big(plan.nk)*(2^14+1024big(radial.max_real))+(steps+free)*2^14
+        disk += 2copies*record+2logs
+        memory += radial.extra_bytes+3logs
+        memory<=typemax(Int) || throw(ArgumentError("radial plan exceeds address space"))
+        plan = (;plan...,radial,required_bytes=Int(memory))
     end
     if request.mass_order>0
         # Ограничиваем панели до уточнения радиуса по фактическим n,p.
