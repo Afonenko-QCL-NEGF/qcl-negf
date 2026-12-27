@@ -179,10 +179,15 @@ def _saved_free(root, t, *, parent=False, kernels=None):
 
 
 def _mass(root, t, files):
-    order = t.get("request", {}).get("mass_order", 0)
-    _require(type(order) is int and (order == 0 or (2 <= order <= 64 and t["shift"] == 0))
+    request = t.get("request", {})
+    order = request.get("mass_order", 0)
+    _require(type(order) is int and (order == 0 or 2 <= order <= 64)
              and (order > 0) == ("mass" in t), "modular mass order")
     if order:
+        if t["shift"]:
+            from .modular_field_mass import verify_field_mass
+
+            return verify_field_mass(root, t, files)
         from .modular_mass import verify_mass
 
         return verify_mass(root, t, files)
@@ -248,6 +253,7 @@ def _read(card, root, prior, *, green=False, offset=False):
     kernels = read_kernels(root, t) if "kernel_witness" in t else None
     earlier = _saved_free(root, t, kernels=kernels)
     result = replay(t, files)
+    result["diagnostic_failures"].extend(steps.get("newton", {}).get("diagnostic_failures", []))
     mass = _mass(root, t, files)
     if mass is not None:
         result["mass_replay"] = mass

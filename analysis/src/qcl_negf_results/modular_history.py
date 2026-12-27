@@ -98,17 +98,20 @@ def _controls(t, mode, steps, free):
 
 def history(t, files):
     """Сверить журнал с последним сохранённым выходом, включая счётчик удачных шагов."""
-    if not (_HISTORY | {"restart_mode", "iteration", "free_files"}) & t.keys():
+    if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton"}) & t.keys():
         return dict(status="unavailable")
     _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")
     request, prep, checks = t["request"], t["preparation"], t["checks"]
     mode, steps, free = request.get("prepare", "none"), request.get("steps", 0), request.get("free", 1)
+    assisted = mode == "transfer_newton"
+    _require(assisted == ("newton" in t), "modular Newton presence")
     _require(("previous_sha256" in t) == ("restart_mode" in t)
              and t.get("restart_mode", "fresh") in ("fresh", "used")
              and ("restart_mode" not in request or request["restart_mode"] == t.get("restart_mode")),
              "modular restart mode")
     _require(type(steps) is int and type(free) is int and 0 <= steps <= 1049 and 1 <= free <= 1050-steps
-             and mode in ("none", "thermal", "charge", "transfer", "damped") and (mode == "none") == (steps == 0)
+             and mode in ("none", "thermal", "charge", "transfer", "damped", "transfer_newton")
+             and (mode == "none") == (steps == 0)
              and (mode != "thermal" or not t["shift"]) and (mode not in ("charge", "transfer") or t["shift"] != 0)
              and type(prep) is list and len(prep) <= steps and bool(prep) == bool(steps)
              and type(checks) is list and len(checks) == free, "modular history plan")
@@ -117,16 +120,27 @@ def history(t, files):
     _require(type(save) is bool and save == ("free_files" in t) and
              (not save or (isinstance(t["free_files"], list) and len(t["free_files"]) == free-1)),
              "modular free file count")
+    prep_mode, prep_limit = mode, steps
+    if assisted:
+        from .modular_newton import WARMUP, verify_newton
+
+        prep_mode, prep_limit = "transfer", min(WARMUP, steps)
+        _require(len(prep) <= prep_limit and {"steps", "tail", "groups", "iteration"} <= t.keys(),
+                 "modular Newton history")
     for i, row in enumerate(prep, 1):
-        m = _row(row, i, mode)
+        m = _row(row, i, prep_mode)
         _require(isinstance(row["mixing"], dict) and
                  ((mode == "thermal" and i < len(prep)) or identical(row["mu"], t["mu"])),
                  "modular preparation mu or mixing")
         ready = max(m["wn"], m["wp"], m["width"], m["dU"], m["rP"], abs(m["I"]-1.), m.get("dmu", 0.)) <= 1e-11
-        _require((i == len(prep)) == (ready or i == steps), "modular preparation stop")
+        _require((i == len(prep)) == (ready or i == prep_limit), "modular preparation stop")
 
+    prepared = len(prep)
+    if assisted:
+        newton = verify_newton(t)
+        prepared += newton["calls"]
     tail = 0
-    for i, row in enumerate(checks, len(prep)+1):
+    for i, row in enumerate(checks, prepared+1):
         m = _row(row, i, "free")
         metric_header(m)
         _require(identical(row["mu"], t["mu"]), "modular free mu")
@@ -142,5 +156,8 @@ def history(t, files):
              "modular free final output")
     _require(identical(t.get("tail", tail), tail) and identical(t.get("steps", i), i),
              "modular history totals")
-    return dict(status="checked", prepare=mode, prepared=len(prep), free=free, tail=tail,
-                last_failures=last["failures"], matrix_steps_checked=1)
+    report = dict(status="checked", prepare=mode, prepared=prepared, free=free, tail=tail,
+                  last_failures=last["failures"], matrix_steps_checked=1)
+    if assisted:
+        report["newton"] = newton
+    return report
