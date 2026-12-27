@@ -107,6 +107,7 @@ end
         for card in (zero_card,other,
                 modular_card(root,"thermal";prepare="thermal",steps=1,backend="direct"),
                 modular_card(root,"charge";shift=1,prepare="charge",steps=1,history=2),
+                modular_card(root,"compact";shift=-1,prepare="transfer",steps=2,accelerator="diagonal"),
                 modular_card(root,"negative";shift=-1,prepare="damped",steps=1))
             plan = R.run_modular(card,unused;check=true)
             @test plan["process"]=="checked"
@@ -114,6 +115,8 @@ end
             @test !ispath(unused)
         end
         for bad in ((;schema="wrong"),(;model="M11"),(;shift=true),(;shift=49),
+                (;accelerator=true),(;accelerator="other"),(;accelerator="diagonal",model="M10"),
+                (;accelerator="diagonal",model="M2"),(;accelerator="diagonal",backend="direct"),
                 (;steps=1),(;save_free="yes"),(;offset=1),(;prepare="transfer",steps=1),(;free=0),(;free=1051),(;prepare="thermal",steps=1050),
                 (;prepare="charge",steps=1),(;prepare="thermal",steps=1,shift=1),
                 (;prepare="other",steps=1),(;history=-1),(;history=25),(;backend="other"),

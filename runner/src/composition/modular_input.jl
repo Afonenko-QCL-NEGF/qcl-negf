@@ -1,5 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
-    "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset")
+    "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
+    "accelerator")
 
 function _modular_request(card)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
@@ -15,7 +16,7 @@ function _modular_request(card)
         get(r,"base",nothing) isa String && !isempty(r["base"]) && !isabspath(r["base"]) &&
         get(r,"model",nothing) isa String && get(r,"shift",nothing) isa Int ||
         throw(ArgumentError("expected modular input, relative base, model and integer shift"))
-    for name in ("backend","dispersion","representation","prepare")
+    for name in ("backend","dispersion","representation","prepare","accelerator")
         get(r,name,"") isa String || throw(ArgumentError("expected a string for $name"))
     end
     rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
@@ -24,6 +25,7 @@ function _modular_request(card)
     phases,tails = get(r,"phases",17),get(r,"tails",model.representation===:bdd_coordinates ? 0 : 1)
     backend,dispersion = Symbol(get(r,"backend","band")),Symbol(get(r,"dispersion","causal"))
     history,prepare = get(r,"history",0),Symbol(get(r,"prepare","none"))
+    accelerator = Symbol(get(r,"accelerator","none"))
     steps,free = get(r,"steps",0),get(r,"free",1)
     blend,check_pairs,factor = get(r,"blend",0.5),get(r,"check_pairs",true),get(r,"seed_factor",1.)
     save_free,offset = get(r,"save_free",false),get(r,"offset",false)
@@ -32,6 +34,8 @@ function _modular_request(card)
     all(x->x isa Int,(steps,free,history,phases,tails)) && phases>=1 && isodd(phases) && tails>=0 &&
         (model.representation!==:bdd_coordinates || iszero(tails)) &&
         backend in (:band,:direct) && dispersion in (:causal,:truncated) &&
+        (accelerator===:none || (accelerator===:diagonal && backend===:band &&
+            model.representation===:bdd_coordinates && model.covariance===:D)) &&
         prepare in (:none,:thermal,:damped,:charge,:transfer) && (prepare===:none)==iszero(steps) &&
         (prepare!==:thermal || iszero(shift)) && (!(prepare in (:charge,:transfer)) || !iszero(shift)) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<=history<=24 &&
@@ -57,6 +61,7 @@ function _modular_request(card)
         dispersion,phases,tails,history,roughness=Symbol(cfg["roughness"]),
         lo_longitudinal=Symbol(cfg["lo_longitudinal"]),la_options,projection_tolerance=cfg["projection_limit"])
     iteration = (;prepare,steps,free,blend=Float64(blend),check_pairs)
+    haskey(r,"accelerator") && (iteration = (;iteration...,accelerator))
     return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset)
 end
 
