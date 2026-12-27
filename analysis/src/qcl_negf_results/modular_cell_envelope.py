@@ -98,7 +98,7 @@ def _real_moments(nodes, weights, centre, mean, m1, m2, lo, hi):
 
 
 def _rules(info):
-    p = info["panels"]
+    p = info["refinement"]["decision"] if "refinement" in info else info["panels"]
     rules = panel_rules(p["bounds"], p["orders"], info["level"])
     nodes, weights = info["nodes"], info["weights"]
     _require(len(nodes) == len(weights) == len(rules.high) and all(type(x) is float for x in nodes+weights),

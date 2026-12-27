@@ -101,7 +101,7 @@ def _weighted(cell, rows, weights):
 
 
 def _panel_means(cell, report):
-    p = cell["panels"]
+    p = cell["refinement"]["decision"] if "refinement" in cell else cell["panels"]
     rules = panel_rules(p["bounds"], p["orders"], cell["level"])
     rows = cell["rows"]
     low = _weighted(cell, [rows[i] for i in rules.low_index], (w for _, w in rules.low))

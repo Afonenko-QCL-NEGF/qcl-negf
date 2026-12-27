@@ -320,14 +320,18 @@ def _compare_points(saved, fresh, seen, changes, rounding, key):
     changes.append(key)
 
 
-def _compare(t, low, high, moments, panels):
+def _compare(t, low, high, moments, panels, retained):
     scale, h, capacity, level = _validate(t, low, high, moments)
     rules = verify_panels(panels, t["axes"], level)
     saved = panels["summary"]
     watch = {(c["e"], c["k"]) for c in saved["top"]+panels["chosen"]}
+    if retained is not None:
+        watch.update((c["e"], c["k"]) for c in retained)
     fresh, points, seen, rounding = _replay(low, high, moments, scale, h, capacity, watch)
     changes = _compare_summary(saved, fresh, rounding, high.shape[0])
     _compare_points(saved["top"], fresh["top"], seen, changes, rounding, "top")
+    if retained is not None:
+        _compare_points(retained, points, seen, changes, rounding, "retained_points")
     bounds, orders, ids, omitted = panel_layout(points, level)
     chosen = [points[i] for i in ids]
     _compare_points(panels["chosen"], chosen, seen, changes, rounding, "chosen")
@@ -361,14 +365,16 @@ def _compare(t, low, high, moments, panels):
         limit.append("omitted")
     verified = not changes and not rounding["cells"] and not sensitive
     reported = {key: saved[key] if key in saved else panels["reason" if key == "panel_reason" else key]
-                for key in changes}
+                for key in changes if key != "retained_points"}
+    if "retained_points" in changes:
+        reported["retained_points"] = len(retained)
     return dict(verification=verified, reason="reproduced" if verified else "rounding_sensitive",
                 coverage_verified=False, limits=limit, differences=changes, reported=reported, rounding=rounding,
                 summary=fresh, chosen=chosen, bounds=bounds, orders=orders, omitted=len(omitted),
                 unresolved=unresolved, panel_reason=reason)
 
 
-def verify_candidates(t, low, high, moments, panels):
+def verify_candidates(t, low, high, moments, panels, *, retained=None):
     """Воспроизвести отбор и проверить реально переданную опору одного полного шага.
 
     verification относится к воспроизведению выбора, coverage_verified всегда
@@ -381,6 +387,6 @@ def verify_candidates(t, low, high, moments, panels):
     """
     try:
         with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
-            return _compare(t, low, high, moments, panels)
+            return _compare(t, low, high, moments, panels, retained)
     except (KeyError, AttributeError, IndexError, TypeError, ArithmeticError, np.linalg.LinAlgError) as exc:
         raise ValueError(f"invalid modular cell candidate {exc}") from exc

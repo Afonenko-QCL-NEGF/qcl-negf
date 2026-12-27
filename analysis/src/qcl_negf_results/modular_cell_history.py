@@ -127,8 +127,14 @@ def _history(cell, compact, limit, order, *, axes=None):
             count = rules.max_real
             if panels["summary"]["status"] or panels["reason"] != "planned":
                 failed.append("panel_resolution")
+            if "refinement" in cell:
+                from .modular_cell_refinement import pilot_history
+
+                rules = pilot_history(cell, axes)
             if "support" in cell:
                 failed.extend(verify_support_history(cell, axes, rules))
+            if "refinement" in cell and cell["refinement"]["decision"]["action"] in ("invalid", "blocked"):
+                failed.append("pilot_resolution")
         _require(identical(entry["level"], j) and identical(entry["count"], count), "modular cell level count")
         _require(identical(entry["failures"], failed), "modular cell level failures")
         _require((j == level) == (not failed or j == limit), "modular cell stopping level")
@@ -182,7 +188,8 @@ def _nodes(row, cell, operator, rules):
              and all(type(v) is float and v > 0 for v in w) and abs(math.fsum(w)-1.) < 2.e-13
              and (rules is not None or x[len(x)//2] == 0.) and _nonnegative(cell["roundoff"]), "modular cell rule")
     if rules is not None:
-        check_panel_measure(cell["panels"], rule, x, w)
+        panels = cell["refinement"]["decision"] if "refinement" in cell else cell["panels"]
+        check_panel_measure(panels, rule, x, w)
     energy = cell["energy"]
     _fields(energy, {"balance", "powers", "pair_error", "channel_gap"}, "energy fields")
     channels = set(energy["powers"])
@@ -241,8 +248,10 @@ def verify_cell_history(operator, row, *, free, compact):
         cell = row["cell"]
         expected = _WITNESS | _FREE if free else _WITNESS
         if "cell_support" in operator:
-            _require(resonance and operator["cell_support"] == "audit", "modular cell support option")
+            _require(resonance and operator["cell_support"] in ("audit", "refine"), "modular cell support option")
             expected = expected | {"support"}
+            if operator["cell_support"] == "refine":
+                expected = expected | {"refinement"}
         _fields(cell, expected | {"panels"} if resonance else expected, "witness fields")
         axes = None
         if "cell_moments" in operator:

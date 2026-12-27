@@ -13,7 +13,7 @@ from .modular_cell_consistency import verify_cell_centre
 from .modular_cell_mass import count_weak_cells, verify_cell_mass
 from .modular_cell_moments import _EDGES, _MATRICES, verify_moments
 from .modular_cell_panels import candidate_plan
-from .modular_cell_support import EXTREMA, read_extrema, support_budget, support_failures, support_mode
+from .modular_cell_support import EXTREMA, pilot_disk, read_extrema, support_budget, support_failures, support_mode
 from .modular_observables import _change, metric_header, projector, replay
 from .modular_scatter import scatter
 
@@ -77,7 +77,15 @@ def verify_cell_plan(t):
         support = 64*(z+1)*e*k+2**20
         logs += (t["iteration"]["steps"]+count)*2**14
         extra += support
-        cell.update(cell_support="audit", support_bytes=support, extra_bytes=extra)
+        cell.update(cell_support=op["cell_support"], support_bytes=support, extra_bytes=extra)
+        if op["cell_support"] == "refine":
+            nodes = (1 << (level-1))-1
+            pilot = 16*(z+1)*e*k*nodes+256*cell["candidate_capacity"]+2**21
+            logs += (t["iteration"]["steps"]+count)*(2**14+512*nodes)
+            extra += pilot
+            cell.update(pilot_nodes=nodes, pilot_bytes=pilot, extra_bytes=extra)
+            _require(identical(plan["cell"], cell), "modular cell pilot plan")
+            disk += pilot_disk(t)
         support_budget(t, extra, logs)
     _require(identical(plan["cell"], cell)
              and env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra+3*logs,
@@ -153,6 +161,7 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
         _require(not resonance and "cell_files" not in t and not area.exists() and not area.is_symlink(),
                  "modular unexpected cell data")
         return None
+    refine = t["operator"].get("cell_support") == "refine"
     centre = area/"centres"
     expected = {"low.bin", "high.bin", "centres"}
     fields = {"step", "mode_files", "metrics", "channels", "window", "low", "high"}
@@ -163,6 +172,9 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     if audit:
         expected.update(key+".bin" for key in EXTREMA)
         fields.add("support")
+    if refine:
+        fields.add("pilot")
+        expected.update(("pilot_candidates.bin", "pilot_values.bin"))
     _require(area.is_dir() and not area.is_symlink() and centre.is_dir() and not centre.is_symlink()
              and {p.name for p in area.iterdir()} == expected,
              "modular cell directory")
@@ -186,7 +198,8 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
     row = t["checks"][i-1]
     verify_cell_centre(t, row, direct, record)
     info = row["cell"]
-    _require(audit == ("support" in info), "modular cell support witness")
+    _require(audit == ("support" in info) and refine == ("refinement" in info),
+             "modular cell support witness")
     moments = None
     _require(resonance == ("panels" in info) and (not resonance or "moments" in record),
              "modular cell panel witness")
@@ -196,10 +209,15 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
         moments = {name: _mass_file(area, name, meta, t["axes"]) for name, meta in saved.items()}
         checked = verify_moments(t, files, low, high, moments, info["history"][-1]["moments"],
                                  rows=info["rows"], direct=direct)
+    retained = None
+    if refine:
+        from .modular_cell_refinement import verify_pilot
+
+        pilot, retained = verify_pilot(t, area, record["pilot"], low, high, moments, direct, info)
     if resonance:
         from .modular_cell_candidates import verify_candidates
 
-        candidates = verify_candidates(t, low, high, moments, info["panels"])
+        candidates = verify_candidates(t, low, high, moments, info["panels"], retained=retained)
     if audit:
         from .modular_cell_envelope import verify_cell_envelope
 
@@ -209,7 +227,11 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
                  "modular cell support verification")
         failed = support_failures(info["support"])
         if parent:
-            return dict(step=i, verification=support["verification"], support_failures=failed, coverage_verified=False)
+            parent_check = {"step": i, "verification": support["verification"], "support_failures": failed,
+                            "coverage_verified": False}
+            if refine:
+                parent_check["pilot_verified"] = pilot["verification"] and candidates["verification"]
+            return parent_check
     if parent:
         return None
     _require(kernels is not None, "modular cell kernel witness")
@@ -242,6 +264,8 @@ def verify_cells(root, t, files, i, read_arrays, *, kernels=None, green=False, p
         result["candidates"] = candidates
     if audit:
         result.update(support=support, support_failures=failed, checked_arrays=result["checked_arrays"]+len(arrays))
+    if refine:
+        result.update(refinement=pilot, checked_arrays=result["checked_arrays"]+2)
     if green:
         from .modular_cell_contour import verify_cell_contour
         from .modular_cell_green import verify_cell_green, verify_cell_green_groups

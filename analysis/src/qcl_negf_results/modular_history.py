@@ -138,9 +138,9 @@ def _controls(t, mode, steps, free):
             _require(req["cell_moments"] is True, "modular cell moments")
             cell["cell_moments"] = True
         if "cell_support" in req:
-            _require(req["cell_support"] == "audit" and cell.get("cell_rule") == "resonance",
+            _require(req["cell_support"] in ("audit", "refine") and cell.get("cell_rule") == "resonance",
                      "modular cell support option")
-            cell["cell_support"] = "audit"
+            cell["cell_support"] = req["cell_support"]
         iteration.update(cell)
     else:
         _require(req.get("quadrature", "centres") == "centres"

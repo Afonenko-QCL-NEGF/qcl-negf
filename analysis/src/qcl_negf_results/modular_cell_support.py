@@ -16,7 +16,7 @@ _PEAK = {"e", "k", "component", "flag", "value", "uncertainty", "lower"}
 
 
 def support_mode(t):
-    """Только явный audit на панелях. У прежних записей нет новых маркеров."""
+    """Явный выбор audit или refine на панелях. У прежних записей нет новых маркеров."""
     req, it, op, plan, storage = (t.get(k, {}) for k in ("request", "iteration", "operator", "plan", "storage"))
     cell = plan.get("cell", {})
     enabled = "cell_support" in req
@@ -26,11 +26,15 @@ def support_mode(t):
              and ("cell_support" in cell) == ("support_bytes" in cell) == enabled and "support" not in cell,
              "modular cell support markers")
     if enabled:
-        _require(cell["cell_support"] == "audit" and all(
-            obj["cell_support"] == "audit" and obj.get("quadrature") == "adaptive"
+        _require(cell["cell_support"] in ("audit", "refine") and all(
+            obj["cell_support"] == cell["cell_support"] and obj.get("quadrature") == "adaptive"
             and obj.get("cell_rule") == "resonance" and obj.get("cell_moments") is True
             and type(obj.get("cell_level")) is int and 5 <= obj["cell_level"] <= 8 for obj in (req, it, op)),
             "modular cell support controls")
+    refine = enabled and cell["cell_support"] == "refine"
+    _require(("pilot_nodes" in cell) == ("pilot_bytes" in cell) == refine
+             and not any({"pilot_nodes", "pilot_bytes", "refinement", "pilot"}.intersection(obj)
+                         for obj in (t, plan, storage, req, it, op)), "modular cell pilot markers")
     return enabled
 
 
@@ -93,6 +97,11 @@ def _base_cost(t):
              "modular cell support kernel budget")
 
 
+def pilot_disk(t):
+    cell, a = t["plan"]["cell"], t["axes"]
+    return 8*(a["nz"]+1)*a["ne"]*a["nk"]*cell["pilot_nodes"]+48*cell["candidate_capacity"]+2**14
+
+
 def support_budget(t, extra, logs):
     """Сверить стоимость отдельного контроля, журнала и всего сохранённого шага."""
     p, storage, cfg, env = (t[k] for k in ("plan", "storage", "configuration", "environment"))
@@ -120,6 +129,8 @@ def support_budget(t, extra, logs):
     planned = base+more+extra+3*logs
     record = 7*matrix+8*(z+1)*e*k+32*z+2**16
     saved = record+2*matrix+8*matrix+16*e*k+2**14+32*(z+1)*e*k+2**14
+    if req["cell_support"] == "refine":
+        saved += pilot_disk(t)
     disk = _point_disk(t, None)+copies*saved+2*logs
     disk += window.get("disk_bytes", 0)+2*mixing.get("log_bytes", 0)
     fill = 2*matrix+8*z if "start_fraction" in req else 0
@@ -150,7 +161,7 @@ def read_extrema(area, records, axes):
 
 def _interval(info, rules, combined, left, right):
     """В журнале нужен один из смежных интервалов, включая оба краевых."""
-    bounds = info["panels"]["bounds"]
+    bounds = (info["refinement"]["decision"] if "refinement" in info else info["panels"])["bounds"]
 
     def tolerance(x):
         if x == 0. or abs(x) == .5:

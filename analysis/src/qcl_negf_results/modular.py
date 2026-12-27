@@ -199,6 +199,8 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
                 result["diagnostic_failures"].extend(cells["gates"])
                 if "support" in cells and not cells["support"]["verification"]:
                     result["diagnostic_failures"].append("support_rounding")
+                if "refinement" in cells and not cells["refinement"]["verification"]:
+                    result["diagnostic_failures"].append("pilot_rounding")
             if kernels is not None:
                 tested = scatter(point, files, kernels, final=False)
                 result["fresh_relative"] = tested["fresh_relative"]
@@ -394,6 +396,13 @@ def _read(card, root, prior, *, green=False, offset=False):
             if not cells["support"]["verification"] or any(
                     not item["cell_replay"]["support"]["verification"] for item in earlier):
                 result["diagnostic_failures"].append("support_rounding")
+        if "refinement" in cells:
+            result["unverified"].append("pilot_phase_responses")
+            if t["preparation"] or len(t["cell_files"]) < steps["free"]:
+                result["unverified"].append("pilot_selection_unsaved")
+            if not cells["refinement"]["verification"] or any(
+                    not item["cell_replay"]["refinement"]["verification"] for item in earlier):
+                result["diagnostic_failures"].append("pilot_rounding")
     if "external_used" in t:
         external = t["external_used"]
         _require(prior is None and not steps["prepared"] and steps["free"] == 1
@@ -456,6 +465,8 @@ def _read(card, root, prior, *, green=False, offset=False):
             result["unverified"].append("parent_phase_power_unverified")
         if any(not item["verification"] for item in restart.get("parent_support", ())):
             result["diagnostic_failures"].append("parent_support_rounding")
+        if any(not item.get("pilot_verified", True) for item in restart.get("parent_support", ())):
+            result["unverified"].append("parent_pilot_reproduction")
         for key in ("parent_fill_start", "parent_group_start", "parent_phase_start"):
             if key in restart:
                 result["unverified"].append(key+"_source")
