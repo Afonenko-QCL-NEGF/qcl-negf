@@ -1,6 +1,7 @@
 """Два выбора LA на переносе, фактической паре и средних по подъячеечной фазе."""
 from copy import deepcopy
 import json
+import math
 import shutil
 import tomllib
 
@@ -195,7 +196,7 @@ def test_shared_green_checked_only_on_correct_measure(original, monkeypatch):
 
 @pytest.mark.parametrize("part", [
     "held", "within_inherited", "exchange_integrated", "exchange_actual", "sources", "within",
-    "version", "memory", "disk", "current", "sign", "old_pair", "held_G", "held_n", "held_p", "held_power"])
+    "version", "memory", "disk", "current", "current_down", "sign", "old_pair", "held_G", "held_n", "held_p", "held_power"])
 def test_joint_anchor_substitution_is_rejected(original, tmp_path, part):
     root, old = original
     t = deepcopy(old)
@@ -212,8 +213,15 @@ def test_joint_anchor_substitution_is_rejected(original, tmp_path, part):
         t["plan"]["joint_la"]["version"] = True
     elif part in ("disk", "memory"):
         t["environment"]["required_"+part+"_bytes"] -= 1
-    elif part == "current":
-        info["within_inherited"]["current"] += 1.e-13
+    elif part in ("current", "current_down"):
+        # При токе порядка 1400 прибавление 1e-13 округляется к исходному значению.
+        x = info["within_inherited"]["current"]
+        y = math.nextafter(x, math.inf if part == "current" else -math.inf)
+        assert x == info["within"]["current"] and y != x and y > 0.
+        info["within_inherited"]["current"] = y
+        with pytest.raises(ValueError, match="within common observables"):
+            _check(root, t, parent=True)
+        return
     elif part == "sign":
         info["within_inherited"]["number"] *= -1.
         info["within"]["number"] *= -1.
