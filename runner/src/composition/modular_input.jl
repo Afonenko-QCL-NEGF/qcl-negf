@@ -37,8 +37,9 @@ function _modular_request(card)
     all(x->x isa Int,(steps,free,history,phases,tails)) && phases>=1 && isodd(phases) && tails>=0 &&
         (model.representation!==:bdd_coordinates || iszero(tails)) &&
         backend in (:band,:direct) && dispersion in (:causal,:truncated) &&
-        (accelerator===:none || (accelerator===:diagonal && backend===:band &&
-            model.representation===:bdd_coordinates && model.covariance===:D)) &&
+        (accelerator===:none || (backend===:band && model.representation===:bdd_coordinates &&
+            ((accelerator===:diagonal && model.covariance===:D) ||
+             (accelerator===:block && model.covariance===:full)))) &&
         prepare in (:none,:thermal,:damped,:charge,:transfer) && (prepare===:none)==iszero(steps) &&
         (prepare!==:thermal || iszero(shift)) && (!(prepare in (:charge,:transfer)) || !iszero(shift)) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<=history<=24 &&

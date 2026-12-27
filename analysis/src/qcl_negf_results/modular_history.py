@@ -67,8 +67,9 @@ def _controls(t, mode, steps, free):
     iteration = dict(prepare=mode, steps=steps, free=free, blend=float(blend), check_pairs=pairs)
     if "accelerator" in req:
         accel = req["accelerator"]
-        _require(accel == "none" or (accel == "diagonal" and coord and t["model"]["covariance"] == "D"
-                 and req.get("backend", "band") == "band"), "modular accelerator")
+        allowed = "diagonal" if t["model"]["covariance"] == "D" else "block"
+        _require(accel == "none" or (accel == allowed and coord and req.get("backend", "band") == "band"),
+                 "modular accelerator")
         iteration["accelerator"] = accel
     _require("iteration" not in t or identical(t["iteration"], iteration), "modular iteration")
     phases, tails = req.get("phases", 17), req.get("tails", 0 if coord else 1)
