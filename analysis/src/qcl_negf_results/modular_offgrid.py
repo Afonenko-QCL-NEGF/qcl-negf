@@ -9,7 +9,7 @@ from .equilibrium import _EPS, _require, _same
 from .equilibrium_bdd_chain import _fermi
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _MATRIX, _gap
-from .modular_resolved_la import check_rebuilt, resolved_la, resolved_shifts, verify_resolved_plan
+from .modular_resolved_la import check_rebuilt, paired_la, resolved_la, resolved_shifts, verify_resolved_plan
 
 _MARKERS = {"offgrid", "offgrid_files", "offgrid_controls", "offgrid_resources"}
 
@@ -54,6 +54,8 @@ def _controls(t, s):
              and not {"mass", "newton", "offset", "radial_files", "cell_files"}.intersection(t),
              "modular offgrid operator or controls")
     names = {"centres", "transfer", "rebuilt"} if resolved_la(t) else {"centres", "transfer"}
+    if paired_la(t):
+        names.add("retained")
     _require(_MARKERS <= t.keys() and t["offgrid_files"].keys() == t["offgrid_controls"].keys()
              == names, "modular offgrid references")
 
@@ -313,7 +315,7 @@ def _sources(t, files, centres, transfer, coarse):
                 centre_green_relative=peak, centre_index_base=1)
 
 
-def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None):
+def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None, retained=None):
     """Проверить последний вход и исходную меру на уже прочитанных комплектах.
 
     SHA, размер и конечность файлов проверяются общим читателем. Сравнение
@@ -322,6 +324,7 @@ def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None):
     try:
         s = offgrid_factor(t)
         _require(resolved_la(t) == (rebuilt is not None), "modular offgrid rebuilt presence")
+        _require(paired_la(t) == (retained is not None), "modular offgrid retained presence")
         if s == 1:
             _require(centres is None and transfer is None, "unexpected modular offgrid controls")
             return None
@@ -332,6 +335,8 @@ def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None):
             _resources(t, coarse)
             if rebuilt is not None:
                 check_rebuilt(t, transfer, rebuilt)
+            if retained is not None:
+                check_rebuilt(t, retained, files, actual=True)
             replay = _sources(t, files, centres, transfer, coarse)
             saved = t["offgrid"]["dispersion"]
             _require(type(saved) is float and 0. <= saved < math.inf, "modular offgrid dispersion")

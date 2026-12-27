@@ -10,7 +10,7 @@ from .equilibrium import _require
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
 from .modular_observables import metric_header, replay
 from .modular_offgrid import offgrid_factor, verify_offgrid
-from .modular_resolved_la import read_inherited, resolved_la
+from .modular_resolved_la import paired_la, read_inherited, resolved_la
 from .modular_scatter import scatter
 
 
@@ -83,11 +83,33 @@ def _read_point(point, data, kernels, factor, green):
     return record
 
 
-def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, parent=False):
+def _actual(report, measured):
+    """Два пути из унаследованного Y к уточнённому X. Мощности со знаком."""
+    la = report["la_sampling"]
+    before_y, after_y, before_x = (report[key+"_replay"] for key in ("transfer", "rebuilt", "retained"))
+    after_x = measured["channels"]["acoustic"]
+    for source, key, prefix in (("la_power_W_cm2", after_x, ""), ("la_pair_power_W_cm2", after_x["pairs"], "pair_")):
+        old_y, new_y, old_x, new_x = before_y[source], after_y[source], before_x[source], key["power"]
+        shifts = dict(exchange=new_y-old_y, sources=new_x-new_y, sources_inherited=old_x-old_y,
+                      exchange_actual=new_x-old_x)
+        _require(all(math.isfinite(v) for v in shifts.values()), "modular LA power differences")
+        for name, value in shifts.items():
+            la[prefix+name+"_W_cm2"] = value
+        # Насколько эффект одной замены LA отличается на X и Y. Замыкание
+        # двух путей — тождество, оно само не подтверждает точность LA.
+        la[prefix+"interaction_W_cm2"] = math.fsum((shifts["exchange_actual"], -shifts["exchange"]))
+        la[prefix+"path_error_W_cm2"] = math.fsum((shifts["exchange"], shifts["sources"],
+                                                   -shifts["sources_inherited"], -shifts["exchange_actual"]))
+
+
+def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, parent=False, final_scatter=None):
     """Проверить опоры последнего шага и раздельные погрешности."""
     area = root/"offgrid"
     s = offgrid_factor(t)
     resolved = resolved_la(t)
+    paired = paired_la(t)
+    raw = root/"la_pairs"
+    _require(paired or (not raw.exists() and not raw.is_symlink()), "unexpected modular LA pairs directory")
     inherited = root/"inherited"
     _require(resolved or (not inherited.exists() and not inherited.is_symlink()),
              "unexpected modular LA inherited directory")
@@ -97,12 +119,16 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
                  "unexpected modular offgrid directory or evidence")
         return None
     names = {"centres", "transfer", "rebuilt"} if resolved else {"centres", "transfer"}
+    if paired:
+        names.add("retained")
     _require(area.is_dir() and not area.is_symlink() and {p.name for p in area.iterdir()} == names
              and t["offgrid_files"].keys() == t["offgrid_controls"].keys() == names,
              "modular offgrid directory")
     fields = {"sources", "integral", "dispersion"}
     if resolved:
         fields.add("exchange")
+    if paired:
+        fields.update(("exchange_actual", "sources_inherited"))
     _require(t["offgrid"].keys() == fields, "modular offgrid report")
     resources = t["offgrid_resources"]
     _require(resources.keys() == {"seconds", "bytes", "compile_seconds", "gc_seconds"}
@@ -122,6 +148,9 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
     comparisons = [("integral", "centres", "transfer", s)]
     if resolved:
         comparisons.append(("exchange", "transfer", "rebuilt", 1))
+    if paired:
+        comparisons.extend((("exchange_actual", "retained", "result", 1),
+                            ("sources_inherited", "transfer", "retained", 1)))
     comparisons.append(("sources", "rebuilt" if resolved else "transfer", "result", 1))
     for name, left, right, f in comparisons:
         a = saved[left]
@@ -143,6 +172,8 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
         # разности суммарных мощностей всех каналов в exchange.
         before, after = report["transfer_replay"], report["rebuilt_replay"]
         report["la_sampling"]["exchange_W_cm2"] = after["la_power_W_cm2"]-before["la_power_W_cm2"]
+    if paired:
+        _actual(report, final_scatter if final_scatter is not None else scatter(t, files, kernels))
     if green:
         # Обязательно проверяем энергию между прежними узлами.
         from .modular_green import verify_green

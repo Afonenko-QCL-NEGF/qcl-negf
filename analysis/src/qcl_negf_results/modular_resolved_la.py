@@ -14,6 +14,20 @@ _CONFLICT = {"group_start", "phase_start", "phase_power", "start_fraction", "sav
              "radial_rule", "radial_nodes", "radial_order", "radial_rank", "radial_inertia", "mass_near",
              "cell_level", "guard_order", "cell_rule", "cell_moments"}
 _CHANGED = {"wn", "wp", "width", "psd", "psd_relative", "kms", "collision_fresh", "fresh", "field_plus_fresh"}
+_COMMON = ("number", "profile", "current", "potential", "G", "L", "P", "used_n", "used_p")
+
+
+def paired_la(t):
+    """Версия 1 включает одновременно пары до группировки и четвёртую опору."""
+    plan = t.get("plan", {}).get("la_sampling", {})
+    on = "pair_version" in plan
+    fields = t.get("offgrid", {})
+    _require(on == ("la_pairs" in t) == ("retained" in t.get("offgrid_files", {}))
+             == ("retained" in t.get("offgrid_controls", {})) == ("exchange_actual" in fields)
+             == ("sources_inherited" in fields) and "pair_version" not in t
+             and (not on or (identical(plan["pair_version"], 1) and "la_sampling" in t["request"])),
+             "modular LA pair version or markers")
+    return on
 
 
 def resolved_la(t):
@@ -26,6 +40,7 @@ def resolved_la(t):
     if on:
         _require(req["la_sampling"] == op["la_sampling"] == "resolved" and req.get("offgrid") in (3, 5)
                  and type(req.get("offgrid")) is int and "kernel_witness" in t, "modular LA sampling option")
+    paired_la(t)
     return on
 
 
@@ -70,6 +85,13 @@ def verify_resolved_plan(t, coarse, base_disk):
     added_disk = 8*z*(f+6)+4096*f+2**20
     expected = dict(coarse_shifts=c, fine_shifts=n, step=a["step"], extra_bytes=extra, disk_bytes=added_disk)
     record = 7*p["matrix"]+8*(z+1)*e*k+32*z+2**16
+    if paired_la(t):
+        raw = 8*z*pairs*(c+n+2)
+        metadata = (4096+512*pairs)*(c+n+2)+2**20
+        extra += 12*p["matrix"]+2*(raw+metadata)
+        added_disk += raw+metadata
+        expected.update(pair_version=1, extra_bytes=extra, disk_bytes=added_disk)
+        record *= 2
     memory, disk = p["required_bytes"]+extra, base_disk+record+added_disk
     _require(identical(p["la_sampling"], expected) and 0 < memory < 2**63 and 0 < disk < 2**63
              and identical(env["required_memory_bytes"], memory) and identical(env["required_disk_bytes"], disk)
@@ -92,9 +114,14 @@ def _same_bits(x, y):
     return True
 
 
-def check_rebuilt(t, transfer, rebuilt):
+def check_rebuilt(t, transfer, rebuilt, *, actual=False):
     """При одних used, G, L, P меняются только две свежие инжекции и их производные."""
-    left, right = (t["offgrid_files"][key] for key in ("transfer", "rebuilt"))
+    if actual:
+        left, right = t["offgrid_files"]["retained"], t["mode_files"]
+        a, b = t["offgrid_controls"]["retained"], t
+    else:
+        left, right = (t["offgrid_files"][key] for key in ("transfer", "rebuilt"))
+        a, b = (t["offgrid_controls"][key] for key in ("transfer", "rebuilt"))
     same = {"used_n", "used_p", "used_U", "G", "L", "P", "face_current", "profile", "current", "fresh_U"}
     _require(left.keys() == right.keys() == transfer.keys() == rebuilt.keys() == same | {"fresh_n", "fresh_p"},
              "modular LA rebuilt file set")
@@ -105,17 +132,21 @@ def check_rebuilt(t, transfer, rebuilt):
         _require(identical(left[key], right[key]) and x.dtype == y.dtype and x.shape == y.shape,
                  "modular LA rebuilt record "+key)
         _require(_same_bits(x, y), "modular LA rebuilt "+key)
-    a, b = (t["offgrid_controls"][key] for key in ("transfer", "rebuilt"))
     _require(identical(a["window"], b["window"])
              and a["channels"].keys() == b["channels"].keys() == t["channels"].keys()
              and all(identical(a["channels"][k], b["channels"][k]) for k in a["channels"] if k != "acoustic")
              and a["metrics"].keys() == b["metrics"].keys()
              and all(identical(a["metrics"][k], b["metrics"][k]) for k in a["metrics"].keys()-_CHANGED),
              "modular LA rebuilt common outputs")
-    exchange = t["offgrid"]["exchange"]
-    _require(all(identical(exchange[k], 0.) for k in
-                 ("number", "profile", "current", "potential", "G", "L", "P", "used_n", "used_p")),
-             "modular LA exchange of unchanged observables")
+    gaps = t["offgrid"]
+    exchange = gaps["exchange_actual" if actual else "exchange"]
+    _require(all(identical(exchange[k], 0.) for k in _COMMON), "modular LA exchange of unchanged observables")
+    if paired_la(t):
+        _require(identical(exchange["power"], abs(b["metrics"]["fresh"]-a["metrics"]["fresh"])),
+                 "modular LA exchange power on fixed electronic input")
+    if actual:
+        _require(all(identical(gaps["sources"][k], gaps["sources_inherited"][k]) for k in _COMMON),
+                 "modular LA sources common observables")
 
 
 def _projection(coarse, fine, s):
@@ -181,7 +212,13 @@ def read_inherited(root, t, kernels):
              "modular LA covariance axes")
     gap = _projection(old.covariance[:, 0, :, 0], new.covariance[:, 0, :, 0], s)
     plan = t["plan"]["la_sampling"]
-    return inherited, dict(mode="resolved", coarse_shifts=plan["coarse_shifts"], fine_shifts=plan["fine_shifts"],
-                           step_E0=plan["step"], inherited=_graph(t, inherited), resolved=_graph(t, kernels),
-                           inherited_arrays=len(inherited), hat_projection=gap, material_rebuilt=False,
-                           diagnostic_failures=[] if gap["verified"] else ["la_hat_projection"])
+    info = dict(mode="resolved", coarse_shifts=plan["coarse_shifts"], fine_shifts=plan["fine_shifts"],
+                step_E0=plan["step"], inherited=_graph(t, inherited), resolved=_graph(t, kernels),
+                inherited_arrays=len(inherited), hat_projection=gap, material_rebuilt=False,
+                diagnostic_failures=[] if gap["verified"] else ["la_hat_projection"])
+    if paired_la(t):
+        from .modular_resolved_pairs import verify_pairs
+
+        info["pairs"] = verify_pairs(root, t, old, new)
+        info["diagnostic_failures"].extend(info["pairs"]["diagnostic_failures"])
+    return inherited, info

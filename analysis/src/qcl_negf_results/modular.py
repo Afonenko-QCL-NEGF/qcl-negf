@@ -21,7 +21,7 @@ from .modular_cells import verify_cells
 from .modular_radial import verify_radial
 from .modular_offgrid import offgrid_axis, offgrid_factor
 from .modular_offgrid_replay import offgrid_replay
-from .modular_resolved_la import resolved_la
+from .modular_resolved_la import paired_la, resolved_la
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_group_start import verify_group_start
 from .modular_phase_transfer import verify_phase_transfer
@@ -287,6 +287,8 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     if resolved_la(t):
         _require(identical(old["inherited_kernels"], t["inherited_kernels"]),
                  "modular restart LA kernels")
+        _require(paired_la(t) == paired_la(old) and identical(old.get("la_pairs"), t.get("la_pairs")),
+                 "modular restart LA pair kernels or version")
     parent_anchors = offgrid_replay(prior, old, parent_files, _arrays, kernels=parent_kernels, parent=True)
     _mass(prior, old, parent_files)
     parent_fill = verify_fill_start(prior, old)
@@ -359,7 +361,8 @@ def _read(card, root, prior, *, green=False, offset=False):
     restart = _restart(root, prior, t, files=files, kernels=kernels)
     earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
-    direct = offgrid_replay(root, t, files, _arrays, kernels=kernels, green=green)
+    measured = scatter(t, files, kernels) if paired_la(t) else None
+    direct = offgrid_replay(root, t, files, _arrays, kernels=kernels, green=green, final_scatter=measured)
     if direct is not None:
         result["offgrid_replay"] = direct
         result["unverified"].append("offgrid_subcell_resolution")
@@ -399,7 +402,8 @@ def _read(card, root, prior, *, green=False, offset=False):
     if kernels is not None:
         from .modular_groups import verify_groups
 
-        measured = scatter(t, files, kernels)
+        if measured is None:
+            measured = scatter(t, files, kernels)
         if "phase_power" in t:
             from .modular_phase_power import verify_phase_power
 

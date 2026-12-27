@@ -87,25 +87,49 @@ def _minimum_angles(p, pairs, hv, step, cap):
     return needed
 
 
-def _mask(support, pairs, shifts, step, cap):
+def _mask(support, pairs, shifts, step, cap, *, observed_zeros=None):
     """Проверяем все нули, в том числе не открывшиеся в среднем ядре."""
     for a, b in zip(support["pairs"], pairs, strict=True):
         _require(all(identical(a[k], b[k]) for k in ("id", "i", "j")), "LA support pair index")
         _same([a["weight"], a["min_energy"]], [b["weight"], b["min_energy"]], "LA pair weight or threshold")
     zero_ids, active, opened_weights = [], [], []
-    angular_only = kinematic = opened_count = 0
+    angular_only = kinematic = opened_count = unresolved = 0
     for m, (h, row) in enumerate(zip(shifts, support["rows"], strict=True)):
         upper = min(cap, (m+1)*step)
-        _require(upper > max(0., (m-1)*step), "LA empty end shell")
+        lower = max(0., (m-1)*step)
+        _require(upper > lower or (observed_zeros is not None and abs(upper-lower) <= 128*_EPS*upper),
+                 "LA empty end shell")
         _same(row["upper"], upper, "LA upper shell edge")
-        # При касании верхнего края объём интегрирования равен нулю.
-        # Если знак зависит от округления, не выдаём заключения о маске.
-        for pair in pairs:
-            for x in (pair["min_energy"], pair["sampled"]):
-                _require(abs(x-upper) > 128*_EPS*upper, "LA unresolved threshold at shell edge")
-        blocked = [x["id"] for x in pairs if x["min_energy"] >= upper]
-        zeros = [x["id"] for x in pairs if x["sampled"] >= upper]
-        angular = [i for i in zeros if i not in blocked]
+        # При касании края вес нулевой, но положение машинного порога
+        # неустойчиво. По одним сводкам вывода нет. При наличии бинарных
+        # матриц проверяем фактические нули и маркируем неопределённые.
+        near_kin = {p["id"] for p in pairs if abs(p["min_energy"]-upper) <= 128*_EPS*upper}
+        near_angle = {p["id"] for p in pairs if abs(p["sampled"]-upper) <= 128*_EPS*upper}
+        close = near_kin | near_angle
+        if observed_zeros is None:
+            _require(not close, "LA unresolved threshold at shell edge")
+            blocked = [x["id"] for x in pairs if x["min_energy"] >= upper]
+            zeros = [x["id"] for x in pairs if x["sampled"] >= upper]
+        else:
+            thin = upper-lower <= 128*_EPS*upper
+            if thin:
+                close.update(p["id"] for p in pairs)
+            unresolved += len(close)
+            zeros = observed_zeros[m]
+            empty = set(zeros)
+            for pair in pairs:
+                # Касание одного порога не отменяет проверку второго.
+                # У очень узкой шляпки неизвестна положительность веса,
+                # но явный запрет остаётся в силе даже в этом случае.
+                if pair["id"] not in near_angle and (not thin or pair["sampled"] > upper):
+                    _require((pair["id"] in empty) == (pair["sampled"] >= upper),
+                             "LA pair support or missing shell")
+            blocked = [x["id"] for x in support["pairs"] if x["id"] in empty and x["min_energy"] >= row["upper"]]
+        blocked_ids = set(blocked)
+        if observed_zeros is not None:
+            _require(all((x["id"] in blocked_ids) == (x["min_energy"] >= upper)
+                         for x in pairs if x["id"] not in near_kin), "LA kinematic threshold")
+        angular = [i for i in zeros if i not in blocked_ids]
         opened = zeros if len(zeros) < len(pairs) else []
         if len(zeros) < len(pairs):
             active.append(h)
@@ -117,12 +141,15 @@ def _mask(support, pairs, shifts, step, cap):
             _same(row[key], value, "LA support "+key, rtol=128*_EPS*len(pairs))
             if key == "opened_weight":
                 opened_weights.append(value)
-        angular_only += len(angular)
+        angular_only += sum(i not in close for i in angular)
         kinematic += len(blocked)
         opened_count += len(opened)
         zero_ids.append(zeros)
-    return dict(zero_ids=zero_ids, active=active, opened_weight=opened_weights,
-                angular_only=angular_only, kinematic=kinematic, opened_count=opened_count)
+    result = dict(zero_ids=zero_ids, active=active, opened_weight=opened_weights,
+                  angular_only=angular_only, kinematic=kinematic, opened_count=opened_count)
+    if observed_zeros is not None:
+        result["unresolved"] = unresolved
+    return result
 
 
 def _factors(meta, name, shifts, active):
