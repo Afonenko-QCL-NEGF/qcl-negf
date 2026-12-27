@@ -1,6 +1,6 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
     "phases","tails","history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
-    "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule",
+    "accelerator","mass_order","start_fraction","quadrature","cell_level","guard_order","cell_rule","cell_moments",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid")
 
 function _modular_request(card)
@@ -38,6 +38,10 @@ function _modular_request(card)
     quadrature = Symbol(get(r,"quadrature","centres"))
     cell_level,guard_order = get(r,"cell_level",4),get(r,"guard_order",8)
     cell_rule = Symbol(get(r,"cell_rule","fejer2"))
+    if haskey(r,"cell_moments")
+        quadrature===:adaptive && r["cell_moments"]===true ||
+            throw(ArgumentError("cell_moments requires adaptive quadrature and true or omission"))
+    end
     if quadrature===:adaptive
         cell_rule in (:fejer2,:edge_cubic) || throw(ArgumentError("expected fejer2 or edge_cubic"))
         cell_level isa Int && 2<=cell_level<=8 && guard_order isa Int && 2<=guard_order<=64 &&
@@ -104,6 +108,7 @@ function _modular_request(card)
     if quadrature===:adaptive
         iteration = (;iteration...,quadrature,cell_level,guard_order)
         haskey(r,"cell_rule") && (iteration = (;iteration...,cell_rule))
+        haskey(r,"cell_moments") && (iteration = (;iteration...,cell_moments=true))
     end
     isnothing(radial) || (iteration = (;iteration...,radial...))
     return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order)
@@ -138,11 +143,17 @@ function _modular_admission(request,output)
     if hasproperty(request.iteration,:quadrature)
         (;cell_level,guard_order,steps,free) = request.iteration
         cell = LinkedCore.linked_modular_cell_plan(plan.nz,plan.ne,plan.nk,plan.pad,options.workers;
-            level=cell_level,guard_order,cell_rule=get(request.iteration,:cell_rule,:fejer2))
+            level=cell_level,guard_order,cell_rule=get(request.iteration,:cell_rule,:fejer2),
+            cell_moments=get(request.iteration,:cell_moments,false))
         # На каждом сохранённом шаге отдельный прямой шаг и две матрицы
         # контурных масс. Числа и токи фаз входят в обе копии TOML.
         logs = (steps+free)*(2^14+big(cell_level)*2^14)+
             free*big(cell.max_nodes)*(2^14+256nz)
+        if hasproperty(cell,:moment_bytes)
+            # M₁, M₂ отдельно для L и P и на каждой дуге, две матрицы краёв.
+            disk += copies*(8big(plan.matrix)+16big(plan.ne)*plan.nk+2^14)
+            logs += (steps+free)*big(cell_level)*(4096+256big(plan.nk))
+        end
         disk += copies*(record+2big(plan.matrix))+2logs
         memory += cell.extra_bytes+3logs
         memory<=typemax(Int) || throw(ArgumentError("adaptive plan exceeds address space"))

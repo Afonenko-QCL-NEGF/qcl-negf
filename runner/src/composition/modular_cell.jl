@@ -16,8 +16,13 @@ function _modular_write_cell(root,folder,i,result)
     area = mkdir(joinpath(base,"cell"))
     centres = mkdir(joinpath(area,"centres"))
     mode_files = _modular_write_arrays(centres,direct,(;nz,ne,nk))
-    return _equilibrium_plain((;step=i,mode_files,direct.metrics,direct.channels,direct.window,
-        low=_equilibrium_binary(area,"low",low),high=_equilibrium_binary(area,"high",high)))
+    table = (;step=i,mode_files,direct.metrics,direct.channels,direct.window,
+        low=_equilibrium_binary(area,"low",low),high=_equilibrium_binary(area,"high",high))
+    if hasproperty(result.cells,:moments)
+        moments = _modular_write_moments(area,result.cells.moments,nz,ne,nk)
+        table = (;table...,moments)
+    end
+    return _equilibrium_plain(table)
 end
 
 _modular_cell_real(v) = v isa Float64 && isfinite(v)
@@ -93,6 +98,7 @@ function _modular_cell_history(info,axes,operator;free)
             throw(ArgumentError("nonconsecutive modular cell rule"))
         mass = _modular_cell_peak(h["mass"],axes,compact)
         failed = LinkedCore._modular_cell_gates(guard,mass)
+        _modular_moment_history!(failed,h,axes,operator)
         for (key,reason) in (("change",:nested),("shifted",:shifted))
             distance = _modular_cell_distance_record(h[key],compact)
             LinkedCore._modular_cell_agree(distance) || push!(failed,reason)
@@ -202,10 +208,12 @@ function _modular_cell_files(base,record,axes,main,check,t,i)
     (;nz,ne,nk) = axes
     area = joinpath(base,"cell")
     centre = joinpath(area,"centres")
-    record isa AbstractDict &&
-        keys(record)==Set(("step","mode_files","metrics","channels","window","low","high")) &&
+    enabled = get(t["operator"],"cell_moments",false)
+    fields = Set(("step","mode_files","metrics","channels","window","low","high"))
+    enabled && push!(fields,"moments")
+    record isa AbstractDict && keys(record)==fields &&
         record["step"]===i && _modular_cell_dir(base) && _modular_cell_dir(area) &&
-        _modular_cell_dir(centre) && Set(readdir(area))==Set(("centres","low.bin","high.bin")) ||
+        _modular_cell_dir(centre) && Set(readdir(area))==_modular_check_moment_files(area,record,axes,enabled) ||
         throw(ArgumentError("missing or misplaced modular cell files at step $i"))
     files = record["mode_files"]
     shapes = _modular_check_arrays(centre,files,axes)
@@ -264,12 +272,16 @@ function _modular_check_cell_records(directory,t)
         !haskey(t,"cell_files") && !ispath(area) && !islink(area) &&
             all(r->!haskey(r,"cell"),t["preparation"]) && all(r->!haskey(r,"cell"),t["checks"]) &&
             all(r->get(r,"quadrature","centres")=="centres" &&
-                !haskey(r,"cell_level") && !haskey(r,"guard_order") && !haskey(r,"cell_rule"),(op,it,req)) ||
+                !haskey(r,"cell_level") && !haskey(r,"guard_order") && !haskey(r,"cell_rule") &&
+                !haskey(r,"cell_moments"),(op,it,req)) ||
             throw(ArgumentError("unexpected modular cell records"))
         return nothing
     end
     level,order,save = op["cell_level"],op["guard_order"],get(req,"save_free",false)
     rule = get(op,"cell_rule","fejer2")
+    cell_moments = haskey(op,"cell_moments")
+    all(r->haskey(r,"cell_moments")==cell_moments && get(r,"cell_moments",false)===cell_moments,
+        (op,it,req)) || throw(ArgumentError("inconsistent modular cell moments"))
     mode=="adaptive" && op["dispersion"]==get(req,"dispersion","causal")=="causal" &&
         level isa Int && 2<=level<=8 && order isa Int && 2<=order<=64 && save isa Bool &&
         all(r->get(r,"quadrature","centres")==mode && get(r,"cell_level",4)===level &&
@@ -282,7 +294,7 @@ function _modular_check_cell_records(directory,t)
     axes = _modular_cell_axes(t)
     workers,plan = t["environment"]["julia_threads"],t["plan"]
     actual = LinkedCore.linked_modular_cell_plan(axes.nz,axes.ne,axes.nk,plan["pad"],workers;
-        level,guard_order=order,cell_rule=Symbol(rule))
+        level,guard_order=order,cell_rule=Symbol(rule),cell_moments)
     isequal(plan["cell"],_equilibrium_plain(actual)) &&
         plan["required_bytes"]>=big(t["storage"]["required_bytes"])+actual.extra_bytes ||
         throw(ArgumentError("invalid modular cell resource plan"))

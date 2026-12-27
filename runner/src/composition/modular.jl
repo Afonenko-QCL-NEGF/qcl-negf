@@ -1,6 +1,7 @@
 include("modular_input.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
+include("modular_cell_moments.jl")
 include("modular_cell.jl")
 include("modular_inertia.jl")
 include("modular_radial.jl")
@@ -21,6 +22,7 @@ function _modular_report(request,admission)
     if hasproperty(iteration,:quadrature)
         operator = (;operator...,iteration.quadrature,iteration.cell_level,iteration.guard_order)
         hasproperty(iteration,:cell_rule) && (operator = (;operator...,iteration.cell_rule))
+        hasproperty(iteration,:cell_moments) && (operator = (;operator...,iteration.cell_moments))
     end
     haskey(r,"offgrid") && (operator=(;operator...,offgrid=r["offgrid"]))
     radial = _modular_radial_options(r)
@@ -137,7 +139,9 @@ end
 `check=true` читает входы и рестарт, не создавая каталога результата.
 При `quadrature = "adaptive"` контроль центров, фазы и две контурные
 массы хранятся вместе с ячеечными средними. Параметры `cell_level`,
-`cell_rule` и `guard_order` входят в оператор и сохраняются при рестарте.
+`cell_rule`, `cell_moments` и `guard_order` входят в оператор и сохраняются
+при рестарте. При `cell_moments=true` дополнительно сохраняются матрицы
+первых двух моментов L и P, обеих дуг и показатели концентрации на гранях.
 При `radial_rule = "gauss"` или `"rational"` на центрах энергии два
 прямых расчёта и правила по площади кольца входят в ту же опись.
 При `radial_inertia=true` на гранях пересчитывается инерция, отдельно
