@@ -1,0 +1,83 @@
+# Исследовательская спецификация. Это не вход Runner и не план подачи.
+schema = "qcl-modular-design-1"
+device = "V843"
+temperature_K = 140
+lo_meV = 36.7
+period_nm = 36.16
+faces_nm = [0.0, 4.40, 10.65, 11.74, 18.39, 20.67, 29.15, 30.06, 36.16]
+donors_cm2 = 3.25e10
+delta_nm = 2.20
+spin = 2
+eta_meV = 0.0
+poisson = "periodic_zero_mean"
+light = false
+driven_boundary = "shared_paired"
+voltage_unit_mV = 0.5734375
+first = [0, -1, 1, 27, 35]
+curve = [-1, 0, 1, 4, 8, 12, 16, 20, 22, 24, 26, 27, 28, 30, 32, 34, 35, 36, 38, 42, 46, 50, 52, 54, 60, 64, 72, 80, 88, 96, 104, 112, 120, 128, 132, 136]
+direct_free_steps = 8
+field_step_limit = 1050
+
+# D — диагональ ковариации в физических координатах до проекции.
+# G — число групп по радиусу только в ядрах. Узлы Грина общие.
+# Переход меняет ровно одно поле предыдущего элемента.
+[control]
+id = "E0"
+representation = "wannier_5"
+lo = "off"
+la = "elastic_cutoff"
+impurity = false
+alloy = false
+ifr = false
+covariance = "D"
+groups = "one_per_channel"
+
+[[variant]]
+id = "M1"
+parent = "E0"
+lo = "bulk_single_mode"
+
+[[variant]]
+id = "M2"
+parent = "M1"
+representation = "wannier_8"
+
+[[variant]]
+id = "M3"
+parent = "M2"
+representation = "bdd_coordinates"
+
+[[variant]]
+id = "M4"
+parent = "M3"
+groups = "two_lo_one_elsewhere"
+
+[[variant]]
+id = "M5"
+parent = "M4"
+la = "inelastic_paired"
+
+[[variant]]
+id = "M6"
+parent = "M5"
+impurity = true
+
+[[variant]]
+id = "M7"
+parent = "M6"
+alloy = true
+
+[[variant]]
+id = "M8"
+parent = "M7"
+ifr = true
+
+[[variant]]
+id = "M9"
+parent = "M8"
+covariance = "full"
+
+[[variant]]
+id = "M10"
+parent = "M9"
+groups = "all_rings"

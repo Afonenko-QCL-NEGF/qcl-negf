@@ -1,0 +1,91 @@
+# Исследовательский каталог. Не вход Runner и не список подач.
+schema = "qcl-s-design-1"
+base = "modular27.toml"
+device = "V843"
+temperature_K = 140
+review_id = "s27-review"
+state = "partial_pause"
+
+# Роль профиля в программе не меняет его физические параметры.
+# Обозначение относится ко всем представлениям профиля.
+[campaign]
+transport_candidates = ["M5", "M6", "M7", "M8", "M9", "M10", "S0", "S1", "S2", "S3", "S4", "S5"]
+diagnostics = ["E0", "M1", "M2", "M3", "M4"]
+cross_checks = ["full_one", "diagonal_all"]
+new_iv_curves = false
+new_grid_campaigns = false
+start_s_series = false
+targeted_s = true
+
+# Все физические настройки, опоры и допуски берутся из проекта M.
+# Единственное расширение существующих ID — предусмотренные повторы E0.
+[elastic_control]
+id = "E0"
+representations = ["wannier_5", "wannier_8", "bdd_coordinates"]
+
+# Каждая строка S полностью задаёт включённые каналы вместе с [common].
+# Донорный лист в Пуассоне сохраняется при любом значении impurity.
+[common]
+la = "inelastic_paired"
+covariance = "D"
+groups = "one_per_channel"
+
+[[family]]
+id = "S0"
+representations = ["wannier_5", "wannier_8", "bdd_coordinates"]
+lo = "off"
+impurity = false
+alloy = false
+ifr = false
+
+[[family]]
+id = "S1"
+representations = ["wannier_5", "wannier_8", "bdd_coordinates"]
+lo = "bulk_single_mode"
+impurity = false
+alloy = false
+ifr = false
+
+[[family]]
+id = "S2"
+representations = ["wannier_5", "wannier_8", "bdd_coordinates"]
+lo = "off"
+impurity = true
+alloy = false
+ifr = false
+
+[[family]]
+id = "S3"
+representations = ["wannier_5", "wannier_8", "bdd_coordinates"]
+lo = "bulk_single_mode"
+impurity = true
+alloy = false
+ifr = false
+
+[[family]]
+id = "S4"
+representations = ["bdd_coordinates"]
+lo = "bulk_single_mode"
+impurity = true
+alloy = true
+ifr = false
+
+[[family]]
+id = "S5"
+representations = ["bdd_coordinates"]
+lo = "bulk_single_mode"
+impurity = true
+alloy = true
+ifr = true
+
+# Два условных сравнения из modular27.md. Ключи нужны только для чтения
+# плана. Родитель определяет остальные поля. Это не новые имена Solver.
+[[cross_check]]
+key = "full_one"
+parent = "M9"
+groups = "one_per_channel"
+
+[[cross_check]]
+key = "diagonal_all"
+parent = "M8"
+groups = "all_rings"
