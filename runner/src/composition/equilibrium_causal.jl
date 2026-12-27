@@ -226,9 +226,18 @@ function _bdd_causal_seal(t)
             throw(ArgumentError("BDD potential factors outside neutral quadrature"))
         _bdd_potential_factors(t,t["metrics"])
     end
+    if haskey(t,"potential_trace")
+        op=t["causal"]
+        op["mode"]=="neutral" && haskey(op,"area_order") && haskey(t,"nodes") &&
+            !haskey(op,"contour_charge") ||
+            throw(ArgumentError("BDD potential trace outside direct neutral quadrature"))
+        z=sum(t["configuration"]["cells"])
+        _bdd_potential_trace(t,t["metrics"],z,t["used_mu"])
+    end
     keys = ("schema","causal","restart_sha256","identities","mode_files","mode_endian",
         "rule","used_mu","fresh_mu","metrics","versions","previous_sha256","nodes","radial",
-        "currents","preparation","transfer","frozen","potential_factors","source_preparation","energy_groups","contour")
+        "currents","preparation","transfer","frozen","potential_factors","potential_trace",
+        "source_preparation","energy_groups","contour")
     return Dict(k=>t[k] for k in keys if haskey(t,k))
 end
 
@@ -407,6 +416,13 @@ function _bdd_causal_restart(previous,report;transport_sha256=nothing)
         load("bdd_used_"*name,name=="h" ? ComplexF64 : hermitian,shape)
     end
     load("bdd_used_U",Float64,(z,))
+    if haskey(t,"potential_trace")
+        # При переносе родителя массив использованного U может быть удалён.
+        # Его подпись должна по-прежнему совпадать с концом протокола.
+        last_U=Float64.(last(t["potential_trace"])["U"])
+        bytes2hex(sha256(reinterpret(UInt8,last_U)))==files["bdd_used_U"]["sha256"] ||
+            throw(ArgumentError("different BDD potential trace on restart"))
+    end
     for name in ("T","D","I","FA")
         load("bdd_"*name,Float64,(z,k))
     end
@@ -493,6 +509,11 @@ function _bdd_causal_save!(report,root,result,storage=nothing;observations=nothi
     end
     if hasproperty(result,:potential_factors)
         report["potential_factors"] = copy(result.potential_factors)
+    end
+    if hasproperty(result,:potential_trace)
+        isequal(last(result.potential_trace).U,result.used.U) ||
+            error("different applied BDD potential trace")
+        report["potential_trace"] = _equilibrium_plain(result.potential_trace)
     end
     report["currents"] = _equilibrium_plain(result.currents)
     report["used_mu"] = result.used_mu

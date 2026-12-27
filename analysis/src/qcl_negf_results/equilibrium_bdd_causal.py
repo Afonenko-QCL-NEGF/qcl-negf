@@ -16,6 +16,7 @@ from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_energy_groups import verify_groups
 from .equilibrium_bdd_frozen import verify_frozen
 from .equilibrium_bdd_measurement import _array
+from .equilibrium_bdd_potential import trace_header, verify_trace
 from .equilibrium_bdd_root import potential_factors, root_arrays
 from .equilibrium_bdd_sources import source_controls, source_input, source_potential
 from .equilibrium_bdd_storage import verify_plan_storage
@@ -26,7 +27,7 @@ _SCHEMA = "qcl-bdd-causal/v2"
 _SEAL = ("schema", "causal", "restart_sha256", "identities", "mode_files", "mode_endian",
          "rule", "used_mu", "fresh_mu", "metrics", "versions", "previous_sha256", "nodes", "radial",
          "currents", "preparation", "transfer", "frozen", "potential_factors", "source_preparation",
-         "energy_groups", "contour")
+         "energy_groups", "contour", "potential_trace")
 _METRICS = {"I", "H", "L1", "rP", "mean", "dU", "wn", "wp", "width", "psd", "kms", "jump", "window", "roots"}
 
 
@@ -130,6 +131,7 @@ def _energy_groups(t, *, plan):
 
 
 def _header(t, src, digest, *, plan):
+    trace_header(t, plan=plan)
     _require(t["schema"] in (_SCHEMA_V1, _SCHEMA) and t["restart_sha256"] == digest
              and t["physical_validation"] == "pending" and t["discrete_stationary"] is False
              and t["process"] == ("checked" if plan else "completed"), "BDD causal origin")
@@ -271,6 +273,9 @@ def _arrays(root, t):
         data["candidate"] = {key: load("candidate_"+key, shape, "ComplexF64") for key in ("n", "p")}
     if t["causal"].get("prepare_metric") == "root":
         root_arrays(t, used, fresh, data)
+    if "potential_trace" in t:
+        verify_trace(t["passport"], t["potential_trace"], metrics["roots"], t["used_mu"],
+                     used["U"], fresh["U"], np.sum(data["I"], axis=1))
     if t["causal"].get("prepare_metric") == "contour":
         last = t["preparation"]["log"][-1]
         _require(identical(t["used_mu"], last["mu"]) and np.array_equal(used["U"], last["U"]),
@@ -398,6 +403,11 @@ def _verify(card, source, step, restart, *, verified_source=None):
                 out["result"]["unverified"].append("source_history_optimizer")
         if "potential_factors" in t:
             out["potential_factors"] = t["potential_factors"]
+        if "potential_trace" in t:
+            out["potential_trace"] = t["potential_trace"]
+            out["result"]["root_search"]["checked_potential_steps"] = len(t["potential_trace"])
+        if "potential_trace" in t or any("potential_trace" in r for r in t.get("preparation", {}).get("log", [])):
+            out["result"]["unverified"].append("intermediate_potential_green_functions")
         if "potential_factors" in t or any("potential_factors" in r for r in t.get("preparation", {}).get("log", [])):
             out["result"]["unverified"].append("intermediate_potential_steps")
         if "frozen" in t:

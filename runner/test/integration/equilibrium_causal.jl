@@ -816,6 +816,38 @@ end
     @test_throws ArgumentError Runner._bdd_width_control(3,2,2,:midpoint;prepare_metric=:root)
 end
 
+@testset "Подпись прямых оценок внутреннего потенциала" begin
+    step(j,u,d,move,rank)=Runner._equilibrium_plain((;j,U=[u,-u],D=[d,-d],profile=[.4,.6],
+        mu=.2,rP=abs(d),mean=0.,delta_U=abs(d),move,rank,factor=1.))
+    trace=[step(1,0.,.25,"initial",0),step(2,.25,.125,"direct",0),step(3,.5,0.,"vector",1)]
+    t=Dict{String,Any}("causal"=>Dict{String,Any}("mode"=>"neutral","area_order"=>1),
+        "configuration"=>Dict("cells"=>[1,1]),"nodes"=>[1,2],"used_mu"=>.2,
+        "metrics"=>Dict("roots"=>3),"potential_trace"=>trace)
+    seal=Runner._bdd_causal_seal(t)
+    @test seal["potential_trace"]==trace
+    @test !haskey(seal,"potential_factors")
+    roundtrip=TOML.parse(sprint(io->TOML.print(io,t;sorted=true)))
+    @test isequal(Runner._bdd_causal_seal(roundtrip),seal)
+    for (j,key,bad) in ((1,"move","direct"),(2,"move","vector"),(2,"factor",.5),
+            (2,"rP",Inf),(2,"U",[1.]),(2,"D",[0.,0.]),(2,"profile",[.4,.5]),
+            (2,"mean",false),(3,"rank",0),(3,"rank",2),(3,"rank",true),
+            (3,"mu",.3),(3,"rP",1e-8),(3,"other",1.))
+        invalid=deepcopy(t)
+        invalid["potential_trace"][j][key]=bad
+        @test_throws ArgumentError Runner._bdd_causal_seal(invalid)
+    end
+    for change in (Dict("metrics"=>Dict("roots"=>4)), Dict("potential_factors"=>[1.,.5]),
+            Dict("causal"=>Dict("mode"=>"neutral")), Dict("configuration"=>Dict("cells"=>[3])),
+            Dict("causal"=>Dict{String,Any}("mode"=>"free","area_order"=>1)),
+            Dict("causal"=>Dict{String,Any}("mode"=>"driven","area_order"=>1)))
+        @test_throws ArgumentError Runner._bdd_causal_seal(merge(t,change))
+    end
+    invalid=deepcopy(t)
+    invalid["potential_trace"][3]["move"]="direct"
+    invalid["potential_trace"][3]["rank"]=0
+    @test_throws ArgumentError Runner._bdd_causal_seal(invalid)
+end
+
 @testset "Один совместный шаг и защита записи" begin
     op = Dict{String,Any}("mode"=>"driven","limiter"=>"continuous","drive_shift"=>2,
         "drive_boundary"=>"shared_paired","verify_transfer"=>true,"prepare_constrained"=>true)
