@@ -11,6 +11,7 @@ from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
 from .modular_cell_consistency import verify_cell_consistency
 from .modular_cell_history import verify_cell_history
 from .modular_radial_history import radial_controls, radial_history
+from .modular_resolved_la import resolved_la
 from .modular_observables import _OPTIONAL, _REQUIRED, metric_header
 
 _HISTORY = {"request", "preparation", "checks"}
@@ -147,6 +148,8 @@ def _controls(t, mode, steps, free):
         expected.update(radial)
         if "offgrid" in req:
             expected["offgrid"] = req["offgrid"]
+        if resolved_la(t):
+            expected["la_sampling"] = "resolved"
         _require(identical(t["operator"], expected), "modular operator")
         if "plan" in t:
             a = t["axes"]

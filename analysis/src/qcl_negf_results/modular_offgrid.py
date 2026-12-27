@@ -1,4 +1,4 @@
-"""Подцентры энергетических ячеек и две прямые опоры последнего шага."""
+"""Подцентры энергетических ячеек и прямые опоры последнего шага."""
 from __future__ import annotations
 
 import math
@@ -9,6 +9,7 @@ from .equilibrium import _EPS, _require, _same
 from .equilibrium_bdd_chain import _fermi
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _MATRIX, _gap
+from .modular_resolved_la import check_rebuilt, resolved_la, resolved_shifts, verify_resolved_plan
 
 _MARKERS = {"offgrid", "offgrid_files", "offgrid_controls", "offgrid_resources"}
 
@@ -16,6 +17,7 @@ _MARKERS = {"offgrid", "offgrid_files", "offgrid_controls", "offgrid_resources"}
 def offgrid_factor(t):
     """Число подцентров на ячейку паспорта. Старые точки не меняют меру."""
     request = t.get("request", {})
+    resolved_la(t)
     if "offgrid" not in request:
         _require(not _MARKERS.intersection(t) and all("offgrid" not in t.get(key, {})
                  for key in ("plan", "operator", "iteration")), "unexpected modular offgrid data")
@@ -51,8 +53,9 @@ def _controls(t, s):
              and all("radial_rule" not in part for part in (req, it, op))
              and not {"mass", "newton", "offset", "radial_files", "cell_files"}.intersection(t),
              "modular offgrid operator or controls")
+    names = {"centres", "transfer", "rebuilt"} if resolved_la(t) else {"centres", "transfer"}
     _require(_MARKERS <= t.keys() and t["offgrid_files"].keys() == t["offgrid_controls"].keys()
-             == {"centres", "transfer"}, "modular offgrid references")
+             == names, "modular offgrid references")
 
 
 def _plan(t, s):
@@ -133,6 +136,8 @@ def _resources(t, coarse):
              and env["required_memory_bytes"] >= p["required_bytes"]+fill, "modular offgrid memory budget")
 
     disk = _point_disk(t, coarse)
+    if resolved_la(t):
+        verify_resolved_plan(t, coarse, disk)
     if "group_start" in req or "group_start" in p:
         from .modular_group_start import verify_group_plan
 
@@ -145,7 +150,7 @@ def _resources(t, coarse):
 
 
 def _partners(t, s, ne0):
-    """Сдвигаются только индексы. У LA сохраняется число исходных оболочек."""
+    """Масштабировать исходные сдвиги. Только явный resolved меняет меру LA."""
     model, p, witness = t["model"], t["passport"], t["kernel_witness"]
     shifts = {"acoustic": [0]}
     if model["lo"] != "off":
@@ -159,6 +164,12 @@ def _partners(t, s, ne0):
         if model[channel.lower()]:
             shifts[channel] = [0]
     _require(witness.keys() == shifts.keys() == t["channels"].keys(), "modular offgrid channels")
+    if resolved_la(t):
+        inherited = t["inherited_kernels"]
+        _require(inherited.keys() == shifts.keys()
+                 and all(identical(inherited[k]["shifts"], v) for k, v in shifts.items()),
+                 "modular offgrid inherited partners")
+        shifts["acoustic"] = list(range(1+resolved_shifts(t)))
     for name, offsets in shifts.items():
         _require(identical(witness[name]["shifts"], offsets), "modular offgrid partners "+name)
     return shifts
@@ -302,14 +313,15 @@ def _sources(t, files, centres, transfer, coarse):
                 centre_green_relative=peak, centre_index_base=1)
 
 
-def verify_offgrid(t, files, *, centres=None, transfer=None):
-    """Проверить последний вход и исходную меру на трёх уже прочитанных комплектах.
+def verify_offgrid(t, files, *, centres=None, transfer=None, rebuilt=None):
+    """Проверить последний вход и исходную меру на уже прочитанных комплектах.
 
     SHA, размер и конечность файлов проверяются общим читателем. Сравнение
     G на совпадающих узлах не заменяет прямое обращение на подцентрах.
     """
     try:
         s = offgrid_factor(t)
+        _require(resolved_la(t) == (rebuilt is not None), "modular offgrid rebuilt presence")
         if s == 1:
             _require(centres is None and transfer is None, "unexpected modular offgrid controls")
             return None
@@ -318,6 +330,8 @@ def verify_offgrid(t, files, *, centres=None, transfer=None):
             coarse = _plan(t, s)
             partners = _partners(t, s, coarse["ne"])
             _resources(t, coarse)
+            if rebuilt is not None:
+                check_rebuilt(t, transfer, rebuilt)
             replay = _sources(t, files, centres, transfer, coarse)
             saved = t["offgrid"]["dispersion"]
             _require(type(saved) is float and 0. <= saved < math.inf, "modular offgrid dispersion")

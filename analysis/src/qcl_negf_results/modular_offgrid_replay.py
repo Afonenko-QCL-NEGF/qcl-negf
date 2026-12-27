@@ -10,6 +10,7 @@ from .equilibrium import _require
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
 from .modular_observables import metric_header, replay
 from .modular_offgrid import offgrid_factor, verify_offgrid
+from .modular_resolved_la import read_inherited, resolved_la
 from .modular_scatter import scatter
 
 
@@ -73,6 +74,9 @@ def _read_point(point, data, kernels, factor, green):
     record = dict(I=result["metrics"]["I"], current=result["mean_current_A_cm2"],
                   failures=result["diagnostic_failures"]+other["pair_failures"],
                   fresh_relative=other["fresh_relative"], power=result["metrics"]["fresh"])
+    if resolved_la(point):
+        la = other["channels"]["acoustic"]
+        record.update(la_power_W_cm2=la["power"], la_pair_power_W_cm2=la["pairs"]["power"])
     if green:
         from .modular_green import verify_green
         record["samples"] = verify_green(point, data)
@@ -80,19 +84,26 @@ def _read_point(point, data, kernels, factor, green):
 
 
 def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, parent=False):
-    """Проверить два комплекта опор последнего шага и раздельные погрешности."""
+    """Проверить опоры последнего шага и раздельные погрешности."""
     area = root/"offgrid"
     s = offgrid_factor(t)
+    resolved = resolved_la(t)
+    inherited = root/"inherited"
+    _require(resolved or (not inherited.exists() and not inherited.is_symlink()),
+             "unexpected modular LA inherited directory")
     if s == 1:
         _require(not area.exists() and not area.is_symlink() and
                  not {"offgrid", "offgrid_controls", "offgrid_resources"}.intersection(t),
                  "unexpected modular offgrid directory or evidence")
         return None
-    names = {"centres", "transfer"}
+    names = {"centres", "transfer", "rebuilt"} if resolved else {"centres", "transfer"}
     _require(area.is_dir() and not area.is_symlink() and {p.name for p in area.iterdir()} == names
              and t["offgrid_files"].keys() == t["offgrid_controls"].keys() == names,
              "modular offgrid directory")
-    _require(t["offgrid"].keys() == {"sources", "integral", "dispersion"}, "modular offgrid report")
+    fields = {"sources", "integral", "dispersion"}
+    if resolved:
+        fields.add("exchange")
+    _require(t["offgrid"].keys() == fields, "modular offgrid report")
     resources = t["offgrid_resources"]
     _require(resources.keys() == {"seconds", "bytes", "compile_seconds", "gc_seconds"}
              and type(resources["bytes"]) is int and all(type(v) in (float, int)
@@ -107,19 +118,31 @@ def offgrid_replay(root, t, files, read_arrays, *, kernels=None, green=False, pa
         _require({p.name for p in directory.iterdir()} == {k+".bin" for k in saved[name]},
                  "modular offgrid binary files")
     report = verify_offgrid(t, files, **saved)
-    report["checked_arrays"] = 24
-    for name, a, b, f, power in (
-        ("integral", saved["centres"], saved["transfer"], s,
-         points["transfer"]["metrics"]["fresh"]-points["centres"]["metrics"]["fresh"]),
-        ("sources", saved["transfer"], files, 1, t["metrics"]["fresh"]-points["transfer"]["metrics"]["fresh"]),
-    ):
+    report["checked_arrays"] = 12*len(names)
+    comparisons = [("integral", "centres", "transfer", s)]
+    if resolved:
+        comparisons.append(("exchange", "transfer", "rebuilt", 1))
+    comparisons.append(("sources", "rebuilt" if resolved else "transfer", "result", 1))
+    for name, left, right, f in comparisons:
+        a = saved[left]
+        b, target = (files, t) if right == "result" else (saved[right], points[right])
+        power = target["metrics"]["fresh"]-points[left]["metrics"]["fresh"]
         report[name] = _check(t["offgrid"], name, _differences(t["axes"], a, b, f, power))
-    if parent:
+    if parent and not resolved:
         return report
     _require(kernels is not None, "modular offgrid needs paired kernels")
+    old = kernels
+    if resolved:
+        old, report["la_sampling"] = read_inherited(root, t, kernels)
     for name, point in points.items():
         f = s if name == "centres" else 1
-        report[name+"_replay"] = _read_point(point, saved[name], kernels, f, green)
+        operator = kernels if name == "rebuilt" else old
+        report[name+"_replay"] = _read_point(point, saved[name], operator, f, green)
+    if resolved:
+        # Знак изменения при замене одной LA, в дополнение к модулю
+        # разности суммарных мощностей всех каналов в exchange.
+        before, after = report["transfer_replay"], report["rebuilt_replay"]
+        report["la_sampling"]["exchange_W_cm2"] = after["la_power_W_cm2"]-before["la_power_W_cm2"]
     if green:
         # Обязательно проверяем энергию между прежними узлами.
         from .modular_green import verify_green

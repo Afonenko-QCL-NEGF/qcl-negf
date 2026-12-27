@@ -403,7 +403,10 @@ def _signed_step(t, used, kernels, *, power=False, dense=False):
     unit = np.eye(3, dtype=complex)[:, :, None, None]*np.ones((ne, 2))
     l = unit*(.25+.012*np.arange(ne)[:, None]+.025*np.arange(2))
     files = dict(used, L=l, P=unit-l, G=-.5j*unit, face_current=np.zeros((4, ne, 2)))
-    if dense:
+    if dense and ne == 5:
+        for e, k in np.ndindex(5, 2):
+            _dense(t, files, e, k)
+    elif dense:
         # На повторённой паре интеграл по исходной ячейке равен сумме
         # трёх интегралов. Обращаем полную цепь 27×27 на каждой фазе.
         a = dict(t["axes"], ne=5, step=t["plan"]["offgrid"]["step"], en=t["axes"]["en"][1::3])

@@ -21,6 +21,7 @@ from .modular_cells import verify_cells
 from .modular_radial import verify_radial
 from .modular_offgrid import offgrid_axis, offgrid_factor
 from .modular_offgrid_replay import offgrid_replay
+from .modular_resolved_la import resolved_la
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_group_start import verify_group_start
 from .modular_phase_transfer import verify_phase_transfer
@@ -110,6 +111,7 @@ def _inputs(card, t):
     _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
              or "request" in t, "modular radial request")
     _require("request" not in t or identical(t["request"], request), "modular request")
+    _require(("la_sampling" in request) == resolved_la(t), "modular LA sampling request")
     base = card.parent/request["base"]
     data, _, cfg = _card(base)
     cfg.setdefault("dump_sources", cfg["dump_modes"])
@@ -195,7 +197,7 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
                 tested = scatter(point, files, kernels, final=False)
                 result["fresh_relative"] = tested["fresh_relative"]
                 result["diagnostic_failures"].extend(tested["pair_failures"])
-            if green and "phase_power" in t:
+            if green and ("phase_power" in t or resolved_la(t)):
                 from .modular_green import _selection, verify_green
 
                 # Для последнего шага подцентры дополнительно проверяет
@@ -272,11 +274,14 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     link = verify_history_link(t, old, root=root, prior=prior)
     verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
     verify_radial(prior, old, parent_files, parent_history.get("free", 1), _arrays)
-    offgrid_replay(prior, old, parent_files, _arrays, parent=True)
+    parent_kernels = read_kernels(prior, old) if "kernel_witness" in old else None
+    if resolved_la(t):
+        _require(identical(old["inherited_kernels"], t["inherited_kernels"]),
+                 "modular restart LA kernels")
+    parent_anchors = offgrid_replay(prior, old, parent_files, _arrays, kernels=parent_kernels, parent=True)
     _mass(prior, old, parent_files)
     parent_fill = verify_fill_start(prior, old)
     fill = verify_fill_start(root, t, source=(old, parent_files))
-    parent_kernels = read_kernels(prior, old) if "kernel_witness" in old else None
     if parent_kernels is not None and "kernel_witness" in t:
         _require(identical(old["kernel_witness"], t["kernel_witness"]), "modular restart kernels")
     parent_group = verify_group_start(prior, old, parent_kernels, saved=parent_files)
@@ -323,6 +328,8 @@ def _restart(root, prior, t, *, files=None, kernels=None):
         report["parent_phase_start"] = parent_phase
     if "phase_power" in old:
         report["parent_phase_power_unverified"] = True
+    if parent_anchors is not None and "la_sampling" in parent_anchors:
+        report["parent_offgrid_replay"] = parent_anchors
     return report
 
 
@@ -343,6 +350,9 @@ def _read(card, root, prior, *, green=False, offset=False):
     if direct is not None:
         result["offgrid_replay"] = direct
         result["unverified"].append("offgrid_subcell_resolution")
+        if "la_sampling" in direct:
+            result["diagnostic_failures"].extend(direct["la_sampling"]["diagnostic_failures"])
+            result["unverified"].append("la_material_reconstruction")
     cells = verify_cells(root, t, files, steps.get("free", 1), _arrays, kernels=kernels, green=green)
     if cells is not None:
         result["cell_replay"] = cells
