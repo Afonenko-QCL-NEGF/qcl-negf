@@ -18,6 +18,7 @@ from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_matsubara import _bdd
 from .modular_authors import author_chain
 from .modular_cells import verify_cells
+from .modular_radial import verify_radial
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_history import history
 from .modular_kernels import read_kernels
@@ -95,6 +96,8 @@ def _inputs(card, t):
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
+    _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes"} & request.keys()
+             or "request" in t, "modular radial request")
     _require("request" not in t or identical(t["request"], request), "modular request")
     base = card.parent/request["base"]
     data, _, cfg = _card(base)
@@ -173,6 +176,7 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
         cells = verify_cells(area, point, files, i+1, _arrays, kernels=kernels, green=green, parent=parent)
         if not parent:
             result = replay(point, files, final=False)
+            tested = None
             if cells is not None:
                 result["cell_replay"] = cells
                 result["diagnostic_failures"].extend(cells["gates"])
@@ -180,7 +184,14 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
                 tested = scatter(point, files, kernels, final=False)
                 result["fresh_relative"] = tested["fresh_relative"]
                 result["diagnostic_failures"].extend(tested["pair_failures"])
+            radial = verify_radial(area, point, files, i+1, _arrays, kernels=kernels, green=green,
+                                   inputs=(result, tested))
+            if radial is not None:
+                result["radial_replay"] = radial
+                result["diagnostic_failures"].extend(radial["gates"])
             results.append(dict(result, step=row["step"]))
+        else:
+            verify_radial(area, point, files, i+1, _arrays)
         del files
     return results
 
@@ -227,6 +238,7 @@ def _restart(root, prior, t):
     parent_files = _arrays(prior, old)
     parent_history = history(old, parent_files)
     verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
+    verify_radial(prior, old, parent_files, parent_history.get("free", 1), _arrays)
     _mass(prior, old, parent_files)
     parent_fill = verify_fill_start(prior, old)
     fill = verify_fill_start(root, t, source=(old, parent_files))
@@ -288,7 +300,7 @@ def _read(card, root, prior, *, green=False, offset=False):
         result["mass_replay"] = mass
         result["diagnostic_failures"].extend(mass["diagnostic_failures"])
         result["unverified"].extend(mass["unverified"])
-    if green:
+    if green and "radial_files" not in t:
         from .modular_green import verify_green
         # Выборочные срезы дополняют интегралы. Не объявляем все узлы проверенными.
         result["green_samples"] = verify_green(t, files) if cells is None else cells["samples"]
@@ -296,6 +308,14 @@ def _read(card, root, prior, *, green=False, offset=False):
         from .modular_groups import verify_groups
 
         measured = scatter(t, files, kernels)
+        radial = verify_radial(root, t, files, steps.get("free", 1), _arrays, kernels=kernels,
+                               green=green, inputs=(result, measured))
+        if radial is not None:
+            result["radial_replay"] = radial
+            result["diagnostic_failures"].extend(radial["gates"])
+            result["unverified"].extend(("radial_pole_completeness", "radial_coverage"))
+            if green:
+                result["green_samples"] = radial["samples"]
         result["kernel_replay"] = measured
         result["diagnostic_failures"].extend(measured["pair_failures"])
         result["unverified"].remove("fresh_injections")

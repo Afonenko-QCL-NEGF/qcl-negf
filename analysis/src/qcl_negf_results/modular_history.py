@@ -10,6 +10,7 @@ from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
 from .modular_cell_consistency import verify_cell_consistency
 from .modular_cell_history import verify_cell_history
+from .modular_radial_history import radial_controls, radial_history
 from .modular_observables import _OPTIONAL, _REQUIRED, metric_header
 
 _HISTORY = {"request", "preparation", "checks"}
@@ -39,10 +40,12 @@ def _finite(x):
     return type(x) in (float, int) and math.isfinite(x)
 
 
-def _row(row, step, mode, adaptive=False):
+def _row(row, step, mode, adaptive=False, radial=False):
     fields = _FREE if mode == "free" else _PREPARATION
     if adaptive:
         fields = fields | {"cell"}
+    if radial:
+        fields = fields | {"radial"}
     _require(isinstance(row, dict) and row.keys() == fields and identical(row["step"], step)
              and row["mode"] == mode and type(row["mu"]) is float and math.isfinite(row["mu"])
              and isinstance(row["metrics"], dict) and all(map(_finite, row["metrics"].values())),
@@ -94,6 +97,8 @@ def _controls(t, mode, steps, free):
     else:
         _require(req.get("quadrature", "centres") == "centres" and not {"cell_level", "guard_order", "cell_rule"} & req.keys()
                  and "cell_files" not in t and "cell" not in t.get("plan", {}), "modular centre controls")
+    radial = radial_controls(t)
+    iteration.update(radial)
     _require("iteration" not in t or identical(t["iteration"], iteration), "modular iteration")
     phases, tails = req.get("phases", 17), req.get("tails", 0 if coord else 1)
     dispersion, backend = req.get("dispersion", "causal"), req.get("backend", "band")
@@ -107,6 +112,7 @@ def _controls(t, mode, steps, free):
         expected = dict(phases=phases, tails=tails, dispersion=dispersion, periods=periods,
                         backend=backend, quadrature="centres")
         expected.update(cell)
+        expected.update(radial)
         _require(identical(t["operator"], expected), "modular operator")
         if "plan" in t:
             a = t["axes"]
@@ -124,7 +130,7 @@ def _controls(t, mode, steps, free):
 
 def history(t, files):
     """Сверить журнал с последним сохранённым выходом, включая счётчик удачных шагов."""
-    if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton", "cell_files"}) & t.keys():
+    if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton", "cell_files", "radial_files", "radial_faces"}) & t.keys():
         return dict(status="unavailable")
     _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")
     request, prep, checks = t["request"], t["preparation"], t["checks"]
@@ -154,10 +160,11 @@ def history(t, files):
         _require(len(prep) <= prep_limit and {"steps", "tail", "groups", "iteration"} <= t.keys(),
                  "modular Newton history")
     adaptive = "cell_files" in t
+    radial = "radial_files" in t
     if adaptive:
         operator = dict(t["operator"], axes=t["axes"], channels=t["channels"])
     for i, row in enumerate(prep, 1):
-        m = _row(row, i, prep_mode, adaptive)
+        m = _row(row, i, prep_mode, adaptive, radial)
         _require(isinstance(row["mixing"], dict) and
                  ((mode == "thermal" and i < len(prep)) or identical(row["mu"], t["mu"])),
                  "modular preparation mu or mixing")
@@ -165,6 +172,9 @@ def history(t, files):
         if adaptive:
             verify_cell_history(operator, row, free=False, compact=request.get("accelerator") == "diagonal")
             ready = ready and row["cell"]["reason"] == "consistent"
+        if radial:
+            gates = radial_history(t, row, free=False)
+            ready = ready and not gates
         _require((i == len(prep)) == (ready or i == prep_limit), "modular preparation stop")
 
     prepared = len(prep)
@@ -174,7 +184,7 @@ def history(t, files):
     tail = 0
     phase_checks = []
     for i, row in enumerate(checks, prepared+1):
-        m = _row(row, i, "free", adaptive)
+        m = _row(row, i, "free", adaptive, radial)
         metric_header(m)
         _require(identical(row["mu"], t["mu"]), "modular free mu")
         _require(m.keys() <= _METRICS and ("kms" in m) == (t["shift"] == 0), "modular free correction")
@@ -183,6 +193,8 @@ def history(t, files):
         if adaptive:
             failures.extend(verify_cell_history(operator, row, free=True, compact=False))
             phase_checks.append(verify_cell_consistency(t, row))
+        if radial:
+            failures.extend(radial_history(t, row, free=True))
         tail = 0 if failures else tail+1
         _require(identical(failures, row["failures"]) and identical(tail, row["tail"]),
                  "modular free failures or tail")
