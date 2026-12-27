@@ -9,6 +9,7 @@ import numpy as np
 from .equilibrium import _CHANNELS, _require, _same
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
+from .modular_offgrid import offgrid_factor
 
 
 @dataclass(frozen=True)
@@ -40,11 +41,12 @@ def _groups(model, name, nk):
 
 def _thermal(t, name):
     p = t["passport"]
+    s = offgrid_factor(t)
     if name == "LO":
-        return [p["lo_steps"]], [1.+p["bose"]], [p["bose"]]
+        return [s*p["lo_steps"]], [1.+p["bose"]], [p["bose"]]
     if name == "acoustic" and t["model"]["la"] == "inelastic_paired":
-        shifts = list(range(1+p["acoustic"]["shifts"]))
-        x = np.arange(1, len(shifts))*t["axes"]["step"]/t["axes"]["kT"]
+        shifts = [s*m for m in range(1+p["acoustic"]["shifts"])]
+        x = np.asarray(shifts[1:])*t["axes"]["step"]/t["axes"]["kT"]
         em = -.5*x/np.expm1(-x)
         return shifts, np.r_[.5, em], np.r_[.5, em*np.exp(-x)]
     return [0], [.5], [.5]

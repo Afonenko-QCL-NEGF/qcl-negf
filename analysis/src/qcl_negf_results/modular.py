@@ -19,6 +19,8 @@ from .equilibrium_matsubara import _bdd
 from .modular_authors import author_chain
 from .modular_cells import verify_cells
 from .modular_radial import verify_radial
+from .modular_offgrid import offgrid_axis, offgrid_factor
+from .modular_offgrid_replay import offgrid_replay
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_history import history
 from .modular_kernels import read_kernels
@@ -92,7 +94,9 @@ def _inputs(card, t):
     raw = card.read_bytes()
     request = tomllib.loads(raw.decode())
     _require(hashlib.sha256(raw).hexdigest() == t["input_sha256"]
-             and request["schema"] == "qcl-modular-input/v1" and identical(request["shift"], t["shift"])
+             and request["schema"] == "qcl-modular-input/v1" and type(request["shift"]) is int
+             and identical(request["shift"]*offgrid_factor(t), t["shift"])
+             and ("offgrid" not in request or "request" in t)
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
     _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
@@ -117,7 +121,8 @@ def _axes(t):
     p, cfg, a = t["passport"], t["configuration"], t["axes"]
     measure = _measure(cfg, p, planned=True)
     faces, _, step, weights = measure
-    nz, ne, nk = len(faces)-1, len(p["energy_meV"]), len(weights)
+    en, step = offgrid_axis(t, np.asarray(p["energy_meV"])/(1e3*p["E0_eV"]), step)
+    nz, ne, nk = len(faces)-1, len(en), len(weights)
     _require(all(identical(a[k], n) for k, n in (("nz", nz), ("ne", ne), ("nk", nk)))
              and nz >= 3 and nk >= 2 and ne > 1, "modular dimensions")
     modes = {"wannier_5": 5, "wannier_8": 8, "bdd_coordinates": nz}[t["model"]["representation"]]
@@ -130,7 +135,6 @@ def _axes(t):
         _same(a[key], expected, "modular scale "+key)
     for key in ("en", "wk", "faces_nm", "links"):
         _require(isinstance(a[key], list) and all(type(x) in (float, int) for x in a[key]), "modular "+key)
-    en = np.asarray(p["energy_meV"])/(1e3*ev)
     tol = 64*_EPS*max(abs(en))
     _same(a["en"], en, "modular energy nodes", atol=tol)
     _same(np.diff(a["en"]), np.full(ne-1, step), "modular energy spacing", atol=tol)
@@ -232,13 +236,15 @@ def _restart(root, prior, t):
     if "request" in old:
         req = old["request"]
         _require(identical(old["model"], _model(req["model"], req.get("representation")))
-                 and identical(old["shift"], req["shift"]), "modular restart request")
+                 and type(req["shift"]) is int and identical(old["shift"], req["shift"]*offgrid_factor(old)),
+                 "modular restart request")
         _require(identical(old["passport"], t["passport"]), "modular restart passport")
     _axes(old)
     parent_files = _arrays(prior, old)
     parent_history = history(old, parent_files)
     verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
     verify_radial(prior, old, parent_files, parent_history.get("free", 1), _arrays)
+    offgrid_replay(prior, old, parent_files, _arrays, parent=True)
     _mass(prior, old, parent_files)
     parent_fill = verify_fill_start(prior, old)
     fill = verify_fill_start(root, t, source=(old, parent_files))
@@ -280,6 +286,10 @@ def _read(card, root, prior, *, green=False, offset=False):
     kernels = read_kernels(root, t) if "kernel_witness" in t else None
     earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
+    direct = offgrid_replay(root, t, files, _arrays, kernels=kernels, green=green)
+    if direct is not None:
+        result["offgrid_replay"] = direct
+        result["unverified"].append("offgrid_subcell_resolution")
     cells = verify_cells(root, t, files, steps.get("free", 1), _arrays, kernels=kernels, green=green)
     if cells is not None:
         result["cell_replay"] = cells

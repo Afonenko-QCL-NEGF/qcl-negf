@@ -113,6 +113,8 @@ def _controls(t, mode, steps, free):
                         backend=backend, quadrature="centres")
         expected.update(cell)
         expected.update(radial)
+        if "offgrid" in req:
+            expected["offgrid"] = req["offgrid"]
         _require(identical(t["operator"], expected), "modular operator")
         if "plan" in t:
             a = t["axes"]
