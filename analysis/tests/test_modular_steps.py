@@ -53,15 +53,17 @@ def _advance(card, root, free=2):
 def test_full_free_chain_and_restart_input(tmp_path, free):
     _, parent = _sample(tmp_path)
     card, root = _sample(tmp_path, shift=-1, previous=parent)
-    _advance(card, root, free)
+    t = _advance(card, root, free)
     report = verify_modular(card, root, restart=parent)
     assert report["restart"]["input_verified"]
     assert report["history"]["matrix_steps_checked"] == free
     assert "intermediate_step_matrices" not in report["unverified"]
     early = report["history"]["earlier_free"]
     assert [row["step"] for row in early] == list(range(1, free))
-    for row in early:
+    for row, check in zip(early, t["checks"][:-1], strict=True):
         assert max(row["fresh_relative"].values()) < 2e-14
+        for key in ("used", "fresh", "field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power"):
+            assert row["metrics"][key] == pytest.approx(check["metrics"][key], abs=1.e-10)
 
 
 def test_free_files_not_inferred_from_final_or_only_read_as_digests(tmp_path):

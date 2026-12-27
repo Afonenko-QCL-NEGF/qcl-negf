@@ -199,7 +199,9 @@ def replay(t, files, *, final=True):
         unverified.extend(("wannier_projector_construction", "window_variation"))
     if not final:
         # История содержит максимум по кольцам, только у последнего шага есть весь вектор.
-        return dict(replay_errors=errors, diagnostic_failures=failures)
+        # Для независимого сравнения мощностей радиальных опор нужны
+        # именно пересчитанные величины данного шага.
+        return dict(metrics=metrics, replay_errors=errors, diagnostic_failures=failures)
     return dict(metrics=metrics, replay_errors=errors, diagnostic_failures=failures, gauss=gauss,
                 window=_window(t, window, reference),
                 unverified_metrics=sorted(t["metrics"].keys()-errors["metrics"].keys()),
