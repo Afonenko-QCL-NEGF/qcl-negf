@@ -9,6 +9,7 @@ from .equilibrium import _EPS, _require, _same
 from .equilibrium_bdd_chain import _fermi
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _MATRIX, _gap
+from .modular_models import DIAGONAL_BDD_IDS
 from .modular_resolved_la import check_rebuilt, joint_la, paired_la, resolved_la, resolved_shifts, verify_resolved_plan
 
 _MARKERS = {"offgrid", "offgrid_files", "offgrid_controls", "offgrid_resources"}
@@ -70,7 +71,7 @@ def _controls(t, s):
         free = it["free"]
         forbidden = {"phase_power", "phase_start", "group_start", "start_fraction",
                      "anderson", "save_history", "mass_near"}
-        _require(s in (3, 5) and t["model"]["id"] in ("M3", "M4", "M5", "M6", "M7", "M8")
+        _require(s in (3, 5) and t["model"]["id"] in DIAGONAL_BDD_IDS
                  and t["model"]["representation"] == "bdd_coordinates" and t["model"]["covariance"] == "D"
                  and op["backend"] == req.get("backend", "band") == "band"
                  and it["quadrature"] == "adaptive" and req.get("accelerator", "none") in ("none", "diagonal")

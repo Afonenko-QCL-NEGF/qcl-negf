@@ -12,7 +12,7 @@ from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER, _gap
 from .modular_cell_consistency import verify_cell_centre
 from .modular_cell_mass import count_weak_cells, verify_cell_mass
 from .modular_cell_moments import _EDGES, _MATRICES, verify_moments
-from .modular_cell_panels import candidate_plan
+from .modular_cell_panels import candidate_limit, candidate_plan, pilot_plan
 from .modular_cell_support import (
     EXTREMA,
     cell_storage,
@@ -75,6 +75,7 @@ def _subcell_plan(t):
 
 def verify_cell_plan(t):
     op, a, plan, env = t["operator"], t["axes"], t["plan"], t["environment"]
+    requested = candidate_limit(t)
     level, order = op["cell_level"], op["guard_order"]
     z, e, k, pad = a["nz"], a["ne"], a["nk"], plan["pad"]
     workers = env["julia_threads"]
@@ -108,7 +109,7 @@ def verify_cell_plan(t):
     _require(subcells == ("offgrid" in op) == ("offgrid" in plan), "modular subcell plan selection")
     audit = support_mode(t)
     if resonance:
-        capacity, reserve = candidate_plan(z, e, k)
+        capacity, reserve = candidate_plan(z, e, k, cell_candidate_limit=requested)
         extra += reserve
         cell.update(candidate_capacity=capacity, candidate_bytes=reserve, extra_bytes=extra,
                     max_real=1+5*(1 << (level-1)))
@@ -118,8 +119,7 @@ def verify_cell_plan(t):
         extra += support
         cell.update(cell_support=op["cell_support"], support_bytes=support, extra_bytes=extra)
         if op["cell_support"] == "refine":
-            nodes = (1 << (level-1))-1
-            pilot = 16*(z+1)*e*k*nodes+256*cell["candidate_capacity"]+2**21
+            nodes, pilot = pilot_plan(z, e, k, level, cell["candidate_capacity"])
             extra += pilot
             cell.update(pilot_nodes=nodes, pilot_bytes=pilot, extra_bytes=extra)
             _require(identical(plan["cell"], cell), "modular cell pilot plan")
@@ -130,7 +130,7 @@ def verify_cell_plan(t):
         if subcells:
             _subcell_plan(t)
             disk = saved
-    if audit or subcells:
+    if audit or subcells or "cell_candidate_limit" in op:
         support_budget(t, extra, logs)
     _require(env["required_memory_bytes"] >= plan["required_bytes"] >= t["storage"]["required_bytes"]+extra+3*logs,
              "modular cell plan or memory")
@@ -199,7 +199,7 @@ def _compare_mass(actual, mass, guard):
 def centre_operator(t):
     """Прямые центры на той же сетке, включая все подцентры при дроблении."""
     op = dict(t["operator"], quadrature="centres")
-    for key in ("cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support"):
+    for key in ("cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support", "cell_candidate_limit"):
         op.pop(key, None)
     return op
 

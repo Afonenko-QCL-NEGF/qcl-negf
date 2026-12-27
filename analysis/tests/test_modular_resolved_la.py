@@ -26,7 +26,8 @@ def _write_kernel(area, t, s, fine, inherited):
     records = {}
     h = t["plan"]["offgrid"]["step"]
     for key in t["channels"]:
-        groups = [1, 2] if key == "LO" else [1, 1]
+        split = key == "LO" and t["model"]["groups"] == "two_lo_one_elsewhere"
+        groups = [1, 2] if split else [1, 1]
         if key == "acoustic":
             if inherited:
                 shifts = [0, s]
@@ -43,7 +44,7 @@ def _write_kernel(area, t, s, fine, inherited):
         elif key == "LO":
             bose = t["passport"]["bose"]
             shifts, em, ab = [s], [bose+1], [bose]
-            c = np.full((3, 1, 1, 3), .05)
+            c = np.full((3, 1, 1, 3 if split else 1), .05)
         else:
             shifts, em, ab = [0], [.5], [.5]
             c = np.full((3, 1, 1, 1), .03)

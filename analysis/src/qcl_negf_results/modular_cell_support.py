@@ -7,6 +7,7 @@ import math
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
+from .modular_models import kernel_scratch
 from .modular_resolved_la import resolved_cost
 
 EXTREMA = {"high_min", "high_max", "union_min", "union_max"}
@@ -92,7 +93,9 @@ def _base_cost(t):
     kernels = t["kernel_witness"]
     if "joint_la" in p:
         kernels = t["inherited_kernels"]
-        expected = {"LO": 3, "acoustic": 1}
+        expected = {"acoustic": 1}
+        if t["model"]["lo"] != "off":
+            expected["LO"] = 1 if t["model"]["groups"] == "one_per_channel" else 3
         for channel in ("impurity", "alloy", "IFR"):
             if t["model"][channel.lower()]:
                 expected[channel] = 1
@@ -107,8 +110,7 @@ def _base_cost(t):
         _require("probes" not in spec and type(shape) is list and len(shape) == 4
                  and all(type(x) is int and x > 0 for x in shape), "modular cell support covariance")
         raw += 8*math.prod(shape)
-    scratch = 8*(workers*z*(z+256)+(k*k if "IFR" in kernels else 0)
-                 +(6*z*z if {"LO", "impurity", "IFR"}.intersection(kernels) else 0))
+    scratch = kernel_scratch(z, k, workers, kernels)
     _require(identical(p["kernel_bytes"], raw+scratch) and t["storage"]["kernel_bytes"] >= raw,
              "modular cell support kernel budget")
 

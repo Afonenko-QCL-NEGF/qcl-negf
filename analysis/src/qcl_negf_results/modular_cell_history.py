@@ -6,7 +6,9 @@ import math
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _AMPS, _CURRENT, _NUMBER, _POWER, _gap
-from .modular_cell_panels import check_panel_measure, open_fejer, verify_panels
+from .modular_cell_panels import (
+    DEFAULT_CANDIDATE_LIMIT, candidate_option, check_panel_measure, open_fejer, verify_panels,
+)
 from .modular_cell_support import verify_support_history
 
 _WITNESS = {"level", "count", "compact", "reason", "coverage_verified", "guard", "centre_mass", "history", "direct"}
@@ -97,7 +99,7 @@ def _moment_gates(m, axes):
     return gates
 
 
-def _history(cell, compact, limit, order, *, axes=None):
+def _history(cell, compact, limit, order, *, axes=None, cell_candidate_limit=DEFAULT_CANDIDATE_LIMIT):
     level, guard, history = cell["level"], cell["guard"], cell["history"]
     panels = cell.get("panels")
     start = limit if "panels" in cell else 2
@@ -123,14 +125,15 @@ def _history(cell, compact, limit, order, *, axes=None):
         if panels is None:
             count += (1 << (j+1))-2
         else:
-            rules = verify_panels(panels, axes, level, moments=entry["moments"], guard=guard)
+            rules = verify_panels(panels, axes, level, moments=entry["moments"], guard=guard,
+                                  cell_candidate_limit=cell_candidate_limit)
             count = rules.max_real
             if panels["summary"]["status"] or panels["reason"] != "planned":
                 failed.append("panel_resolution")
             if "refinement" in cell:
                 from .modular_cell_refinement import pilot_history
 
-                rules = pilot_history(cell, axes)
+                rules = pilot_history(cell, axes, cell_candidate_limit=cell_candidate_limit)
             if "support" in cell:
                 failed.extend(verify_support_history(cell, axes, rules))
             if "refinement" in cell and cell["refinement"]["decision"]["action"] in ("invalid", "blocked"):
@@ -258,7 +261,7 @@ def verify_cell_history(operator, row, *, free, compact):
             _require(operator["cell_moments"] is True and type(operator.get("axes")) is dict,
                      "modular cell moment selection")
             axes = operator["axes"]
-        rules = _history(cell, compact, level, order, axes=axes)
+        rules = _history(cell, compact, level, order, axes=axes, cell_candidate_limit=candidate_option(operator))
         if "axes" in operator:
             _bounds(operator["axes"], cell)
         if not free:

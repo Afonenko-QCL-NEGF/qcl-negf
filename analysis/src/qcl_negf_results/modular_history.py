@@ -10,7 +10,9 @@ from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
 from .modular_cell_consistency import verify_cell_consistency
 from .modular_cell_history import verify_cell_history
+from .modular_cell_panels import candidate_limit
 from .modular_cell_support import support_mode
+from .modular_models import DIAGONAL_BDD_IDS
 from .modular_newton_score import direct_mode
 from .modular_radial_history import radial_controls, radial_history
 from .modular_resolved_la import joint_la, resolved_la
@@ -102,6 +104,7 @@ def _anderson_plan(t, steps):
 def _controls(t, mode, steps, free):
     """Сверить явные параметры и раскрытые Runner значения по умолчанию."""
     req = t["request"]
+    limit = candidate_limit(t)
     coord = t["model"]["representation"] == "bdd_coordinates"
     blend, pairs = req.get("blend", .5), req.get("check_pairs", True)
     _require(_finite(blend) and 0 < blend <= 1 and type(pairs) is bool, "modular iteration options")
@@ -130,7 +133,7 @@ def _controls(t, mode, steps, free):
                  and not {"offset", "mass"} & t.keys(), "modular adaptive controls")
         if "offgrid" in req:
             _require(identical(req["model"], t["model"]["id"]) and coord
-                     and req["model"] in ("M3", "M4", "M5", "M6", "M7", "M8")
+                     and req["model"] in DIAGONAL_BDD_IDS
                      and type(req["offgrid"]) is int and req["offgrid"] in (3, 5)
                      and req.get("backend", "band") == "band" and pairs
                      and identical(req.get("history", 0), 0)
@@ -152,10 +155,13 @@ def _controls(t, mode, steps, free):
             _require(req["cell_support"] in ("audit", "refine") and cell.get("cell_rule") == "resonance",
                      "modular cell support option")
             cell["cell_support"] = req["cell_support"]
+        if "cell_candidate_limit" in req:
+            cell["cell_candidate_limit"] = limit
         iteration.update(cell)
     else:
         _require(req.get("quadrature", "centres") == "centres"
-                 and not {"cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support"} & req.keys()
+                 and not {"cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support",
+                          "cell_candidate_limit"} & req.keys()
                  and "cell_files" not in t and "cell" not in t.get("plan", {}), "modular centre controls")
     radial = radial_controls(t)
     iteration.update(radial)
@@ -199,6 +205,7 @@ def history(t, files):
     direct_mode(t)
     audit = support_mode(t)
     if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton", "cell_files", "radial_files", "radial_faces"}) & t.keys():
+        candidate_limit(t)
         return dict(status="unavailable")
     _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")
     request, prep, checks = t["request"], t["preparation"], t["checks"]

@@ -8,13 +8,12 @@ import numpy as np
 from .equilibrium import _require, _same
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_energy_groups import _components
+from .modular_models import INELASTIC_BDD_IDS, model as _model
 
 _PROJECTION_LIMIT = 1.e-8
 _CONFLICT = {"group_start", "phase_start", "phase_power", "start_fraction", "save_history", "anderson",
              "radial_rule", "radial_nodes", "radial_order", "radial_rank", "radial_inertia", "mass_near"}
-_CELL_OPTIONS = {"cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support"}
-_MODELS = {"M5": (False, False, False), "M6": (True, False, False),
-           "M7": (True, True, False), "M8": (True, True, True)}
+_CELL_OPTIONS = {"cell_level", "guard_order", "cell_rule", "cell_moments", "cell_support", "cell_candidate_limit"}
 _CHANGED = {"wn", "wp", "width", "psd", "psd_relative", "kms", "collision_fresh", "fresh", "field_plus_fresh"}
 _COMMON = ("number", "profile", "current", "potential", "G", "L", "P", "used_n", "used_p")
 
@@ -116,12 +115,10 @@ def verify_resolved_plan(t, coarse, base_disk):
     req, op, it, p, env = (t[k] for k in ("request", "operator", "iteration", "plan", "environment"))
     a, model, la = t["axes"], t["model"], t["passport"]["acoustic"]
     joint = joint_la(t)
-    _require(resolved_la(t) and model["id"] == req["model"] in _MODELS
-             and all(model[key] is enabled for key, enabled in zip(
-                 ("impurity", "alloy", "ifr"), _MODELS[model["id"]], strict=True))
-             and model["representation"] == "bdd_coordinates" and model["covariance"] == "D"
-             and model["groups"] == "two_lo_one_elsewhere" and model["la"] == "inelastic_paired"
-             and model["lo"] == "bulk_single_mode" and op["backend"] == req.get("backend", "band") == "band"
+    _require(resolved_la(t) and model["id"] == req["model"] in INELASTIC_BDD_IDS
+             and model["representation"] == "bdd_coordinates"
+             and identical(model, _model(req["model"], req.get("representation")))
+             and op["backend"] == req.get("backend", "band") == "band"
              and it.get("accelerator", "none") == req.get("accelerator", "none") in ("none", "diagonal")
              and it["prepare"] in ("none", "thermal", "damped", "charge", "transfer")
              and not _CONFLICT.intersection(req) and not {"phase_power", "group_start", "history_window",
@@ -248,7 +245,7 @@ def _graph(t, kernels):
     offsets, la = set(), []
     if t["shift"]:
         offsets.add(abs(t["shift"]))
-    for name in ("LO", "acoustic"):
+    for name in ("LO", "acoustic") if t["model"]["lo"] != "off" else ("acoustic",):
         op = kernels[name]
         for i, shift in enumerate(op.shifts):
             if shift and op.covariance[:, :, i].any() and (op.emission[i] or op.absorption[i]):

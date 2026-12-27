@@ -63,12 +63,14 @@ def _explicit(t, L, P, meta, C, probes):
     scale = a["spin"]*a["step"]*a["current_scale"]/(2*math.pi)
     rates = dict(elastic=0., absorption=0., emission=0.)
     for r, m in enumerate(meta["shifts"]):
-        for i, j, e in product(range(nk), range(nk), range(ne-m)):
+        # Энергия снаружи сохраняет один порядок сложения по входным
+        # кольцам у всех выходных, не копируя между ними результат.
+        for e, i, j in product(range(ne-m), range(nk), range(nk)):
             u, v = (e, i), (e+m, j)
             index = {(1, 1): 0, (1, 2): 1, (2, 1): 1, (2, 2): 2}[meta["group"][i], meta["group"][j]]
             block = C[:, :, r, index]
 
-            def projected(x):
+            def projected(x, block=block):
                 if probes is not None:
                     return block.item()*sum(np.outer(q, q)*(q@x@q).real for q in probes)
                 return (np.diag(block[:, 0]) if block.shape[1] == 1 else block)*x
@@ -99,7 +101,7 @@ def _refresh(t, files):
     norms = {}
     wk = np.array(t["axes"]["wk"])
     for key in ("n", "p", "width"):
-        def part(side):
+        def part(side, key=key):
             return (files[side+"_n"]+files[side+"_p"] if key == "width" else files[side+"_"+key])*np.sqrt(wk)
         used, fresh = part("used"), part("fresh")
         norms["width" if key == "width" else "w"+key] = np.linalg.norm(used-fresh)/max(
@@ -114,8 +116,10 @@ def _refresh(t, files):
     t["checks"][-1].update(metrics=m, failures=solver_failures(m, t["shift"]))
 
 
-def _sample(tmp_path, model="M10", shift=1, *, amplitude=False, check=True, previous=None):
-    card, root = _point(tmp_path, shift, previous, model=model, nz=5 if model == "E0" else 3)
+def _sample(tmp_path, model="M10", shift=1, *, amplitude=False, check=True, previous=None, nz=None):
+    if nz is None:
+        nz = 5 if model == "E0" else 3
+    card, root = _point(tmp_path, shift, previous, model=model, nz=nz)
     t = _series(card, root, "used" if previous else None)
     t["request"]["check_pairs"] = check
     card.write_bytes(_toml(t["request"]))
@@ -125,7 +129,7 @@ def _sample(tmp_path, model="M10", shift=1, *, amplitude=False, check=True, prev
              for key, record in t["mode_files"].items() if record["element"] == "ComplexF64"}
     files["fresh_n"].fill(0.)
     files["fresh_p"].fill(0.)
-    names = ["acoustic"] if model == "E0" else ["LO", "acoustic"]
+    names = ["acoustic"] if t["model"]["lo"] == "off" else ["LO", "acoustic"]
     names += [k for k in ("impurity", "IFR", "alloy") if t["model"][k.lower()]]
     for name in names:
         meta, C, probes = _kernel(root, t, name, amplitude)

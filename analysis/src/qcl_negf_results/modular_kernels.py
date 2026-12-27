@@ -9,6 +9,7 @@ import numpy as np
 from .equilibrium import _CHANNELS, _require, _same
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
+from .modular_models import S_IDS
 from .modular_offgrid import offgrid_factor
 from .modular_resolved_la import resolved_la, resolved_shifts
 
@@ -102,6 +103,9 @@ def read_kernels(root, t, *, inherited=False):
             expected.add(name+"_probes.bin")
         dims = [nz, width] if probes is None else [1, 1]
         covariance = _file(directory, name+"_covariance", row["covariance"], [*dims, len(shifts), pairs])
+        if model.get("id") in S_IDS:
+            _require(model["groups"] == "one_per_channel" and model["covariance"] == "D"
+                     and np.min(covariance) >= 0., "modular S diagonal covariance "+name)
         expected.add(name+"_covariance.bin")
         kernels[name] = Kernel(group, shifts, row["emission"], row["absorption"], covariance, probes)
     _require(expected == {p.name for p in directory.iterdir()}, "modular kernel file set")

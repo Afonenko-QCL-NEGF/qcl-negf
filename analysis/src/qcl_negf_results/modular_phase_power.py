@@ -9,6 +9,7 @@ import numpy as np
 from .equilibrium import _EPS, _require, _same
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _POWER
 from .modular_kernels import _groups
+from .modular_models import DIAGONAL_BDD_IDS
 from .modular_offgrid import offgrid_factor
 from .modular_scatter import _matrix_error, _transfer
 
@@ -90,7 +91,7 @@ def _schema(t):
     ne, shift = a["ne"], t["shift"]
     model = t["model"]
     _require(t["request"].get("phase_power") is True and s > 1 and op["offgrid"] == s
-             and model["id"] in ("M3", "M4", "M5", "M6", "M7", "M8")
+             and model["id"] in DIAGONAL_BDD_IDS
              and model["covariance"] == "D" and model["representation"] == "bdd_coordinates"
              and t["request"].get("check_pairs", True) is True and t["iteration"]["check_pairs"] is True
              and op["quadrature"] == "centres" and op["dispersion"] == "causal" and op["backend"] == "band"

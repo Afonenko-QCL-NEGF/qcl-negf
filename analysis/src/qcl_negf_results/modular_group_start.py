@@ -10,6 +10,7 @@ from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
 from .modular_fill_start import _read_start, first_saved_input
 from .modular_groups import _support, _validate_support
+from .modular_models import DIAGONAL_BDD_IDS, kernel_scratch
 from .modular_offgrid import _point_disk, offgrid_factor
 
 _OPTIONS = {"a", "b", "sign", "fraction"}
@@ -29,7 +30,7 @@ def _options(t):
              and q["sign"] in (-1, 0, 1)
              and type(q["fraction"]) in (int, float) and 0. < q["fraction"] <= 1.,
              "modular group_start options")
-    _require(model["id"] == req["model"] and model["id"] in {"M3", "M4", "M5", "M6", "M7", "M8"}
+    _require(model["id"] == req["model"] and model["id"] in DIAGONAL_BDD_IDS
              and model["representation"] == "bdd_coordinates" and model["covariance"] == "D"
              and op["backend"] == req.get("backend", "band") == "band"
              and op["dispersion"] == req.get("dispersion", "causal") == "causal"
@@ -103,7 +104,7 @@ def _base_plan(t, kernels):
     _require(identical(plan["lengths"], lengths) and identical(plan["chain_bytes"], chain),
              "modular group_start chain budget")
     kernel = sum(v.covariance.nbytes for v in kernels.values())
-    scratch = 8*(workers*(z*z+256*z)+6*z*z+(k*k if "IFR" in kernels else 0))
+    scratch = kernel_scratch(z, k, workers, kernels)
     _require(plan["kernel_bytes"] == kernel+scratch and type(storage["kernel_bytes"]) is int
              and storage["kernel_bytes"] >= kernel, "modular group_start kernel budget")
     fixed = (15+2*len(kernels)+4*history)*plan["matrix"]+16*z*z*(e+2*d*h)*k+8*e*k*(4*z+32)

@@ -3,6 +3,7 @@ import math
 
 from .equilibrium import _require
 from .equilibrium_bdd_checkpoint import identical
+from .modular_models import INELASTIC_BDD_IDS
 from .modular_newton_score import direct_improved, direct_mode, direct_tail, verify_direct, verify_direct_plan
 
 WARMUP = 224
@@ -232,7 +233,7 @@ def _audit(t, newton, ready, limit):
 def verify_newton(t):
     """Проверить арифметику записанных проб и стык с первой полной свободной подстановкой."""
     n, req, model = t["newton"], t["request"], t["model"]
-    _require(t["shift"] != 0 and model["id"] in ("M5", "M6", "M7", "M8") and model["covariance"] == "D"
+    _require(t["shift"] != 0 and model["id"] in INELASTIC_BDD_IDS and model["covariance"] == "D"
              and model["representation"] == "bdd_coordinates" and req.get("backend", "band") == "band"
              and req.get("accelerator") == "diagonal", "modular Newton model")
     groups = t["groups"]

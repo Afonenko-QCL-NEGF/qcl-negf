@@ -9,6 +9,7 @@ from .equilibrium import _E, _EPS, _HBAR, _M0, _measure, _require, _same, _unit,
 from .equilibrium_matsubara import _bdd
 from .modular_cell_green import _accumulate, _result
 from .modular_green import _LIMIT, _centre, _layout, _sigma, _surfaces
+from .modular_models import BDD_IDS
 
 
 def _counts(rules, nk):
@@ -44,7 +45,7 @@ def _rule(rule, lo, hi):
 
 def _plan(t, files, samples, counts, max_bytes, max_work):
     op, a = t["operator"], t["axes"]
-    _require(t["model"]["id"] in ("E0", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10")
+    _require(t["model"]["id"] in BDD_IDS
              and op.get("radial_rule") in ("rational", "gauss") and 0 < a["step"] < math.inf,
              "modular radial Green BDD model or rule")
     layout = _layout(t, files, samples, max_bytes, max_work, "centres")

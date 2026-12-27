@@ -37,11 +37,12 @@ def _plan(s, shift, model, method):
     t.update(mode_files=inputs[-1], free_files=inputs[:-1],
              cell_files=[{"step": i, "mode_files": deepcopy(x)} for i, x in enumerate(inputs, 1)])
     for channel, witness in t["kernel_witness"].items():
-        pairs = 3 if channel == "LO" and model != "M3" else 1
+        pairs = 3 if channel == "LO" and model in ("M5", "M6", "M7", "M8") else 1
         witness["covariance"] = {"shape": [3, 1, len(witness["shifts"]), pairs]}
     # По 24 байта на диагональный блок. Число оболочек LA не умножается на s.
-    blocks = {"M3": 2, "M5": 6, "M6": 7, "M7": 8, "M8": 9}[model]
-    kernel = 24*blocks+8*(4*3*(3+256)+54+(4 if model == "M8" else 0))
+    blocks = {"M3": 2, "M5": 6, "M6": 7, "M7": 8, "M8": 9,
+              "S0": 3, "S1": 4, "S2": 4, "S3": 5, "S4": 6, "S5": 7}[model]
+    kernel = 24*blocks+8*(4*3*(3+256)+(0 if model == "S0" else 54)+(4 if model in ("M8", "S5") else 0))
     # При шаге ±1 две независимые цепи используют два буфера.
     length, slots = (9, 2) if shift else (5, 4)
     frame = 16*(549+528*length)

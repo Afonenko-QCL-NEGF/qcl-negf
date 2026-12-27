@@ -9,6 +9,7 @@ from .equilibrium import _E, _EPS, _KB, _require, _same
 from .equilibrium_bdd_chain import _fermi
 from .equilibrium_bdd_replay import _NUMBER, _gap
 from .modular_green import _geometry
+from .modular_models import DIAGONAL_BDD_IDS
 from .modular_offgrid import offgrid_axis
 from .modular_offset_chain import _blocks, _dispersion, _ends
 
@@ -19,7 +20,7 @@ def _grid(t, info):
     a, p, op = t["axes"], t["passport"], t["operator"]
     nz, ne, nk, shift = a["nz"], a["ne"], a["nk"], t["shift"]
     periods = op["periods"]
-    _require(t["model"]["id"] in ("M3", "M4", "M5", "M6", "M7", "M8")
+    _require(t["model"]["id"] in DIAGONAL_BDD_IDS
              and t["model"]["representation"] == "bdd_coordinates" and t["model"]["covariance"] == "D"
              and op["backend"] == "band" and op["dispersion"] == "causal" and op["quadrature"] == "centres"
              and op["tails"] == 0 and type(periods) is int and periods >= 3 and periods % 2 == 1

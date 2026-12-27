@@ -48,7 +48,8 @@ def _resources(t, kernels):
     record = 7*matrix+64*e+3*32+65536
     copies = t["iteration"]["free"]
     kernel = sum(op.covariance.nbytes for op in kernels.values())
-    scratch = 8*(3*777+54+(4 if "IFR" in kernels else 0))
+    scratch = 8*(3*777+(54 if {"LO", "impurity", "IFR"}.intersection(kernels) else 0)
+                 +(4 if "IFR" in kernels else 0))
     chain = 1200*e+84816+2*(84816+3888)
     buffers = (15+2*len(kernels))*matrix+288*(e+4*t["request"]["offgrid"])+16*e*44
     plan.update(modes=0, chain_bytes=chain, kernel_bytes=kernel+scratch,
@@ -96,6 +97,9 @@ def _start(tmp_path, *, mode="mean", s=3, shift=1, model="M3", free=1):
     n[0, :s, 1] = np.arange(s)*np.nextafter(0., 1.)
     p[1, s:2*s, 1] = np.arange(s)*2.**-90
     n[2, -s:, 1] = -0.
+    if model in ("S0", "S2"):
+        n[:, :, 0] = n[:, :, 1]
+        p[:, :, 0] = p[:, :, 1]
     fresh = dict(fresh_U=np.array([.01, -.02, .03]))
     for name, diag in (("n", n), ("p", p)):
         x = np.zeros((3, 3, 5*s, 2), dtype=complex, order="F")
@@ -125,7 +129,8 @@ def _check(root, t, source, kernels):
     return verify_phase_transfer(root, t, source=source, kernels=kernels)
 
 
-@pytest.mark.parametrize("s,shift,free,model", [(3, 1, 1, "M3"), (5, -1, 2, "M5"), (15, 1, 3, "M8")])
+@pytest.mark.parametrize("s,shift,free,model", [(3, 1, 1, "M3"), (5, -1, 2, "M5"), (15, 1, 3, "M8"),
+                                                 (3, -1, 1, "S0"), (5, 1, 2, "S2")])
 @pytest.mark.parametrize("mode", ["resolved", "mean", "mean_n", "mean_p"])
 def test_witness_and_first_free_step(tmp_path, s, shift, free, model, mode):
     root, t, source, kernels = _start(tmp_path, mode=mode, s=s, shift=shift, free=free, model=model)

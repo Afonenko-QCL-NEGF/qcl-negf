@@ -9,7 +9,8 @@ from typing import NamedTuple
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .modular_cell_panels import (
-    _MIN_WIDTH, _rank, _resolution, check_panel_measure, open_fejer, panel_layout, panel_rules,
+    DEFAULT_CANDIDATE_LIMIT, _MIN_WIDTH, _positive_limit, _rank, _resolution, check_panel_measure,
+    open_fejer, panel_layout, panel_rules, retained_count,
 )
 
 _IDS = ("panel", "index", "halves", "donor", "receiver")
@@ -31,14 +32,15 @@ def _address(rec):
         type(rec["component"]) is int and rec["component"] >= 0)
 
 
-def _points(p, candidates):
+def _points(p, candidates, capacity):
     """На подготовке может быть известна только часть отметок из исходного журнала."""
     summary = p.get("summary")
     if "summary" in p:
         _require(type(summary) is dict, "modular reselect catalogue")
         top, chosen, n = summary["top"], p["chosen"], summary["retained"]
-        _require(type(n) is int and 0 <= n <= 4096 and type(top) is list and type(chosen) is list
+        _require(type(n) is int and 0 <= n <= capacity and type(top) is list and type(chosen) is list
                  and len(top) == min(8, n) and len(chosen) <= min(8, n), "modular reselect catalogue")
+        retained_count(summary, capacity)
         if candidates is None:
             candidates = sorted(top+[c for c in chosen if c not in top], key=_rank)
         else:
@@ -46,7 +48,7 @@ def _points(p, candidates):
     else:
         _require(candidates is not None, "modular reselect missing candidates")
         n = len(candidates)
-    _require(type(candidates) is list and len(candidates) <= n <= 4096, "modular reselect retained")
+    _require(type(candidates) is list and len(candidates) <= n <= capacity, "modular reselect retained")
     for c in candidates:
         _require(type(c) is dict and (c.keys() == _FULL or (summary is None and c.keys() == _POINT))
                  and _real(c["phase"], c["spread"], c["score"]) and -.5 <= c["phase"] <= .5
@@ -55,17 +57,17 @@ def _points(p, candidates):
             _require(c["kind"] in ("line", "split", "edge") and -.5 < c["phase"] < .5
                      and all(type(c[k]) is int and c[k] > 0 for k in ("e", "k")), "modular reselect location")
     if any("kind" in c for c in candidates):
-        _require(all("kind" in c for c in candidates) and candidates == sorted(candidates, key=_rank),
+        _require(all("kind" in c for c in candidates) and all(_rank(a) <= _rank(b) for a, b in pairwise(candidates)),
                  "modular reselect retained priority")
     if summary is not None:
         _require(identical(top, candidates[:8]), "modular reselect retained priority")
     return candidates, n
 
 
-def _initial(p, candidates, level):
+def _initial(p, candidates, level, capacity):
     _require(type(level) is int and 5 <= level <= 8 and type(p) is dict and p.keys() <= _INPUT,
              "modular reselect level or initial fields")
-    points, n = _points(p, candidates)
+    points, n = _points(p, candidates, _positive_limit(capacity))
     bounds, orders, chosen, omitted = panel_layout(points, level)
     rule = panel_rules(p["bounds"], p["orders"], level)
     _require(identical(bounds, p["bounds"]) and identical(orders, p["orders"])
@@ -279,8 +281,8 @@ class _Choice(NamedTuple):
 class _Replay:
     """Различать невозможное решение и несколько вариантов на границе округления."""
 
-    def __init__(self, p, candidates, limits, level):
-        self.old, self.points, self.missing = _initial(p, candidates, level)
+    def __init__(self, p, candidates, limits, level, capacity):
+        self.old, self.points, self.missing = _initial(p, candidates, level, capacity)
         self.bounds, self.orders, self.level = p["bounds"], p["orders"], level
         self.high = _grid(self.old.high, self.bounds)
         self.shifted = _grid(self.old.shifted, self.bounds, shifted=True)
@@ -417,11 +419,13 @@ def _measured(nodes, weights, report, final, replay):
     _require(trials.isdisjoint([0., *replay.pilot.nodes, *nodes]), "modular reselect shifted overlap")
 
 
-def verify_cell_reselect(panels, candidates, limits_result, report, level, *, nodes=None, weights=None):
+def verify_cell_reselect(panels, candidates, limits_result, report, level, *, nodes=None, weights=None,
+                         candidate_capacity=DEFAULT_CANDIDATE_LIMIT):
     """Сверить выбор, неизменную цену и геометрию по исходным данным Solver.
 
     На свободном шаге candidates содержит все retained в порядке приоритета.
     При candidates=None доступен только исходный журнал top и chosen.
+    candidate_capacity уже ограничена числом направлений на фактической сетке.
     Пара nodes, weights при наличии относится к окончательному high.
     Сверка limits_result с дугами и значениями пилота выполняется отдельно.
     """
@@ -434,7 +438,7 @@ def verify_cell_reselect(panels, candidates, limits_result, report, level, *, no
         change = action in ("shrink", "redistribute")
         _require(report["changed"] is change, "modular reselect changed")
         final = panel_rules(report["bounds"], report["orders"], level)
-        replay = _Replay(panels, candidates, limits_result, level)
+        replay = _Replay(panels, candidates, limits_result, level, candidate_capacity)
         cost = _cost(replay.old, final)
         _require(identical(report["count"], cost["after"]) and identical(report["distinct"], cost["distinct"])
                  and cost["before"] == cost["after"] <= 1+5*(1 << (level-1))

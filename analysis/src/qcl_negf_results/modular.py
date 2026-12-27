@@ -17,44 +17,25 @@ from .equilibrium_bdd_measurement import _array
 from .equilibrium_bdd_mesh import resolve_cells
 from .equilibrium_matsubara import _bdd
 from .modular_authors import author_chain
+from .modular_cell_panels import candidate_option
 from .modular_cells import verify_cells
 from .modular_radial import verify_radial
 from .modular_offgrid import offgrid_axis, offgrid_factor
 from .modular_offgrid_replay import offgrid_replay
-from .modular_resolved_la import paired_la, resolved_la
+from .modular_resolved_la import _same_bits, paired_la, resolved_la
 from .modular_fill_start import first_saved_input, verify_fill_start
 from .modular_group_start import verify_group_start
 from .modular_phase_transfer import verify_phase_transfer
 from .modular_history import history
 from .modular_history_window import verify_history_window, verify_history_link
 from .modular_kernels import read_kernels
+from .modular_models import S_IDS, model as _model, verify_s_record
 from .modular_newton_score import verify_direct_input
 from .modular_observables import metric_header, projector, replay
 from .modular_scatter import scatter
 
 _UNSEALED = {"seal_sha256", "elapsed_seconds", "maxrss_bytes"}
 _MATRICES = ("used_n", "used_p", "fresh_n", "fresh_p", "G", "L", "P")
-
-
-def _model(name, representation=None):
-    """Раскрыть E0 и десять последовательных замен из спецификации modular27."""
-    model = dict(id="E0", representation="wannier_5", lo="off", la="elastic_cutoff",
-                 impurity=False, alloy=False, ifr=False, covariance="D", groups="one_per_channel")
-    changes = (("lo", "bulk_single_mode"), ("representation", "wannier_8"),
-               ("representation", "bdd_coordinates"), ("groups", "two_lo_one_elsewhere"),
-               ("la", "inelastic_paired"), ("impurity", True), ("alloy", True), ("ifr", True),
-               ("covariance", "full"), ("groups", "all_rings"))
-    for level, (key, value) in enumerate(changes, 1):
-        if model["id"] == name:
-            break
-        model.update(id=f"M{level}")
-        model[key] = value
-    _require(name == model["id"], "modular model id")
-    if representation is not None:
-        _require(name == "E0" and representation in ("wannier_5", "wannier_8", "bdd_coordinates"),
-                 "modular control representation")
-        model["representation"] = representation
-    return model
 
 
 def _sha(path):
@@ -71,6 +52,9 @@ def _summary(root):
     _require(t["schema"] == "qcl-modular/v1" and t["process"] == "completed" and t["diagnostic_only"] is True
              and t["physical_validation"] == "pending" and t.get("mode_endian", "little") == "little",
              "modular process or format")
+    if t["model"]["id"] in S_IDS:
+        verify_s_record(t)
+        _require(not resolved_la(t) or paired_la(t), "modular S LA pair version")
     elapsed, memory = t.get("elapsed_seconds", 0.), t.get("maxrss_bytes", 0)
     _require(type(elapsed) in (float, int) and math.isfinite(elapsed) and elapsed >= 0
              and type(memory) is int and memory >= 0, "modular resource counters")
@@ -110,6 +94,9 @@ def _inputs(card, t):
     _require("mass_near" not in request or "request" in t, "modular field mass near request")
     _require("newton_acceptance" not in request or "request" in t, "modular Newton direct request")
     _require("cell_support" not in request or "request" in t, "modular cell support request")
+    if "cell_candidate_limit" in request:
+        _require("request" in t, "modular cell candidate limit request")
+        candidate_option(request)
     _require(request.get("cell_rule") != "resonance" or "request" in t, "modular cell resonance request")
     _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
              or "request" in t, "modular radial request")
@@ -169,6 +156,12 @@ def _arrays(root, t):
         _require(identical(record["shape"], list(shape)) and record["element"] == element,
                  "modular binary shape or type "+key)
         files[key] = _array(root, key, record, "little")
+    if t.get("model", {}).get("id") in S_IDS:
+        # Один и тот же результат свёртки для всех выходных колец, даже
+        # если вход, G, L и P зависят от k. Сравнить и знаки нулей.
+        for key in ("fresh_n", "fresh_p"):
+            first, others = files[key][..., :1], files[key][..., 1:]
+            _require(_same_bits(others, np.broadcast_to(first, others.shape)), "modular S rings "+key)
     return files
 
 
@@ -293,6 +286,11 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     parent_cell = verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
     verify_radial(prior, old, parent_files, parent_history.get("free", 1), _arrays)
     parent_kernels = read_kernels(prior, old) if "kernel_witness" in old else None
+    if old["model"]["id"] in S_IDS:
+        from .modular_groups import verify_groups
+
+        _require(verify_groups(old, parent_files, parent_kernels)["status"] == "checked",
+                 "modular S restart groups")
     if resolved_la(t):
         _require(identical(old["inherited_kernels"], t["inherited_kernels"]),
                  "modular restart LA kernels")
@@ -372,6 +370,8 @@ def _read(card, root, prior, *, green=False, offset=False):
     restart = _restart(root, prior, t, files=files, kernels=kernels)
     earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
+    if t["model"]["id"] in S_IDS:
+        result["fresh_identical_by_ring"] = True
     measured = scatter(t, files, kernels) if paired_la(t) else None
     cells = verify_cells(root, t, files, steps.get("free", 1), _arrays, kernels=kernels, green=green)
     direct = offgrid_replay(root, t, files, _arrays, kernels=kernels, green=green,

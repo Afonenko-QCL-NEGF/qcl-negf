@@ -16,6 +16,7 @@ from .modular_green import (
     _layout,
     _selection,
 )
+from .modular_models import BDD_IDS
 
 
 def _rule(nodes, weights, max_bytes):
@@ -95,7 +96,7 @@ def _combine(points, singles, nz, periods):
 
 def _plans(t, files, samples, count, max_bytes, max_work, moments, grouped):
     a, op = t["axes"], t["operator"]
-    _require(t["model"]["id"] in ("E0", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10")
+    _require(t["model"]["id"] in BDD_IDS
              and op["dispersion"] == "causal" and math.isfinite(a["step"]) and a["step"] > 0,
              "modular cell Green causal BDD model")
     search = 4*a["ne"]*a["nk"] + 3*a["ne"] if samples is None else 0

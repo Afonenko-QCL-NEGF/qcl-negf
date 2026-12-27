@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 from collections import Counter
+from itertools import pairwise
 import math
 
 import numpy as np
 
 from .equilibrium import _EPS, _require
+from .equilibrium_bdd_checkpoint import identical
 from .modular_cell_contour import _arc
 from .modular_cell_history import _fejer
 from .modular_cell_mass import _inputs, _norm
 from .modular_cell_moments import _EDGES, _MATRICES
-from .modular_cell_panels import candidate_plan, panel_gap, panel_layout, verify_panels
+from .modular_cell_panels import _candidate, candidate_limit, candidate_plan, panel_gap, panel_layout, verify_panels
 
 _GROUP = float(128*_EPS)
 _HALF = math.nextafter(.5, 0.)
@@ -32,11 +34,12 @@ def _validate(t, low, high, moments):
     scale, step = _inputs(t, arrays)
     nz, _, ne, nk = high.shape
     plan = t.get("plan", {}).get("cell")
-    capacity, extra = candidate_plan(nz, ne, nk)
+    requested = candidate_limit(t)
+    capacity, extra = candidate_plan(nz, ne, nk, cell_candidate_limit=requested)
     _require(type(plan) is dict and plan.get("rule") == "resonance" and plan.get("cell_moments") is True
-             and plan.get("check") == "split_gauss_7_16" and plan.get("max_nodes") == (1 << level)-1
-             and plan.get("guard_order") == order and plan.get("level") == level
-             and plan.get("candidate_capacity") == capacity and plan.get("candidate_bytes") == extra,
+             and plan.get("check") == "split_gauss_7_16" and identical(plan.get("max_nodes"), (1 << level)-1)
+             and identical(plan.get("guard_order"), order) and identical(plan.get("level"), level)
+             and identical(plan.get("candidate_capacity"), capacity) and identical(plan.get("candidate_bytes"), extra),
              "modular cell candidate plan")
     for key in _EDGES:
         x = moments[key]
@@ -52,7 +55,7 @@ def _validate(t, low, high, moments):
                      and all(np.isfinite(moments[key][part]).all() and (moments[key][part] >= 0.).all()
                              for key in _EDGES), "modular cell candidate finite moments")
     height = float(_arc(2*order, step)[1][0].imag*step)
-    return scale, min(.5, max(math.ulp(.5), height/step)), capacity, level
+    return scale, min(.5, max(math.ulp(.5), height/step)), capacity, level, requested
 
 
 def _rank(c):
@@ -170,11 +173,15 @@ def _status(s):
 
 
 def _replay(low, high, moments, scale, h, capacity, watch):
-    """Память определяется ёмкостью списка и размером одной пары (e,k)."""
+    """Помимо входов храним O(C + nz²), при отборе сортируем не более 2C меток."""
     nz, _, ne, nk = high.shape
     small = (low, moments["low_m1"], moments["low_m2"])
     large = (high, moments["high_m1"], moments["high_m2"])
-    points, seen, examples = [], {}, []
+    points, unmatched, examples = [], {}, []
+    # Обратный порядок индексов позволяет снять все записи текущей ячейки
+    # с конца списка. Даже в случае ничьей у отсечки сравниваем с полным
+    # набором локальных направлений, пока он ещё находится в памяти.
+    pending = sorted(watch, key=lambda item: (item[1]["k"], item[1]["e"]), reverse=True)
     causes = Counter()
     s = dict(cells=ne*nk, count=0, edge=0, invalid=0, ambiguous=0,
              score_sum=0., score_max=0., excluded_mass=0., arc_difference=0.)
@@ -215,8 +222,20 @@ def _replay(low, high, moments, scale, h, capacity, watch):
                 cutoff_mass += _GROUP*nz*nz*max(scale, float(max(norms)))
                 if len(examples) < 4:
                     examples.append(dict(e=a, k=b, causes=sorted(flags)))
-            if (a, b) in watch:
-                seen[a, b] = cell, flags
+            if pending and (pending[-1][1]["e"], pending[-1][1]["k"]) == (a, b):
+                # top и chosen могут ссылаться на ту же линию, что и пилот.
+                # Внутри одного списка число записей каждого типа ограничено
+                # числом восстановленных отметок этого типа до отсечения.
+                available = Counter(point["kind"] for point in cell)
+                claimed = Counter()
+                while pending and (pending[-1][1]["e"], pending[-1][1]["k"]) == (a, b):
+                    label, saved = pending.pop()
+                    kind = saved["kind"]
+                    claimed[label, kind] += 1
+                    if claimed[label, kind] > available[kind] or not any(_same(saved, point) for point in cell):
+                        sensitive = "edge" in flags if kind == "edge" else bool(flags-{"edge"})
+                        if not sensitive:
+                            unmatched.setdefault(label, (a, b))
             for c in cell:
                 s["score_sum"] += c["score"]
                 s["score_max"] = max(s["score_max"], c["score"])
@@ -225,6 +244,7 @@ def _replay(low, high, moments, scale, h, capacity, watch):
                 if len(points) == 2*capacity:
                     points.sort(key=_rank)
                     del points[capacity:]
+    _require(not pending, "modular cell candidate address")
     points.sort(key=_rank)
     del points[capacity:]
     s.update(retained=len(points), dropped=s["count"]-len(points), top=points[:8])
@@ -233,7 +253,7 @@ def _replay(low, high, moments, scale, h, capacity, watch):
              "modular cell candidate aggregate")
     rounding = dict(cells=uncertain, causes=dict(sorted(causes.items())), examples=examples,
                     score_bound=sensitive_mass, cutoff_bound=cutoff_mass)
-    return s, points, seen, rounding
+    return s, points, unmatched, rounding
 
 
 def _resolution(points, rules, level):
@@ -299,14 +319,10 @@ def _compare_summary(saved, fresh, rounding, nz):
     return changes
 
 
-def _compare_points(saved, fresh, seen, changes, rounding, key):
-    # Даже если восьмёрка на границе приоритета изменилась, проверяем
-    # у каждой сохранённой отметки её исходную пару (e,k) до отсечки.
-    for c in saved:
-        cell, flags = seen[c["e"], c["k"]]
-        if not any(_same(c, d) for d in cell):
-            _require("edge" in flags if c["kind"] == "edge" else bool(flags-{"edge"}),
-                     f"modular cell candidate {key} at e={c['e']}, k={c['k']}")
+def _compare_points(saved, fresh, unmatched, changes, rounding, key):
+    if key in unmatched:
+        e, k = unmatched[key]
+        raise ValueError(f"modular cell candidate {key} at e={e}, k={k}")
     if len(saved) == len(fresh) and all(_same(c, d) for c, d in zip(saved, fresh, strict=True)):
         return
     if not rounding["cells"]:
@@ -321,20 +337,27 @@ def _compare_points(saved, fresh, seen, changes, rounding, key):
 
 
 def _compare(t, low, high, moments, panels, retained):
-    scale, h, capacity, level = _validate(t, low, high, moments)
-    rules = verify_panels(panels, t["axes"], level)
+    scale, h, capacity, level, requested = _validate(t, low, high, moments)
+    rules = verify_panels(panels, t["axes"], level, cell_candidate_limit=requested)
     saved = panels["summary"]
-    watch = {(c["e"], c["k"]) for c in saved["top"]+panels["chosen"]}
+    batches = {"top": saved["top"], "chosen": panels["chosen"]}
     if retained is not None:
-        watch.update((c["e"], c["k"]) for c in retained)
-    fresh, points, seen, rounding = _replay(low, high, moments, scale, h, capacity, watch)
+        _require(type(retained) is list and len(retained) == saved["retained"] <= capacity,
+                 "modular cell candidate retained count")
+        for c in retained:
+            _candidate(c, t["axes"], None)
+        _require(identical(saved["top"], retained[:8]) and all(_rank(a) <= _rank(b) for a, b in pairwise(retained)),
+                 "modular cell candidate retained priority")
+        batches["retained_points"] = retained
+    watch = ((key, c) for key, batch in batches.items() for c in batch)
+    fresh, points, unmatched, rounding = _replay(low, high, moments, scale, h, capacity, watch)
     changes = _compare_summary(saved, fresh, rounding, high.shape[0])
-    _compare_points(saved["top"], fresh["top"], seen, changes, rounding, "top")
+    _compare_points(saved["top"], fresh["top"], unmatched, changes, rounding, "top")
     if retained is not None:
-        _compare_points(retained, points, seen, changes, rounding, "retained_points")
+        _compare_points(retained, points, unmatched, changes, rounding, "retained_points")
     bounds, orders, ids, omitted = panel_layout(points, level)
     chosen = [points[i] for i in ids]
-    _compare_points(panels["chosen"], chosen, seen, changes, rounding, "chosen")
+    _compare_points(panels["chosen"], chosen, unmatched, changes, rounding, "chosen")
     if len(bounds) != len(panels["bounds"]) or not np.allclose(bounds, panels["bounds"], atol=1.e-10, rtol=0.):
         changes.append("bounds")
     if orders != panels["orders"]:
@@ -368,10 +391,13 @@ def _compare(t, low, high, moments, panels, retained):
                 for key in changes if key != "retained_points"}
     if "retained_points" in changes:
         reported["retained_points"] = len(retained)
-    return dict(verification=verified, reason="reproduced" if verified else "rounding_sensitive",
-                coverage_verified=False, limits=limit, differences=changes, reported=reported, rounding=rounding,
-                summary=fresh, chosen=chosen, bounds=bounds, orders=orders, omitted=len(omitted),
-                unresolved=unresolved, panel_reason=reason)
+    result = dict(verification=verified, reason="reproduced" if verified else "rounding_sensitive",
+                  coverage_verified=False, limits=limit, differences=changes, reported=reported, rounding=rounding,
+                  summary=fresh, chosen=chosen, bounds=bounds, orders=orders, omitted=len(omitted),
+                  unresolved=unresolved, panel_reason=reason)
+    if "cell_candidate_limit" in t["operator"]:
+        result.update(cell_candidate_limit=requested, candidate_capacity=capacity)
+    return result
 
 
 def verify_candidates(t, low, high, moments, panels, *, retained=None):

@@ -10,6 +10,7 @@ import numpy as np
 from .equilibrium import _EPS, _require
 
 _MIN_WIDTH = 2.**-38
+DEFAULT_CANDIDATE_LIMIT = 4096
 
 
 class PanelRules(NamedTuple):
@@ -152,12 +153,60 @@ _COUNTS = {"status", "count", "retained", "dropped", "edge", "invalid", "ambiguo
 _VALUES = {"excluded_mass", "arc_difference", "score_sum", "score_max"}
 
 
-def candidate_plan(z, e, k):
+def _positive_limit(value):
+    _require(type(value) is int and 0 < value < 2**63, "modular cell candidate limit")
+    return value
+
+
+def candidate_option(record):
+    """Запрошенный предел до ограничения числом возможных отметок на сетке."""
+    if "cell_candidate_limit" not in record:
+        return DEFAULT_CANDIDATE_LIMIT
+    _require(record.get("quadrature") == "adaptive" and record.get("cell_rule") == "resonance"
+             and record.get("cell_moments") is True, "modular cell candidate limit options")
+    return _positive_limit(record["cell_candidate_limit"])
+
+
+def candidate_limit(t):
+    """Даже явные 4096 надо отличать от отсутствия ключа при рестарте."""
+    req, op, it, plan, storage = (t.get(k, {}) for k in ("request", "operator", "iteration", "plan", "storage"))
+    key = "cell_candidate_limit"
+    enabled = key in req
+    _require(all(key not in obj for obj in (t, plan, plan.get("cell", {}), storage))
+             and not any({"candidate_capacity", "candidate_bytes"}.intersection(obj)
+                         for obj in (t, plan, storage, req, op, it))
+             and (key in op) == (key in it) == enabled, "modular cell candidate limit markers")
+    limit = candidate_option(req)
+    if enabled:
+        _require(candidate_option(op) == candidate_option(it) == limit,
+                 "modular cell candidate limit mismatch")
+    return limit
+
+
+def candidate_plan(z, e, k, *, cell_candidate_limit=DEFAULT_CANDIDATE_LIMIT):
+    _require(all(type(x) is int and x > 0 for x in (z, e, k)), "modular cell candidate axes")
     count = (3*z+2)*e*k
-    capacity = min(4096, count)
+    capacity = min(_positive_limit(cell_candidate_limit), count)
     extra = 2**20+16*(64*z*z+512*z)+1024*capacity
     _require(max(count, extra, 16*z*z*e*k) < 2**63, "modular cell panel address space")
     return capacity, extra
+
+
+def pilot_plan(z, e, k, level, capacity):
+    """Резерв пилота на все допустимые отметки до получения фактических моментов."""
+    nodes = _budget(level)//2-1
+    extra = 16*(z+1)*e*k*nodes+256*capacity+2**21
+    _require(extra < 2**63, "modular cell pilot address space")
+    return nodes, extra
+
+
+def retained_count(summary, capacity):
+    """Длина действительного списка и бит отсечения в краткой записи или у пилота."""
+    n, kept, dropped, status = (summary[k] for k in ("count", "retained", "dropped", "status"))
+    _require(all(type(x) is int and x >= 0 for x in (n, kept, dropped, status))
+             and kept == min(n, capacity) and dropped == n-kept and status < 32
+             and bool(status & 8) == bool(dropped), "modular cell panel status or cardinality")
+    return kept
 
 
 def _rank(c):
@@ -213,7 +262,7 @@ def _origins(known, summary, nz, moments):
                  "modular cell panel edge maximum")
 
 
-def _catalog(p, axes, moments, guard):
+def _catalog(p, axes, moments, guard, cell_candidate_limit):
     s = p["summary"]
     _require(type(s) is dict and s.keys() == _COUNTS | _VALUES | {"top"}
              and all(type(s[k]) is int and s[k] >= 0 for k in _COUNTS)
@@ -221,15 +270,15 @@ def _catalog(p, axes, moments, guard):
              "modular cell panel summary")
     z, ne, nk = axes["nz"], axes["ne"], axes["nk"]
     cells = ne*nk
-    capacity, _ = candidate_plan(z, ne, nk)
-    n, kept, edge = s["count"], s["retained"], s["edge"]
+    capacity, _ = candidate_plan(z, ne, nk, cell_candidate_limit=cell_candidate_limit)
+    n, kept, edge = s["count"], retained_count(s, capacity), s["edge"]
     top, chosen = s["top"], p["chosen"]
     status = ((s["invalid"] > 0) + 2*(s["ambiguous"] > 0) + 4*(edge > 0)
               + 8*(s["dropped"] > 0) + 16*(s["arc_difference"] > 1.e-5))
     _require(s["cells"] == cells and edge <= cells and s["invalid"]+s["ambiguous"] <= cells
-             and 2*edge <= n <= 2*edge+z*(cells-s["invalid"]+2*s["ambiguous"]) and kept == min(n, capacity)
+             and 2*edge <= n <= 2*edge+z*(cells-s["invalid"]+2*s["ambiguous"])
              and (s["invalid"] < cells or s["excluded_mass"] == 0.)
-             and s["dropped"] == n-kept and s["status"] == status
+             and s["status"] == status
              and type(top) is list and len(top) == min(8, kept)
              and type(chosen) is list and len(chosen) <= min(8, kept)
              and bool(chosen) == bool(n), "modular cell panel status or cardinality")
@@ -255,6 +304,18 @@ def _catalog(p, axes, moments, guard):
     return known
 
 
+def _near_node(grid, x, ignored):
+    """В отсортированной сетке только соседи x могут попасть в интервал округления."""
+    i = bisect_left(grid, x)
+    for indices in (range(i-1, -1, -1), range(i, len(grid))):
+        for j in indices:
+            if abs(x-grid[j]) > 4*_EPS:
+                break
+            if grid[j] not in ignored:
+                return True
+    return False
+
+
 def _resolution(known, rules, level, bounds):
     # При совпадении с узлом последняя цифра может изменить выбор
     # промежутка. Пропуски, неоднозначные по округлению, не утверждаем.
@@ -265,21 +326,21 @@ def _resolution(known, rules, level, bounds):
         x = c["phase"]
         high, shifted, ref = (panel_gap(v, x) for v in grids)
         error = max(max(high, shifted)-c["spread"], 2*high-ref)
-        close = x != 0. and any(abs(x-v) <= 4*_EPS and (j != 0 or v not in midpoints)
-                                for j, grid in enumerate(grids) for v in grid)
+        close = x != 0. and any(_near_node(grid, x, midpoints if j == 0 else ())
+                                for j, grid in enumerate(grids))
         definite += int(not close and error > 16*_EPS)
         possible += int(close or error >= -16*_EPS)
     return definite, possible
 
 
-def verify_panels(panels, axes, level, *, moments=None, guard=None):
+def verify_panels(panels, axes, level, *, moments=None, guard=None, cell_candidate_limit=DEFAULT_CANDIDATE_LIMIT):
     """Проверить журнал и восстановить три правила. Геометрия неизвестных отметок остаётся непроверенной."""
     p = panels
     keys = {"summary", "bounds", "orders", "chosen", "omitted", "unresolved", "reason", "distinct"}
     _require(type(p) is dict and p.keys() == keys
              and all(type(p[k]) is int and p[k] >= 0 for k in ("omitted", "unresolved", "distinct")),
              "modular cell panel fields")
-    known = _catalog(p, axes, moments, guard)
+    known = _catalog(p, axes, moments, guard, cell_candidate_limit)
     rules = panel_rules(p["bounds"], p["orders"], level)
     b, o, chosen, omitted = panel_layout(known, level)
     _require(o == p["orders"] and b == p["bounds"] and rules.distinct == p["distinct"]

@@ -10,12 +10,13 @@ from .equilibrium_bdd_checkpoint import _digest, identical
 from .equilibrium_bdd_measurement import _array
 from .modular_fill_start import first_saved_input
 from .modular_group_start import _base_plan
+from .modular_models import DIAGONAL_BDD_IDS
 from .modular_offgrid import _bits, _controls, _partners, _plan, _point_disk, offgrid_factor
 
 _PHASE = {"phase_power", "phase_start"}
 _CONFLICT = {"group_start", "start_fraction", "save_history", "mass_near", "radial_rule",
              "radial_order", "radial_rank", "radial_nodes", "radial_inertia",
-             "cell_level", "guard_order", "cell_rule", "cell_moments"}
+             "cell_level", "guard_order", "cell_rule", "cell_moments", "cell_candidate_limit"}
 _AVERAGE = {"resolved": (), "mean": ("n", "p"), "mean_n": ("n",), "mean_p": ("p",)}
 _FIELDS = ("n", "p", "width")
 _TINY = np.finfo(float).tiny
@@ -38,7 +39,7 @@ def verify_phase_plan(t):
              and not {"group_start", "fill_start", "history_window"}.intersection(t),
              "modular phase_power options")
     a, op, it, model = t["axes"], t["operator"], t["iteration"], t["model"]
-    _require(model["id"] == req["model"] in ("M3", "M4", "M5", "M6", "M7", "M8")
+    _require(model["id"] == req["model"] in DIAGONAL_BDD_IDS
              and model["covariance"] == "D" and model["representation"] == "bdd_coordinates"
              and op["backend"] == req.get("backend", "band") == "band"
              and identical(op["tails"], 0) and identical(req.get("tails", 0), 0)
