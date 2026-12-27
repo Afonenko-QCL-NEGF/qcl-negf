@@ -28,6 +28,7 @@ from .modular_phase_transfer import verify_phase_transfer
 from .modular_history import history
 from .modular_history_window import verify_history_window, verify_history_link
 from .modular_kernels import read_kernels
+from .modular_newton_score import verify_direct_input
 from .modular_observables import metric_header, projector, replay
 from .modular_scatter import scatter
 
@@ -107,6 +108,7 @@ def _inputs(card, t):
     _require("group_start" not in request or "request" in t, "modular group_start request")
     _require(not {"phase_start", "phase_power"}.intersection(request) or "request" in t, "modular phase request")
     _require("mass_near" not in request or "request" in t, "modular field mass near request")
+    _require("newton_acceptance" not in request or "request" in t, "modular Newton direct request")
     _require(request.get("cell_rule") != "resonance" or "request" in t, "modular cell resonance request")
     _require(not {"radial_rule", "radial_rank", "radial_order", "radial_nodes", "radial_inertia"} & request.keys()
              or "request" in t, "modular radial request")
@@ -187,7 +189,8 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
         _require(all(np.array_equal(row[k], files[k]) for k in ("current", "profile")),
                  "modular free recorded output")
         cells = verify_cells(area, point, files, i+1, _arrays, kernels=kernels, green=green, parent=parent)
-        if not parent:
+        first_direct = i == 0 and "newton_acceptance" in t.get("request", {})
+        if not parent or first_direct:
             result = replay(point, files, final=False)
             tested = None
             if cells is not None:
@@ -197,6 +200,12 @@ def _saved_free(root, t, *, parent=False, kernels=None, green=False):
                 tested = scatter(point, files, kernels, final=False)
                 result["fresh_relative"] = tested["fresh_relative"]
                 result["diagnostic_failures"].extend(tested["pair_failures"])
+            if first_direct:
+                result["direct_input"] = verify_direct_input(point, files, kernels, result)
+                if green:
+                    from .modular_green import verify_green
+
+                    result["green_samples"] = verify_green(point, files)
             if green and ("phase_power" in t or resolved_la(t)):
                 from .modular_green import _selection, verify_green
 
@@ -292,8 +301,10 @@ def _restart(root, prior, t, *, files=None, kernels=None):
         from .modular_phase_power import verify_phase_power_schema
 
         verify_phase_power_schema(old)
-    del parent_files, parent_kernels
-    _saved_free(prior, old, parent=True)
+    del parent_files
+    repeat_first = "newton_acceptance" in old.get("request", {})
+    parent_steps = _saved_free(prior, old, parent=True, kernels=parent_kernels if repeat_first else None)
+    del parent_kernels
     projector(old)
     # Без подготовки и изменения заполнения три входных файла совпадают с выбранной стороной предка.
     mode = t.get("restart_mode")
@@ -311,6 +322,8 @@ def _restart(root, prior, t, *, files=None, kernels=None):
                   kernel_files_checked="kernel_witness" in old)
     if parent_window is not None:
         report["parent_window"] = parent_window
+    if parent_steps:
+        report["parent_direct_input"] = parent_steps[0]["direct_input"]
     if link is not None:
         report["history_link"] = link
         report["input_verified"] = link["input_verified"]
@@ -434,6 +447,11 @@ def _read(card, root, prior, *, green=False, offset=False):
         result["unverified"].remove("free_tail")
         if "free_files" in t:
             steps.update(matrix_steps_checked=1+len(earlier), earlier_free=earlier)
+        if "newton_acceptance" in t["request"]:
+            steps["newton"]["first_free_replay"] = earlier[0]["direct_input"]
+            if earlier[0]["direct_input"]["threshold_changes"]:
+                result["diagnostic_failures"].append("newton_first_free_threshold")
+            result["unverified"].extend(("newton_trial_matrices", "newton_jacobian_actions"))
         if steps["free"] > steps["matrix_steps_checked"] or steps["prepared"]:
             result["unverified"].append("intermediate_step_matrices")
     _require(all(_sha(path) == signature for path, signature in inputs)

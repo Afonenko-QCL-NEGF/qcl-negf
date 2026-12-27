@@ -10,6 +10,7 @@ from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER, _gap
 from .modular_cell_consistency import verify_cell_consistency
 from .modular_cell_history import verify_cell_history
+from .modular_newton_score import direct_mode
 from .modular_radial_history import radial_controls, radial_history
 from .modular_resolved_la import resolved_la
 from .modular_observables import _OPTIONAL, _REQUIRED, metric_header
@@ -20,21 +21,29 @@ _PREPARATION = {"step", "mode", "metrics", "mu", "mixing"}
 _METRICS = _REQUIRED | _OPTIONAL | {"dyson", "continuity_max", "projected_loss"}
 
 
-def solver_failures(m, shift):
-    """Воспроизвести порядок отказов linked_modular_failures по записанным метрикам."""
+def step_checks(m, shift, *, from_saved_matrices=False):
+    """Действующие критерии свободного шага в порядке исходных проверок."""
     checks = [("direct_number", abs(m["I"]-1.), 1e-10), ("poisson", m["rP"], 1e-9),
               ("mean", abs(m["mean"]), 1e-10), ("dU", m["dU"], 1e-7)]
-    checks.extend((key, m[key], 1e-8) for key in ("wn", "wp", "width", "dyson"))
+    checks.extend((key, m[key], 1e-8) for key in ("wn", "wp", "width"))
+    if not from_saved_matrices:
+        checks.append(("dyson", m["dyson"], 1e-8))
     checks.extend((("psd", -m["psd_relative"], 1e-10), ("jump", m["jump"], 1e-10)))
     if not shift:
         checks.append(("kms", m["kms"], 1e-10))
     checks.extend((key, abs(m[key]), .05)
-                  for key in ("spread", "seam_L1", "continuity_L1", "collision_used",
-                              "collision_fresh", "continuity_max"))
+                  for key in ("spread", "seam_L1", "continuity_L1", "collision_used", "collision_fresh"))
+    if not from_saved_matrices:
+        checks.append(("continuity_max", abs(m["continuity_max"]), .05))
     checks.extend((key, abs(m[key]), 5e-5)
                   for key in ("field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power"))
     checks.append(("window", m["window"], 1e-3))
-    return [key for key, value, limit in checks if value > limit]
+    return checks
+
+
+def solver_failures(m, shift):
+    """Воспроизвести порядок отказов linked_modular_failures по записанным метрикам."""
+    return [key for key, value, limit in step_checks(m, shift) if value > limit]
 
 
 def _finite(x):
@@ -107,6 +116,8 @@ def _controls(t, mode, steps, free):
     _anderson_plan(t, steps)
     if "anderson" in req:
         iteration["anderson"] = req["anderson"]
+    if "newton_acceptance" in req:
+        iteration["newton_acceptance"] = req["newton_acceptance"]
     cell = {}
     if req.get("quadrature", "centres") == "adaptive":
         level, order = req.get("cell_level", 4), req.get("guard_order", 8)
@@ -167,6 +178,7 @@ def _controls(t, mode, steps, free):
 
 def history(t, files):
     """Сверить журнал с последним сохранённым выходом, включая счётчик удачных шагов."""
+    direct_mode(t)
     if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton", "cell_files", "radial_files", "radial_faces"}) & t.keys():
         return dict(status="unavailable")
     _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")

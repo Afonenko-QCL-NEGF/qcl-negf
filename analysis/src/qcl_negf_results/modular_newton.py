@@ -3,6 +3,7 @@ import math
 
 from .equilibrium import _require
 from .equilibrium_bdd_checkpoint import identical
+from .modular_newton_score import direct_improved, direct_mode, direct_tail, verify_direct, verify_direct_plan
 
 WARMUP = 224
 _OPTIONS = dict(outer=32, krylov=128, linear_rtol=.03, backtracks=12)
@@ -20,8 +21,9 @@ def _finite(x):
     return type(x) in (float, int) and math.isfinite(x)
 
 
-def _equal(a, b, label):
-    _require(_finite(a) and math.isclose(a, b, rel_tol=2.e-14, abs_tol=0.), "modular Newton "+label)
+def _equal(a, b, label, *, exact=False):
+    match = identical(a, b) if exact else _finite(a) and math.isclose(a, b, rel_tol=2.e-14, abs_tol=0.)
+    _require(match, "modular Newton "+label)
 
 
 def _metrics(m, *, warm=False):
@@ -101,7 +103,7 @@ def _gmres(info, previous, depth):
     return it, None
 
 
-def _trial(x, cut, calls, previous, merit, limit):
+def _trial(x, cut, calls, previous, merit, limit, direct):
     _require(isinstance(x, dict) and _TRIAL <= x.keys() and type(x["valid"]) is bool
              and type(x["accepted"]) is bool and type(x["calls"]) is int
              and identical(x["alpha"], math.ldexp(1., -cut)), "modular Newton trial")
@@ -116,19 +118,27 @@ def _trial(x, cut, calls, previous, merit, limit):
                  and not x["accepted"] and (x["calls"] == calls+1 or (x["calls"] == calls and not x["clipped"])),
                  "modular Newton failed trial")
         return
-    _require(x.keys() == _TRIAL | {"metrics", "merit", "number_growth", "measurable"}
+    expected = _TRIAL | {"metrics", "merit", "number_growth", "measurable"}
+    if direct is not None:
+        expected.add("direct")
+    _require(x.keys() == expected
              and x["calls"] == calls+1, "modular Newton F count")
     m = x["metrics"]
     new = _metrics(m)
-    _equal(x["merit"], new, "trial merit")
-    _equal(x["number_growth"], abs(m["I"]-1.)-abs(previous["I"]-1.), "trial number growth")
+    _equal(x["merit"], new, "trial merit", exact=direct is not None)
+    _equal(x["number_growth"], abs(m["I"]-1.)-abs(previous["I"]-1.), "trial number growth",
+           exact=direct is not None)
     measurable = _measurable(m)
-    improved = measurable and new < merit and (new <= (1.-1.e-4*x["alpha"])*merit or new <= _LIMIT)
+    if direct is None:
+        improved = measurable and new < merit and (new <= (1.-1.e-4*x["alpha"])*merit or new <= _LIMIT)
+    else:
+        trial = verify_direct(x["direct"], m)
+        improved = measurable and direct_improved(direct, trial, x["alpha"])
     _require(x["measurable"] is measurable and x["accepted"] is improved, "modular Newton trial decision")
 
 
-def _stop(m, merit, remaining):
-    if merit <= _LIMIT:
+def _stop(m, merit, remaining, direct):
+    if merit <= _LIMIT and (direct is None or direct["R"] <= 1.):
         return "prepared"
     if not _measurable(m):
         return "zero_number"
@@ -146,8 +156,11 @@ def _audit(t, newton, ready, limit):
     history = newton["history"]
     _require(type(history) is list and len(history) <= _OPTIONS["outer"], "modular Newton outer count")
     previous = newton["initial"]
-    skip = ready or budget == 0
+    guarded = "acceptance" in newton
+    skip = not guarded and (ready or budget == 0)
     merit = _metrics(previous, warm=skip)
+    direct = verify_direct(newton["initial_direct"], previous) if guarded else None
+    row_keys = _ROW | {"direct"} if guarded else _ROW
     f, jv, accepted, attempts, invalid = 0, 0, 0, 0, 0
     if skip:
         _require(identical(previous, t["preparation"][-1]["metrics"]), "modular Newton skipped state")
@@ -155,12 +168,12 @@ def _audit(t, newton, ready, limit):
     else:
         # Начальная сырая проверка уже расходует один вызов.
         f = 1
-        status = _stop(previous, merit, budget-f)
+        status = _stop(previous, merit, budget-f, direct)
     for outer, row in enumerate(history, 1):
-        _require(status is None and isinstance(row, dict) and row.keys() == _ROW
+        _require(status is None and isinstance(row, dict) and row.keys() == row_keys
                  and identical(row["outer"], outer) and type(row["accepted"]) is bool,
                  "modular Newton outer step")
-        _equal(row["previous"], merit, "previous merit")
+        _equal(row["previous"], merit, "previous merit", exact=guarded)
         scales = row["scales"]
         _require(isinstance(scales, dict) and scales.keys() == {"n", "p", "U"}
                  and all(_finite(v) and v > 0 for v in scales.values()) and scales["U"] >= a["kT"],
@@ -174,7 +187,7 @@ def _audit(t, newton, ready, limit):
         decision, alpha, peak, new = False, 0., 0., previous
         for cut, trial in enumerate(trials):
             _require(not decision and f+jv < budget, "modular Newton excess trial")
-            _trial(trial, cut, f+jv, previous, merit, limit)
+            _trial(trial, cut, f+jv, previous, merit, limit, direct)
             attempts += 1
             invalid += int(not trial["valid"])
             f = trial["calls"]-jv
@@ -182,17 +195,21 @@ def _audit(t, newton, ready, limit):
             decision = trial["accepted"]
             if decision:
                 alpha, new = trial["alpha"], trial["metrics"]
+                if guarded:
+                    direct = trial["direct"]
                 accepted += 1
         _counts(row, f, jv)
         _require(identical(row["step"], warm+f+jv) and row["accepted"] is decision
                  and identical(row["metrics"], new), "modular Newton retained state or step")
-        _equal(row["alpha"], alpha, "retained alpha")
-        _equal(row["number_growth"], abs(new["I"]-1.)-abs(previous["I"]-1.), "number growth")
-        _equal(row["clip_max"], peak, "peak correction")
+        if guarded:
+            _require(identical(row["direct"], direct), "modular Newton retained direct state")
+        _equal(row["alpha"], alpha, "retained alpha", exact=guarded)
+        _equal(row["number_growth"], abs(new["I"]-1.)-abs(previous["I"]-1.), "number growth", exact=guarded)
+        _equal(row["clip_max"], peak, "peak correction", exact=guarded)
         previous, merit = new, _metrics(new)
-        _equal(row["merit"], merit, "retained merit")
+        _equal(row["merit"], merit, "retained merit", exact=guarded)
         if decision:
-            status = _stop(new, merit, budget-f-jv)
+            status = _stop(new, merit, budget-f-jv, direct)
         elif trials:
             _require(f+jv == budget or len(trials) == _OPTIONS["backtracks"]+1,
                      "modular Newton truncated line search")
@@ -201,10 +218,12 @@ def _audit(t, newton, ready, limit):
         _require(len(history) == _OPTIONS["outer"], "modular Newton early stop")
         status = "outer_limit"
     _counts(newton, f, jv)
+    if guarded:
+        _require(identical(newton["direct"], direct), "modular Newton direct rollback")
     _require(newton["status"] == status and isinstance(newton["reason"], str) and newton["reason"].strip()
              and identical(newton["metrics"], previous) and identical(newton["accepted"], accepted),
              "modular Newton verdict")
-    _equal(newton["merit"], merit, "final merit")
+    _equal(newton["merit"], merit, "final merit", exact=guarded)
     return dict(status=status, warmup=warm, budget=budget, calls=f+jv, f_calls=f, jv_calls=jv,
                 outer=len(history), accepted=accepted, trials=attempts, rejected=attempts-accepted,
                 invalid=invalid, merit=merit, intermediate_matrices_replayed=False)
@@ -220,12 +239,21 @@ def verify_newton(t):
     _require(identical(groups["groups"], 1) and identical(groups["rings"]["groups"], 1)
              and groups["rings"]["split"] is False, "modular Newton connected groups")
     warm = len(t["preparation"])
-    _require(isinstance(n, dict) and n.keys() == _SUMMARY and all(identical(n[k], v) for k, v in _OPTIONS.items())
-             and identical(n["warmup"], warm) and identical(n["budget"], req["steps"]-warm),
+    guarded = direct_mode(t)
+    if guarded:
+        verify_direct_plan(t, WARMUP, _OPTIONS["krylov"])
+    fields = _SUMMARY | {"acceptance", "initial_direct", "direct"} if guarded else _SUMMARY
+    # При прямой оценке даже досрочное завершение разогрева не меняет
+    # зарезервированный размер GMRES. Первый F обязателен.
+    budget = req["steps"]-(WARMUP if guarded else warm)
+    _require(isinstance(n, dict) and n.keys() == fields and all(identical(n[k], v) for k, v in _OPTIONS.items())
+             and identical(n["warmup"], warm) and identical(n["budget"], budget),
              "modular Newton settings or budget")
     limit = 2*t["axes"]["ne"]*t["axes"]["nk"]
     ready = _warmup(t, limit)
     report = _audit(t, n, ready, limit)
+    if guarded:
+        report.update(direct_tail(t))
     # При пропуске Ньютона последняя строка разогрева относится к состоянию
     # до смешивания, поэтому её нельзя приравнивать к первой свободной.
     mismatch = {}
