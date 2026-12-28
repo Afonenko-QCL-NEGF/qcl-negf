@@ -30,13 +30,13 @@ function profile(path)
 end
 
 function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="aligned",
-                preview=false)
+                preview=false, balance_flux=true)
     profile_file = abspath(path)
     c = profile(profile_file)
     points = isnothing(points) ? c["points"] : collect(points)
     !isempty(models) && allunique(models) && all(id->id in ("S3","M6","M8"),models) &&
         allunique(points) && 0 in points && all(i->i isa Int && -1<=i<=136, points) &&
-        phase_la in ("aligned","overlap") && preview isa Bool &&
+        phase_la in ("aligned","overlap") && preview isa Bool && balance_flux isa Bool &&
         (preview || !("M8" in models)) || throw(ArgumentError("invalid V843 series"))
     src = dirname(profile_file)
     root = abspath(directory)
@@ -66,7 +66,7 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
         function card(name,i,mode,steps,n;parent="",from="fresh",swap=false,repeat=false)
             shift = i*div(m["lo_steps"],64)
             transfer = mode=="transfer"
-            flux = transfer && 0<shift<=m["lo_steps"] ? c["positive_flux_steps"] : 0
+            flux = balance_flux && transfer && 0<shift<=m["lo_steps"] ? c["positive_flux_steps"] : 0
             rule = Dict{String,Any}("nodes"=>nodes,"weights"=>weights,
                 "transfer"=>"resolved","phase_la"=>phase_la,"gamma_degree"=>c["gamma_degree"],
                 "real_history"=>steps>0,"regularize"=>transfer,"flux_steps"=>flux,
