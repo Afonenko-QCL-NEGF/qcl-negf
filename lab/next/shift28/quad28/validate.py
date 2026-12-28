@@ -156,6 +156,40 @@ def compare(name, trial, values):
     return result
 
 
+def check_selection(data):
+    """Цена адаптации учитывает повторы, прямой отклик и разбиение."""
+    plan = data["selection"]
+    edges = plan["bounds"]
+    require(data["coverage_verified"] is False and plan["coverage_verified"] is False
+            and all(map(scalar, edges)) and edges[0] == -.5 and edges[-1] == .5 and 0. in edges
+            and all(x < y for x, y in zip(edges, edges[1:])), "стыки адаптивной сетки")
+    trials = data["trials"]
+    refined = trials["adaptive"]
+    require(plan["rule"]["nodes"] == refined["offsets"]
+            and plan["rule"]["weights"] == refined["weights"], "изменилась итоговая мера")
+    for l, r in zip(edges, edges[1:]):
+        nodes = [(x, w) for x, w in zip(refined["offsets"], refined["weights"]) if l < x < r]
+        require(len(nodes) == 4, "число узлов панели")
+        for k in range(8):
+            integral = math.fsum(w*x**k for x, w in nodes)
+            exact = (r**(k+1)-l**(k+1))/(k+1)
+            require(abs(integral-exact) < 1e-14, f"момент панели {k}")
+    history = plan["history"]
+    require(len(history) == len(edges)-2 and all(scalar(v) and v >= 0 for v in history)
+            and all(v > 1 for v in history[:-1]) and plan["calls"] == 12*len(history)
+            and plan["reason"] == ("budget" if history[-1] > 1 else "agreement"),
+            "неверная причина остановки")
+    fixed = sum(len(v["weights"]) for key, v in trials.items() if key != "adaptive")
+    probes = plan["calls"]-12  # Первые GL2 и GL4 уже вычислены.
+    require(data["reused"] is (len(edges) == 3)
+            and data["calls"] == fixed+probes+(0 if data["reused"] else len(refined["offsets"]))
+            and data["sweeps"] == data["calls"]*len(data["storage_nodes"])
+            and data["distinct"] == fixed+probes, "счётчик обращений")
+    require(set(data["checks"]) == {"L", "P", "sigma", "fresh_n", "fresh_p", "face_current", "mass"}
+            and all(scalar(x) and 0 <= x <= 2e-8 for x in data["checks"].values()),
+            "нет прямой сверки архивных массивов")
+
+
 def validate(root, audit, path):
     root, audit, path = map(Path, (root, audit, path))
     checked = {path: read.digest(path)}
@@ -166,6 +200,7 @@ def validate(root, audit, path):
     require(set(trials) == {*ORDERS, "gl4", "whole4", "adaptive"}, "набор квадратур")
     for name, trial in trials.items():
         check_trial(name, trial)
+    check_selection(data)
     rows = control["controls"][stage+"/8"]
     require([r["order"] for r in rows] == list(ORDERS.values()), "порядки контроля")
     errors = {}

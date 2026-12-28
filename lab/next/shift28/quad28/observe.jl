@@ -58,8 +58,11 @@ function load_problem(stage,digest,out)
     @assert req.r["offgrid"]==3 && req.r["la_sampling"]=="resolved" && req.r["shift"]==38
     @assert req.r["model"]==model && req.options.periods==9
     @assert req.input.digest==old["base_sha256"] && req.input.cfg==old["configuration"]
+    GC.gc()
     env = R._admit_execution_resources(directory=out,memory_bytes=2^23,disk_bytes=2^23)
     @assert env["effective_memory_bytes"]<=cap
+    @show stage env["additional_safe_bytes"] env["resident_bytes"]
+    flush(stdout)
     point = R._equilibrium_point(req.input)
     R._equilibrium_la_passport!(req.input,point)
     (;p,n,s,g,profiles) = point
@@ -92,6 +95,8 @@ function load_problem(stage,digest,out)
     @assert isequal(old["kernel_witness"],t["kernel_witness"])
     parent = (;root,digest,old,from=:used)
     x = R._phase_resume(parent,t)
+    @show stage q.storage.required_bytes max_bytes Sys.maxrss()
+    flush(stdout)
     LT._modular_phase_input(q,x;history=0)
     required = q.storage.required_bytes+LT.linked_modular_phase_budget(
         q.op.nz,q.op.ne,q.op.nk,q.pad,q.workers,length(x.nodes);degree=7).extra_bytes
