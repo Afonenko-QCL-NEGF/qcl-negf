@@ -1,0 +1,83 @@
+"""Паспорт, масштаб напряжения и разделение проверок на пяти опорах V843."""
+import hashlib
+from pathlib import Path
+import os
+import subprocess
+import tomllib
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _digest(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _load(p):
+    return tomllib.loads(p.read_text())
+
+
+@pytest.fixture(scope="module")
+def prepared(tmp_path_factory):
+    dest = tmp_path_factory.mktemp("example")/"inputs"
+    source = ROOT/"examples/v843-spectrum/phases-140K.toml"
+    run = [os.environ.get("JULIA", "julia"), "--startup-file=no", "--history-file=no",
+           str(ROOT/"runner/examples/13_v843_phase_inputs.jl"), str(source), str(dest)]
+    subprocess.run(run, check=True)
+    again = subprocess.run(run, capture_output=True)
+    assert again.returncode and b"expected a new directory" in again.stderr
+    return dest, source
+
+
+@pytest.mark.parametrize("model,n,a,depth", [("S3", 192, 12, 16), ("M6", 256, 9, 20)])
+def test_v843_phase_profiles(prepared, model, n, a, depth):
+    dest, source = prepared
+    spec = _load(ROOT/"research/program/modular27.toml")
+    profile = _load(source)
+    assert spec["first"] == profile["points"] == [0, -1, 1, 27, 35]
+    assert profile["unit_mV"] == spec["voltage_unit_mV"] == spec["lo_meV"]/64
+    directory = dest/model/"examples/v843-spectrum"
+    index, base = (_load(directory/name) for name in ("index.toml", "expanded.toml"))
+    assert index["model"] == model and index["profile_sha256"] == _digest(source)
+    assert index["base_sha256"] == _digest(directory/"expanded.toml")
+    old = _load(source.parent/profile["base"])
+    assert base == dict(old, energy_lo_max=36, lo_steps=n)
+    assert base["energy_lo_min"] == -8
+    for name in ("zero-140K.yaml", "devices.yaml", "dupont-v843.yaml",
+                 "../../runner/examples/config/reference-2019-70k.yaml"):
+        assert _digest(directory/name) == _digest(source.parent/name)
+    manifest = index["cards"]
+    assert len(manifest) == 34
+    assert {v["index"] for v in manifest.values()} == set(spec["first"])
+    for key, entry in manifest.items():
+        path = directory/(key+".toml")
+        assert entry["sha256"] == _digest(path)
+        v = _load(path)
+        assert v["model"] == model and v["schema"] == "qcl-modular-phase-input/v1" and v["check_pairs"]
+        assert v["shift"] == entry["shift"] == entry["index"]*(n//64)
+        assert entry["mV"] == pytest.approx(v["shift"]*spec["lo_meV"]/n)
+        r = v["phase_rule"]
+        assert r["gamma_degree"] == 7 and r["transfer"] == "resolved" and r["phase_la"] == "aligned"
+        assert r["nodes"] == [(j+.5)/a-.5 for j in range(a)] and r["weights"] == [1./a]*a
+        assert n*v["offgrid"]*len(r["nodes"]) == 6912
+        assert r["flux_steps"] == (16 if v["shift"] > 0 and v["prepare"] == "transfer" else 0)
+        if entry["repeat"]:
+            assert v["free"] == 1 and v["steps"] == 0 and entry["from"] == "used"
+            assert manifest[entry["parent"]]["shift"] == entry["shift"]
+        if key == "Z":
+            assert not entry["parent"] and v["prepare"] == "thermal" and v["free"] == 5
+        elif key.endswith("-F"):
+            assert entry["parent"] == "Z" and entry["from"] == "fresh" and v["free"] == 1
+        elif key.endswith("-D2"):
+            assert entry["parent"] == key[:-2]+"F" and entry["from"] == "fresh"
+            assert v["steps"] == 0 and v["free"] == 2
+        elif key.endswith("-C0"):
+            assert entry["from"] == "used" and r["exchange"] == .01 and entry["parent"] == key[:-2]+"F"
+        elif not entry["repeat"]:
+            assert v["history"] == depth and v["prepare"] == "transfer"
+            assert v["free"] == spec["direct_free_steps"] == 8
+            assert v["steps"]+v["free"]+2 <= spec["field_step_limit"]
+            assert entry["parent"] == key[:-1]+("C0" if key.endswith("C") else "F")
+            assert entry["from"] == "used"

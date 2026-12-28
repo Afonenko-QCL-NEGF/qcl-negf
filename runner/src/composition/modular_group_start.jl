@@ -176,7 +176,8 @@ function _modular_group_start_kernels(directory,t,model,plan)
         item = kernel[String(channel)]
         item isa AbstractDict && keys(item)==Set(("group","shifts","emission","absorption","covariance")) ||
             throw(ArgumentError("invalid group start kernel fields"))
-        nr = channel===:LO ? options.lo_groups : options.other_groups
+        nr = channel===:LO ? options.lo_groups : channel===:impurity ?
+            get(options,:impurity_groups,options.other_groups) : options.other_groups
         rings = LinkedCore._ModularRings(wk,nr)
         group,shifts = item["group"],item["shifts"]
         inelastic = channel===:acoustic && model.la===:inelastic_paired

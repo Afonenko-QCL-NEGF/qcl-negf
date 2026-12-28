@@ -194,6 +194,50 @@ def test_operator_bounds_channels_and_strict_types():
         verify_cell_history(op, row, free=True, compact=False)
 
 
+def _channel_sample(names):
+    op, row = _sample(level=2)
+    op["channels"] = {name: {} for name in names}
+    cell = row["cell"]
+    for entry in [cell["energy"], *cell["rows"]]:
+        # Нулевая мощность упругого канала не разрешает пропустить его.
+        entry["powers"] = dict.fromkeys(names, 0.)
+        entry["powers"]["acoustic"] = entry["balance"]["fresh"]
+    cell["energy"]["channel_gap"] = 0.
+    return op, row
+
+
+@pytest.mark.parametrize("names", [
+    ("acoustic",), ("LO", "acoustic"), ("impurity", "acoustic"),
+    ("acoustic", "LO", "impurity"), ("LO", "acoustic", "alloy", "impurity"),
+    ("LO", "acoustic", "IFR", "impurity", "alloy"),
+])
+def test_cell_history_operator_channel_sets(names):
+    op, row = _channel_sample(names)
+    assert verify_cell_history(op, row, free=True, compact=False) == []
+
+
+def test_s2_cell_history_requires_ii_without_lo_on_each_phase():
+    op, row = _channel_sample(("impurity", "acoustic"))
+    for channels in (["acoustic"], ["LO", "acoustic"], ["LO", "acoustic", "impurity"],
+                     ["acoustic", "impurity", "impurity"]):
+        with pytest.raises(ValueError, match="channel list"):
+            verify_cell_history(dict(op, channels=channels), row, free=True, compact=False)
+    cell = row["cell"]
+    for entry in [cell["energy"], *cell["rows"]]:
+        powers = entry["powers"]
+        powers["LO"] = powers.pop("impurity")
+        with pytest.raises(ValueError, match="channel"):
+            verify_cell_history(op, row, free=True, compact=False)
+        powers["impurity"] = powers.pop("LO")
+
+
+@pytest.mark.parametrize("names", [("acoustic", "alloy"), ("acoustic", "wrong"), ("acoustic", "LO", "IFR")])
+def test_matching_invalid_channels_in_operator_and_phases(names):
+    op, row = _channel_sample(names)
+    with pytest.raises(ValueError, match="cell channels"):
+        verify_cell_history(op, row, free=True, compact=False)
+
+
 def test_cannot_cancel_out_of_order_or_mutate_a_phase_pair():
     op, row = _sample()
     cell = row["cell"]

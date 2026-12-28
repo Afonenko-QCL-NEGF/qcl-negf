@@ -79,7 +79,14 @@ function _modular_direct_log(t)
             r["gmres"]["iterations"] isa Int && 0<=r["gmres"]["iterations"]<=j["krylov"] &&
             length(r["trials"])<=j["backtracks"]+1 ||
             throw(ArgumentError("unexpected Newton search after stop"))
-        nj += r["gmres"]["iterations"]
+        g = r["gmres"]
+        if haskey(g,"verified")
+            g["verified"]===true && g["stop"] in ("linear_tolerance","invariant_space") &&
+                1<=g["iterations"]<j["krylov"] && nf+nj+g["iterations"]+2<=j["budget"] ||
+                throw(ArgumentError("invalid Newton closure check"))
+            nj += 1
+        end
+        nj += g["iterations"]
         taken,alpha = false,0.
         for (u,y) in enumerate(r["trials"])
             !taken && y["valid"] isa Bool && y["accepted"] isa Bool &&

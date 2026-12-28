@@ -22,9 +22,12 @@ function _modular_check_s_kernels(t,witness,names,plan,fine)
         s = fine && name=="acoustic" ? 1 : factor
         m = lo ? t["passport"]["lo_steps"] : 0
         n = name=="acoustic" ? acoustic+1 : 1
+        resolved = name=="impurity" && t["model"]["id"]=="S3IIPairs"
+        groups = resolved ? collect(1:nk) : ones(Int,nk)
+        pairs = resolved ? nk*(nk+1)÷2 : 1
         k isa AbstractDict && keys(k)==Set(("group","shifts","emission","absorption","covariance")) &&
-            _modular_pair_identical(k["group"],ones(Int,nk)) &&
-            _modular_pair_identical(k["covariance"]["shape"],[nz,1,n,1]) &&
+            _modular_pair_identical(k["group"],groups) &&
+            _modular_pair_identical(k["covariance"]["shape"],[nz,1,n,pairs]) &&
             m isa Int && (!lo || m>0) && k["shifts"] isa AbstractVector && length(k["shifts"])==n &&
             all(i->k["shifts"][i] isa Int && k["shifts"][i]==big(s)*(m+i-1),1:n) &&
             all(a->_modular_cell_vector(k[a],n) && all(>=(0.),k[a]),("emission","absorption")) ||

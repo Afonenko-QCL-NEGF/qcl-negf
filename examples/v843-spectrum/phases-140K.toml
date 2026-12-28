@@ -1,0 +1,29 @@
+# Рекомендуемые диагностические входы V843. Числа задают меру, а не приёмку.
+schema = "qcl-v843-phase-profile/v1"
+base = "modular-140K.toml"
+unit_mV = 0.5734375
+points = [0, -1, 1, 27, 35]
+energy_lo_min = -8
+energy_lo_max = 36
+offgrid = 3
+gamma_degree = 7
+thermal_history = 10
+thermal_free = 5
+transfer_steps = 1040
+field_free = 8
+positive_flux_steps = 16
+exchange = 0.01
+
+# Нуль 10062. Уточнение по LO, подынтервалам и фазам 192 × 3 × 12.
+[S3]
+lo_steps = 192
+midpoints = 12
+thermal_steps = 224
+field_history = 16
+
+# Нуль 10056. Уточнение по LO, подынтервалам и фазам 256 × 3 × 9.
+[M6]
+lo_steps = 256
+midpoints = 9
+thermal_steps = 256
+field_history = 20

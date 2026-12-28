@@ -1,4 +1,5 @@
 const _MODULAR_KEYS = ("schema","base","model","representation","shift","backend","dispersion",
+    "impurity_angular_order","impurity_pair_order",
     "phases","tails","history","anderson","save_history","prepare","steps","free","blend","check_pairs","seed_factor","save_free","offset",
     "accelerator","mass_order","mass_near","start_fraction","start_exchange","group_start","quadrature","cell_level","guard_order","cell_rule","cell_moments","cell_support","cell_candidate_limit",
     "radial_rule","radial_order","radial_nodes","radial_rank","radial_inertia","offgrid","phase_power","phase_start","la_sampling","newton_acceptance")
@@ -9,7 +10,15 @@ function _modular_model(r)
     get(r,"model",nothing) isa String && get(r,"representation","") isa String ||
         throw(ArgumentError("invalid modular model or representation"))
     rep = haskey(r,"representation") ? Symbol(r["representation"]) : nothing
-    return LinkedCore.linked_modular_model(r["model"];representation=rep)
+    orders = (;)
+    for k in ("impurity_angular_order","impurity_pair_order")
+        haskey(r,k) || continue
+        r[k] isa Int && (k=="impurity_angular_order" ? r["model"]=="S3IIAngle" :
+            r["model"] in ("S3IIArea","S3IIPairs")) ||
+            throw(ArgumentError("unexpected modular $k for $(r["model"])"))
+        orders = (;orders...,Symbol(k)=>r[k])
+    end
+    return LinkedCore.linked_modular_model(r["model"];representation=rep,orders...)
 end
 
 function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,quadrature,check_pairs,shift)
@@ -30,7 +39,7 @@ function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,q
     return (;a,b,sign,fraction=Float64(f))
 end
 
-function _modular_request(card)
+function _modular_request(card;phase_card=false)
     isfile(card) && !islink(card) || throw(ArgumentError("missing modular card"))
     bytes = read(card)
     digest = bytes2hex(sha256(bytes))
@@ -40,7 +49,10 @@ function _modular_request(card)
         e isa TOML.ParserError || rethrow()
         throw(ArgumentError("invalid modular TOML"))
     end
-    get(r,"schema",nothing)=="qcl-modular-input/v1" && all(in(_MODULAR_KEYS),keys(r)) &&
+    schema = phase_card ? "qcl-modular-phase-input/v1" : "qcl-modular-input/v1"
+    allowed = phase_card ? (_MODULAR_KEYS...,"phase_rule") : _MODULAR_KEYS
+    get(r,"schema",nothing)==schema && all(in(allowed),keys(r)) &&
+        (!phase_card || get(r,"phase_rule",nothing) isa AbstractDict) &&
         get(r,"base",nothing) isa String && !isempty(r["base"]) && !isabspath(r["base"]) &&
         get(r,"model",nothing) isa String && get(r,"shift",nothing) isa Int ||
         throw(ArgumentError("expected modular input, relative base, model and integer shift"))
@@ -185,17 +197,18 @@ function _modular_record_bytes(plan)
     return 7big(matrix)+8(big(nz)+1)*ne*nk+32big(nz)+2^16
 end
 
-function _modular_base_disk(plan,steps,free,save_free)
+function _modular_base_disk(plan,steps,free,save_free;full_matrices=true)
     nz,ne,nk,kernels = map(k->_modular_disk_field(plan,k),(:nz,:ne,:nk,:kernel_bytes))
     record = _modular_record_bytes(plan)
     copies = save_free ? free : 1
-    disk = copies*record+kernels+2^24+2048*(ne+big(nz)^2)+
+    disk = (full_matrices ? copies*record : 0)+kernels+2^24+2048*(ne+big(nz)^2)+
         (big(steps)+free)*(2^15+128big(nz))
     if plan isa NamedTuple ? hasproperty(plan,:offgrid) : haskey(plan,"offgrid")
         parent = _modular_disk_field(plan,:offgrid)
         matrix = _modular_disk_field(parent,:matrix)
         old_ne = _modular_disk_field(parent,:ne)
-        disk += record+_modular_record_bytes((;nz,ne=old_ne,nk,matrix))+2^20
+        disk += 2^20
+        full_matrices && (disk += record+_modular_record_bytes((;nz,ne=old_ne,nk,matrix)))
     end
     return disk
 end
@@ -225,7 +238,7 @@ function _modular_cell_cost(plan,cell,steps,free,save)
     return (;disk=disk+2logs,memory=cell.extra_bytes+3logs)
 end
 
-function _modular_admission(request,output)
+function _modular_admission(request,output;full_matrices=true)
     (;input,options,model) = request
     directory = _linked_output_directory(output)
     (;nz,ne,cfg) = input
@@ -244,7 +257,8 @@ function _modular_admission(request,output)
     end
     copies = request.save_free ? request.iteration.free : 1
     record = _modular_record_bytes(plan)
-    disk = _modular_base_disk(plan,request.iteration.steps,request.iteration.free,request.save_free)
+    disk = _modular_base_disk(plan,request.iteration.steps,request.iteration.free,request.save_free;
+        full_matrices)
     memory = big(plan.required_bytes)
     if hasproperty(request.iteration,:anderson)
         anderson = LinkedCore.linked_modular_anderson_plan(plan.nz,plan.ne,plan.nk,options.history,
@@ -350,7 +364,7 @@ function _modular_admission(request,output)
         cost = LinkedCore.linked_modular_resolved_la_plan(plan,model,p,s,g;
             options.la_options,options.workers,max_bytes)
         memory += cost.extra_bytes
-        disk += 2record+big(cost.disk_bytes)
+        disk += (full_matrices ? 2record : 0)+big(cost.disk_bytes)
         plan = (;plan...,la_sampling=cost)
         if hasproperty(plan,:cell)
             joint_la = LinkedCore.linked_modular_joint_plan(plan;max_bytes)

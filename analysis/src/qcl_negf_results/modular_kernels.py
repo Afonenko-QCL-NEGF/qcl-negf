@@ -31,7 +31,7 @@ class Kernel:
 def _groups(model, name, nk):
     if name == "alloy":
         count = 1
-    elif model["groups"] == "all_rings":
+    elif model["groups"] == "all_rings" or (name == "impurity" and model["groups"] == "impurity_rings"):
         count = nk
     elif name == "LO" and model["groups"] == "two_lo_one_elsewhere":
         count = 2
@@ -104,7 +104,8 @@ def read_kernels(root, t, *, inherited=False):
         dims = [nz, width] if probes is None else [1, 1]
         covariance = _file(directory, name+"_covariance", row["covariance"], [*dims, len(shifts), pairs])
         if model.get("id") in S_IDS:
-            _require(model["groups"] == "one_per_channel" and model["covariance"] == "D"
+            grouping = "impurity_rings" if model["id"] == "S3IIPairs" else "one_per_channel"
+            _require(model["groups"] == grouping and model["covariance"] == "D"
                      and np.min(covariance) >= 0., "modular S diagonal covariance "+name)
         expected.add(name+"_covariance.bin")
         kernels[name] = Kernel(group, shifts, row["emission"], row["absorption"], covariance, probes)

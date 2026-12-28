@@ -70,6 +70,31 @@ def _number(t):
     t["steps"] = t["checks"][-1]["step"]
 
 
+def test_arnoldi_closure_uses_one_action(tmp_path):
+    _, root, t = _sample(tmp_path)
+    row = t["newton"]["history"][0]
+    # Одно действие строит базис, второе прямо проверяет собранный шаг.
+    row["gmres"].update(iterations=1, verified=True)
+    assert history(t, _arrays(root, t))["newton"]["jv_calls"] == 3
+    row["gmres"].pop("verified")
+    with pytest.raises(ValueError):
+        history(t, _arrays(root, t))
+
+
+def test_closure_at_budget_limit():
+    from qcl_negf_results.modular_newton import _gmres
+
+    record = _newton()
+    gmres = record["history"][0]["gmres"]
+    gmres["stop"] = "unchecked_closure"
+    assert _gmres(gmres, record["initial"], 2) == (2, None)
+    with pytest.raises(ValueError):
+        _gmres(gmres, record["initial"], 3)
+    gmres.update(stop="linear_tolerance", verified=True)
+    with pytest.raises(ValueError):
+        _gmres(gmres, record["initial"], 2)
+
+
 def test_complete_read_and_absolute_steps(tmp_path):
     card, root, t = _sample(tmp_path)
     _publish(root, t)

@@ -87,7 +87,12 @@ def _gmres(info, previous, depth):
         _require(info.keys() == {"iterations", "stop"}, "modular Newton failed direction")
         return it, stop
     fields = {"base", "ratio", "raw", "number", "bordered"}
-    _require(info.keys() == fields | {"iterations", "stop"} and all(_finite(info[k]) for k in fields)
+    keys = fields | {"iterations", "stop"}
+    if "verified" in info:
+        _require(info["verified"] is True and it < depth and stop in ("linear_tolerance", "invariant_space"),
+                 "modular Newton closure check")
+        keys.add("verified")
+    _require(info.keys() == keys and all(_finite(info[k]) for k in fields)
              and min(info[k] for k in fields-{"number"}) >= 0, "modular Newton GMRES residuals")
     if stop == "border_cancelled":
         _require(it == 0 and info["ratio"] == 1., "modular Newton cancelled direction")
@@ -98,7 +103,8 @@ def _gmres(info, previous, depth):
              "modular Newton GMRES base")
     _equal(info["ratio"], math.hypot(info["raw"], info["number"])/info["base"], "GMRES ratio")
     ready = info["ratio"] <= _OPTIONS["linear_rtol"]
-    _require((stop == "linear_tolerance" and ready) or (not ready and
+    _require((stop == "unchecked_closure" and it == depth and ready) or
+             (stop == "linear_tolerance" and ready) or (not ready and
              (stop == "invariant_space" or (stop == "krylov_limit" and it == depth))),
              "modular Newton GMRES stop")
     return it, None
@@ -181,7 +187,7 @@ def _audit(t, newton, ready, limit):
                  "modular Newton scales")
         depth = min(_OPTIONS["krylov"], 2*a["nz"]*a["ne"]*a["nk"]+a["nz"], budget-f-jv-1)
         it, status = _gmres(row["gmres"], previous, depth)
-        jv += it
+        jv += it + int(row["gmres"].get("verified", False))
         trials = row["trials"]
         _require(type(trials) is list and bool(trials) == (status is None)
                  and len(trials) <= _OPTIONS["backtracks"]+1, "modular Newton line search")

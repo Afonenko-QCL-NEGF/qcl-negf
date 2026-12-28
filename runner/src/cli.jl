@@ -155,6 +155,7 @@ const _CLI_COMMANDS = Dict{String,Function}(
     "linked-study" => _linked_study_cli,
     "linked-freeze" => _linked_freeze_cli,
     "modular" => _modular_cli,
+    "modular-phases" => _modular_phases_cli,
     "equilibrium" => _equilibrium_cli,
     "equilibrium-replay" => _equilibrium_replay_cli,
     "equilibrium-causal" => _equilibrium_causal_cli,
@@ -176,6 +177,7 @@ usage: qcl-negf COMMAND
     linked-study CARD OUTPUT [--case ID] [--input PATH] [--historical-recipe TOML] [--check true]
     linked-freeze CARD OUTPUT
     modular CARD OUTPUT [--check true] [--restart PREVIOUS] [--from used|fresh]
+    modular-phases CARD OUTPUT [--check true] [--restart PREVIOUS --sha256 HASH --from used|fresh] [--repeat true]
     equilibrium CARD OUTPUT [--check true] [--restart RESULT]
     equilibrium-replay CARD RESULT OUTPUT [--mode step] [--state prepared] [--step N] [--probes FILE] [--control FILE] [--check true]
     equilibrium-causal-zero CARD OUTPUT [--prepare-history 0|3] [--check true]

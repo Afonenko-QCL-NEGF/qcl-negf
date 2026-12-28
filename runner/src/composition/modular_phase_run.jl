@@ -1,0 +1,405 @@
+export run_modular_phases
+
+# Разные снимки QCLNEGF могут иметь один номер пакета. Проверяем API
+# загруженного ядра при входе в фазовый расчёт, до чтения карточки.
+function _require_phase_solver(core::Module)
+    incompatible(reason) = throw(ArgumentError(
+        "modular-phases requires QCLNEGF Solver phase API v1. " *
+        "Check the active Julia Pkg environment. $reason"))
+    isdefined(core,:linked_modular_phase_capabilities) &&
+        applicable(core.linked_modular_phase_capabilities) ||
+        incompatible("LinkedTransport.linked_modular_phase_capabilities() is missing")
+    api = core.linked_modular_phase_capabilities()
+    api isa NamedTuple && get(api,:version,nothing)===1 ||
+        incompatible("Unsupported phase API version")
+    for name in (:_modular_phase_bounds,:_modular_continuous_axes,:linked_modular_phase_budget,
+            :linked_modular_phase_state,:linked_modular_phase_step,:linked_modular_phase_exchange,
+            :linked_modular_phase_prepare,:linked_modular_phase_overlap_plan,
+            :linked_modular_phase_overlap,:_modular_la_block_bytes)
+        isdefined(core,name) || incompatible("LinkedTransport.$name is missing")
+    end
+    hasmethod(core.linked_modular_phase_prepare,Tuple{Any,Any},(:prepare,:steps,:blend,
+        :regularize,:depth,:reduce_la,:blocked_la,:flux_steps,:real_history,:overlap,
+        :number_transfer,:number_metric,:reuse_pairs,:spaced_history,:observe)) ||
+        incompatible("Incompatible linked_modular_phase_prepare arguments")
+    hasmethod(core.linked_modular_phase_step,Tuple{Any,Any},(:transfer,:check_pairs,:overlap,:grouped_la)) ||
+        incompatible("Incompatible linked_modular_phase_step arguments")
+    get(api,:coupling,nothing)==(:aligned,:overlap) &&
+        get(api,:weighted_metric,false)===true && get(api,:number_balance,false)===true ||
+        incompatible("Incomplete phase diagnostics")
+    return nothing
+end
+
+# Точки с n,p на каждом узле имеют собственную схему.
+function _phase_admission(request,output,nodes,weights,transfer,degree;real_history=false,repeating=false,phase_la=:aligned,blocked_la=false)
+    (;r,model,options,iteration) = request
+    transfer in (:resolved,:mean) && LinkedCore._modular_diagonal_profile(model) &&
+        options.backend===:band && options.dispersion===:causal &&
+        (iszero(options.history) || 2<=options.history<=24) &&
+        iteration.check_pairs && iteration.prepare in (:none,:thermal,:damped,:transfer) &&
+        request.save_free && !any(k->haskey(r,k),("phase_power","phase_start","start_exchange",
+            "start_fraction","group_start","mass_order","mass_near","radial_rule","offset",
+            "quadrature","anderson","save_history","newton_acceptance")) ||
+        throw(ArgumentError("expected a paired causal BDD card with save_free and no other quadrature"))
+    bounds = LinkedCore._modular_phase_bounds(nodes,weights)
+    # В этом формате ни исходный, ни контрольные шаги не пишут полные
+    # матрицы G,L,P. Сохраняем резерв для ядер и осей, добавляем все
+    # фактически записываемые массивы до окончательной проверки тома.
+    # Андерсон получает только диагональные n,p,Γ и один U. Резерв
+    # для этих векторов целиком входит в linked_modular_phase_budget.
+    # Задача полных матриц не хранит вторую копию истории.
+    base = (;request...,options=(;options...,history=0))
+    a = _modular_admission(base,output;full_matrices=false)
+    (;plan,environment) = a
+    (;nz,ne,nk,pad) = plan
+    LinkedCore._modular_continuous_axes(ne,nodes,weights,degree)
+    history = iszero(iteration.steps) ? 0 : options.history
+    cost = LinkedCore.linked_modular_phase_budget(nz,ne,nk,pad,options.workers,length(nodes);
+        history,degree,real_history)
+    phase_la in (:aligned,:overlap) || throw(ArgumentError("unknown LA phase rule"))
+    extended = if phase_la===:overlap
+        transfer===:resolved && hasproperty(plan,:la_sampling) ||
+            throw(ArgumentError("LA overlap requires resolved subcells and both resolved injections"))
+        cut = LinkedCore._la_parameters(a.point.p,a.point.s,plan.step,options.la_options.cutoff).cap
+        LinkedCore.linked_modular_phase_overlap_plan(plan,nodes,weights,cut)
+    else
+        nothing
+    end
+    record = 8big(ne)*nk*length(nodes)*(9nz+1)+16big(nz)^2*nk+16big(nz)
+    logs = (iteration.free+iteration.steps)*big(length(nodes))*(2^15+256nz)
+    # В подготовке хранятся диагональные линии с историей. Два полных
+    # контрольных шага из _modular_resolved_cost (24 матрицы) во время
+    # подготовки не вычисляются. Оставляем весь их резерв на свободном
+    # участке, когда история уже освобождена. Ядра, обе меры, полные
+    # рабочие массивы точки и журнал оплачиваются на обоих участках.
+    base_bytes = big(environment["required_memory_bytes"])
+    control = hasproperty(plan,:la_sampling) ? 24big(plan.matrix) : big(0)
+    if control>0
+        control<=plan.la_sampling.extra_bytes && base_bytes>=big(plan.required_bytes)+control ||
+            error("inconsistent budget for the resolved LA controls")
+    end
+    free_cost = iszero(history) ? cost : LinkedCore.linked_modular_phase_budget(
+        nz,ne,nk,pad,options.workers,length(nodes);history=0,degree)
+    preparation = base_bytes-control+cost.extra_bytes+3logs
+    free = base_bytes+free_cost.extra_bytes+3logs+record
+    disk = environment["required_disk_bytes"]+(repeating ? 0 : iteration.free*record)+2logs
+    if !isnothing(extended)
+        preparation += extended.extra_bytes
+        free += extended.extra_bytes
+        disk += extended.disk_bytes
+    end
+    block_bytes = if blocked_la
+        hasproperty(plan,:la_sampling) && model.groups!==:all_rings ||
+            throw(ArgumentError("blocked_la requires resolved LA and one group"))
+        span,radius = isnothing(extended) ? (ne,plan.la_sampling.fine_shifts) :
+            (ne*extended.count,extended.shifts)
+        LinkedCore._modular_la_block_bytes(nz,span,radius,options.workers)
+    else
+        0
+    end
+    preparation += block_bytes
+    memory = max(preparation,free)
+    max(memory,disk)<=typemax(Int) || throw(ArgumentError("phase plan exceeds address space"))
+    env = _admit_execution_resources(;directory=_linked_output_directory(output),
+        memory_bytes=Int(memory),disk_bytes=Int(disk))
+    admission = (;a...,environment=env,max_bytes=min(a.max_bytes,Int(env["additional_safe_bytes"])))
+    t = _modular_report(request,admission)
+    t["schema"] = "qcl-modular-phases/v1"
+    t["phase_audit_version"] = LinkedCore.linked_modular_phase_capabilities().version
+    t["operator"]["quadrature"] = "fixed_phases"
+    t["operator"]["rule"] = _equilibrium_plain((;nodes,weights,bounds,transfer))
+    if degree>0
+        t["operator"]["rule"]["gamma_degree"] = degree
+        t["operator"]["rule"]["gamma_interpolation"] = "positive_bernstein_v1"
+    end
+    t["phase_budget"] = _equilibrium_plain((;cost...,history,
+        preparation_bytes=Int(preparation),free_bytes=Int(free)))
+    blocked_la && (t["phase_budget"]["la_block_bytes"]=block_bytes)
+    if !isnothing(extended)
+        rule = t["operator"]["rule"]
+        rule["phase_la"] = "overlap_v1"
+        rule["variant_id"] = string(model.id,"+LA-overlap-v1")
+        rule["phase_la_plan"] = _equilibrium_plain(extended)
+    end
+    t["full_mass_verified"] = false
+    return admission,t
+end
+
+function _phase_parent(restart,t,from)
+    root,digest = restart
+    summary = joinpath(root,"summary.toml")
+    isdir(root) && !islink(root) && isfile(summary) && !islink(summary) &&
+        _linked_file_digest(summary)==digest || throw(ArgumentError("changed phase parent"))
+    old = TOML.parsefile(summary)
+    for k in ("schema","base_sha256","model","configuration","versions","passport",
+            "source_identity","operator","mode_endian","measure","units")
+        isequal(old[k],t[k]) || throw(ArgumentError("changed phase parent $k"))
+    end
+    old["process"]=="completed" && old["diagnostic_only"]===true &&
+        old["physical_validation"]=="pending" && _modular_requested_shift(old) &&
+        (old["shift"]==t["shift"] || (iszero(old["shift"]) && from===:fresh)) &&
+        length(old["checks"])==old["iteration"]["free"] &&
+        old["mu"] isa Float64 && isfinite(old["mu"]) ||
+        throw(ArgumentError("incompatible phase restart"))
+    parent = (;root,old,from,digest)
+    for key in ("n","p","U")
+        _phase_source(parent,t,key)
+    end
+    return parent
+end
+
+function _phase_source(parent,t,key)
+    (;old,root,from) = parent
+    p = t["plan"]
+    nz = p["nz"]
+    dims = key=="U" ? (nz,) : (nz,p["ne"],p["nk"],length(t["operator"]["rule"]["nodes"]))
+    name = string(from,"_",key)
+    i = length(old["checks"])
+    path = joinpath(root,"step_$i",name*".bin")
+    meta = old["checks"][i]["files"][name]
+    !islink(dirname(path)) && !islink(path) && isfile(path) &&
+        meta["element"]=="Float64" && Tuple(meta["shape"])==dims &&
+        filesize(path)==8prod(big,dims) && _linked_file_digest(path)==meta["sha256"] ||
+        throw(ArgumentError("invalid phase array $name"))
+    return path,dims
+end
+
+function _phase_resume(parent,t)
+    (;old,root) = parent
+    for k in ("axes","kernel_witness")
+        isequal(old[k],t[k]) || throw(ArgumentError("changed phase $k"))
+    end
+    rule = t["operator"]["rule"]
+    function load(key)
+        path,dims = _phase_source(parent,t,key)
+        return read!(path,Array{Float64}(undef,dims))
+    end
+    x = (;n=load("n"),p=load("p"),U=load("U"),mu=old["mu"],
+        nodes=rule["nodes"],weights=rule["weights"],bounds=rule["bounds"],
+        degree=get(rule,"gamma_degree",0))
+    _linked_file_digest(joinpath(root,"summary.toml"))==parent.digest ||
+        throw(ArgumentError("changed phase parent"))
+    return x
+end
+
+function _phase_replay(replay,parent,t)
+    !isnothing(parent) && parent.from===:used && length(replay)==t["iteration"]["free"] ||
+        throw(ArgumentError("replay requires one reference per step and a used parent"))
+    refs = NamedTuple[]
+    previous = parent.old["checks"][end]["files"]
+    for (i,(root,digest,j)) in enumerate(replay)
+        p = _phase_parent((root,digest),t,:used)
+        old = p.old
+        j isa Int && 1<=j<=length(old["checks"]) && old["mu"]==parent.old["mu"] &&
+            old["axes"]==parent.old["axes"] && old["kernel_witness"]==parent.old["kernel_witness"] ||
+            throw(ArgumentError("invalid phase replay reference"))
+        row = old["checks"][j]
+        mode = i==1 ? "used" : "fresh"
+        all(k->row["files"]["used_"*k]==previous[mode*"_"*k],("n","p","U")) ||
+            throw(ArgumentError("discontinuous phase replay reference"))
+        push!(refs,(;root,digest,j,files=row["files"]))
+        previous = row["files"]
+    end
+    t["schema"] = "qcl-modular-phase-replay/v1"
+    t["replay"] = [Dict("summary_sha256"=>r.digest,"step"=>r.j) for r in refs]
+    return refs
+end
+
+function _phase_compared_array(ref,name,A)
+    path = joinpath(ref.root,"step_$(ref.j)",name*".bin")
+    meta = ref.files[name]
+    !islink(dirname(path)) && !islink(path) && isfile(path) &&
+        filesize(path)==sizeof(A) && meta["element"]==string(eltype(A)) &&
+        Tuple(meta["shape"])==size(A) &&
+        meta["sha256"]==_linked_file_digest(path)==bytes2hex(sha256(reinterpret(UInt8,vec(A)))) ||
+        error("phase replay mismatch for $name at reference step $(ref.j)")
+    return meta
+end
+
+function _phase_save_step(output,i,r;ref=nothing)
+    root = isnothing(ref) ? mkdir(joinpath(output,"step_$i")) : nothing
+    (;used,fresh,kinetics) = r
+    arrays = (;used_n=used.n,used_p=used.p,used_U=used.U,fresh_n=fresh.n,
+        fresh_p=fresh.p,fresh_U=fresh.U,kinetics...,r.mass)
+    files = Dict{String,Any}()
+    for (name,A) in pairs(arrays)
+        all(isfinite,A) || error("nonfinite phase array $name")
+        files[String(name)] = isnothing(ref) ? _equilibrium_binary(root,String(name),A) :
+            _phase_compared_array(ref,String(name),A)
+    end
+    if !isnothing(ref)
+        files==ref.files && _linked_file_digest(joinpath(ref.root,"summary.toml"))==ref.digest ||
+            throw(ArgumentError("changed phase replay reference"))
+    end
+    powers = Dict(String(k)=>v.power for (k,v) in pairs(r.channels))
+    return _equilibrium_plain((;i,files,r.metrics,r.profile,r.window,r.rows,r.energy,r.failures,
+        r.moments.current,r.moments.balance,powers,r.linear,r.phase_audit))
+end
+
+"""
+    run_modular_phases(card, output; nodes, weights, transfer=:resolved, degree=0, regularize=false,
+                       restart=nothing, from=:fresh, exchange=nothing, reduce_la=false, blocked_la=false,
+                       flux_steps=0, real_history=false, replay=nothing, phase_la=:aligned, number_transfer=:original,
+                       number_metric=false, reuse_pairs=false, spaced_history=false, grouped_free_la=false, check=false)
+
+Прямой опыт на фиксированной мере внутри ячейки. Для рестарта укажите
+пару (каталог, SHA-256 summary.toml). Обмен доли заполнения допустим
+однократно из used полевой опоры. Внешние хвосты проверяются отдельно.
+При history от 2 до 24 подготовка использует общую историю Андерсона
+для всех фаз. Свободный участок не получает историю или коррекцию числа.
+При новой подготовке история строится заново.
+Для равномерных середин degree=1,3,7,11 выбирает непрерывную Γ с
+неотрицательными коэффициентами Бернштейна. При рестарте степень и
+границы остаются теми же. По умолчанию сохраняется ступенчатая Γ.
+При regularize=true повторяем малую задачу Андерсона с увеличенной
+диагональной поправкой только при пике коэффициентов больше 50.
+При reduce_la=true для общей группы LA во время подготовки сначала
+выполняется взвешенная сумма по кольцам. Опция blocked_la=true включает
+для общей группы с разрешёнными передачами LA блочное умножение при подготовке.
+Проверочные шаги выбирают способ суммирования независимо.
+Параметр flux_steps задаёт число начальных шагов переноса с оценкой
+потоков через разрезы энергии с шагом LO. Эти шаги входят в steps.
+Параметр real_history включает вещественное хранение истории той же метрики.
+При `spaced_history=true` в заполненной вещественной истории
+`transfer` храним ближайшие шаги подряд и более ранние через один.
+Записываем номера шагов в журнале. Глубина от трёх.
+
+При `reuse_pairs=true` на подготовке с непрерывной Γ можно вычислить
+одну дисперсию для нескольких колец с совпадающими по битам n и p.
+Проверка заново сравнивает пары на каждом шаге. Свободный отклик сохраняет
+полный расчёт. Способ записан в `preparation_sigma`.
+
+При `number_metric=true` в вещественную историю для `:transfer`
+входит и относительный остаток числа до нормировки. Его линейный прогноз
+в каждой записи вне начальной балансировки не изменяет критерии проверки.
+
+Для `:transfer` опция `number_transfer=:odds` заменяет коррекцию числа
+одним множителем шансов для всех фаз после начального баланса потоков.
+По умолчанию сохраняется `:original`. Свободные вызовы не получают поправок.
+Для повторной проверки из used передайте в replay тройки (каталог,
+SHA-256 сводки, номер шага) по одной на каждый свободный вызов. При
+побитовом совпадении массивов с сохранённой цепочкой выпускается
+квитанция повтора без вторых копий файлов. Для следующего рестарта
+используйте исходную цепочку. Подготовка и обмен при повторе запрещены.
+При phase_la=:overlap LA действует между равными интервалами всех фаз.
+В варианте с суффиксом +LA-overlap-v1 ядра хранятся на оси интервалов,
+сдвиги всех механизмов выражены в единицах шага этой оси.
+При grouped_free_la=true равные ковариации LA выносятся за сумму
+по кольцам у свободной подстановки и её проверки встречных потоков.
+Для непосредственного контроля оставьте grouped_free_la=false.
+"""
+function run_modular_phases(card,output;kwargs...)
+    _require_phase_solver(LinkedCore)
+    return _run_modular_phases(_modular_request(abspath(card)),output;kwargs...)
+end
+
+function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,degree::Int=0,restart=nothing,
+        from=:fresh,exchange=nothing,regularize::Bool=false,reduce_la::Bool=false,blocked_la::Bool=false,
+        flux_steps::Int=0,real_history::Bool=false,replay=nothing,phase_la=:aligned,
+        grouped_free_la::Bool=false,number_transfer::Symbol=:original,number_metric::Bool=false,
+        reuse_pairs::Bool=false,spaced_history::Bool=false,check=false,observe=identity)
+    return _with_execution_threads() do
+        Base.ENDIAN_BOM==0x04030201 && !ispath(output) && !islink(output) &&
+            from in (:fresh,:used) && (from===:fresh || !isnothing(restart)) ||
+            throw(ArgumentError("new phase directory and valid restart required"))
+        (;model,options,iteration) = request
+        regularize && (options.history<2 || iteration.steps==0) &&
+            throw(ArgumentError("regularize requires preparation with Anderson history"))
+        spaced_history && !(iteration.prepare===:transfer && iteration.steps>0 &&
+            real_history && options.history>=3) &&
+            throw(ArgumentError("spaced_history requires transfer with real_history of depth >= 3"))
+        reuse_pairs && !(iteration.steps>0 && degree>0) &&
+            throw(ArgumentError("reuse_pairs requires a continuous Gamma and preparation"))
+        blocked_la && !reduce_la && throw(ArgumentError("blocked_la requires reduce_la"))
+        reduce_la && iteration.steps==0 &&
+            throw(ArgumentError("reduce_la requires preparation"))
+        number_transfer===:original || (number_transfer===:odds && iteration.prepare===:transfer && iteration.steps>0) ||
+            throw(ArgumentError("number_transfer=:odds requires transfer preparation"))
+        number_metric && !(real_history && iteration.prepare===:transfer && iteration.steps>0) &&
+            throw(ArgumentError("number_metric requires transfer with real_history"))
+        iszero(flux_steps) || (iteration.prepare===:transfer && 0<options.shift<=request.input.cfg["lo_steps"] &&
+            0<flux_steps<iteration.steps) ||
+            throw(ArgumentError("flux_steps requires a positive bias up to one LO quantum and more transfer steps"))
+        real_history && (options.history<2 || iteration.steps==0) &&
+            throw(ArgumentError("real_history requires Anderson preparation"))
+        repeating = !isnothing(replay)
+        repeating && (iteration.steps!=0 || !isnothing(exchange) || iteration.prepare!==:none) &&
+            throw(ArgumentError("phase replay can only repeat free steps"))
+        admission,t = _phase_admission(request,abspath(output),nodes,weights,transfer,degree;
+            real_history,repeating,phase_la,blocked_la)
+        real_history && (t["history_storage"]="real_diagonal")
+        regularize && (t["history_policy"]="retry_peak")
+        reduce_la && (t["preparation_scatter"]=blocked_la ? "blocked_common_la_128" : "sum_common_la")
+        grouped_free_la && (t["operator"]["grouped_free_la"]=true)
+        flux_steps>0 && (t["flux_steps"]=flux_steps)
+        number_transfer===:odds && (t["number_transfer"]="odds")
+        number_metric && (t["number_metric"]="before")
+        reuse_pairs && (t["preparation_sigma"]="identical_pairs")
+        spaced_history && (t["history_spacing"]="alternate_old")
+        (;point,plan,max_bytes) = admission
+        parent = isnothing(restart) ? nothing : _phase_parent(restart,t,from)
+        # Источник рестарта один. Последующие ссылки на снимки повтора
+        # подтверждают результаты и не меняют происхождение первого used.
+        if !isnothing(parent)
+            t["previous_sha256"],t["restart_mode"] = parent.digest,String(parent.from)
+        end
+        refs = repeating ? _phase_replay(replay,parent,t) : nothing
+        isnothing(exchange) || (from===:used && !iszero(t["shift"]) &&
+            exchange isa Float64 && 0<exchange<1 && !haskey(parent.old,"exchange")) ||
+            throw(ArgumentError("exchange requires an unmodified field input"))
+        check && return t
+        (;p,n,s,g,profiles) = point
+        base = LinkedCore.linked_modular_problem(p,n,s,g,profiles,model;options...,history=0,max_bytes)
+        inner = hasproperty(plan,:offgrid) ? LinkedCore.linked_modular_offgrid(base,plan.offgrid.factor) : base
+        q = hasproperty(plan,:la_sampling) ?
+            LinkedCore.linked_modular_resolved_la(inner,p;options.la_options) : inner
+        _modular_axes!(t,q,plan)
+        mkpath(dirname(abspath(output)))
+        mkdir(output)
+        overlap = if phase_la===:overlap
+            ext = LinkedCore.linked_modular_phase_overlap(q,p,nodes,weights;options.la_options)
+            _equilibrium_plain(ext.plan)==t["operator"]["rule"]["phase_la_plan"] ||
+                error("changed LA phase plan")
+            t["groups"] = _equilibrium_plain(ext.groups)
+            ext
+        else
+            nothing
+        end
+        t["kernel_witness"] = _modular_kernel_witness(output,isnothing(overlap) ? q.op : overlap.op)
+        state = if isnothing(parent)
+            seed = LinkedCore.linked_modular_seed(q;width=request.width_meV/(1000s.E₀_eV))
+            LinkedCore.linked_modular_phase_state(q,seed,nodes,weights;degree)
+        else
+            _phase_resume(parent,t)
+        end
+        if !isnothing(exchange)
+            swapped = LinkedCore.linked_modular_phase_exchange(q,state;fraction=exchange)
+            state = swapped.state
+            t["exchange"] = _equilibrium_plain(swapped.report)
+        end
+        if iteration.steps>0
+            prep = LinkedCore.linked_modular_phase_prepare(q,state;iteration.prepare,
+                iteration.steps,iteration.blend,regularize,depth=options.history,reduce_la,blocked_la,flux_steps,
+                real_history,overlap,number_transfer,number_metric,reuse_pairs,spaced_history,observe)
+            state = prep.state
+            t["preparation"] = _equilibrium_plain(prep.records)
+            # Свободный участок не получает историю или буферы подготовки.
+            if options.history>0
+                GC.gc(true)
+            end
+        end
+        t["mu"] = state.mu
+        t["checks"] = Any[]
+        for i in 1:iteration.free
+            r = LinkedCore.linked_modular_phase_step(q,state;transfer,check_pairs=true,overlap,
+                grouped_la=grouped_free_la)
+            isequal(state.mu,r.fresh.mu) || error("changed free chemical potential")
+            push!(t["checks"],_phase_save_step(output,i,r;ref=repeating ? refs[i] : nothing))
+            observe((;step=i,mode=:free,r.metrics,r.failures))
+            state = r.fresh
+        end
+        t["process"] = "completed"
+        _equilibrium_publish(output,t)
+        return t
+    end
+end

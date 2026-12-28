@@ -10,13 +10,16 @@ from .modular_cell_panels import (
     DEFAULT_CANDIDATE_LIMIT, candidate_option, check_panel_measure, open_fejer, verify_panels,
 )
 from .modular_cell_support import verify_support_history
+from .modular_models import _S_CHANNELS
 
 _WITNESS = {"level", "count", "compact", "reason", "coverage_verified", "guard", "centre_mass", "history", "direct"}
 _FREE = {"nodes", "weights", "energy", "rows", "roundoff", "gates"}
 _PAIR = ("L", "P", "wn", "wp", "width")
 _BALANCE_GATES = ("field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power")
 _BALANCE = {*_AMPS, *_BALANCE_GATES, "field", "used", "fresh"}
-_CHANNELS = ("acoustic", "LO", "impurity", "alloy", "IFR")
+# Наборы S покрывают также E0 и M. При двух каналах возможны
+# как LA с LO, так и LA с примесью (S2).
+_CHANNEL_SETS = frozenset(frozenset(("acoustic", *extra)) for extra in _S_CHANNELS.values())
 
 
 def _number(x):
@@ -195,9 +198,11 @@ def _nodes(row, cell, operator, rules):
         check_panel_measure(panels, rule, x, w)
     energy = cell["energy"]
     _fields(energy, {"balance", "powers", "pair_error", "channel_gap"}, "energy fields")
-    channels = set(energy["powers"])
-    _require(channels == set(_CHANNELS[:len(channels)]) and channels, "modular cell channels")
-    _require("channels" not in operator or channels == set(operator["channels"]), "modular cell channel list")
+    channels = frozenset(energy["powers"])
+    _require(channels in _CHANNEL_SETS, "modular cell channels")
+    if "channels" in operator:
+        expected = operator["channels"]
+        _require(len(expected) == len(channels) and channels == set(expected), "modular cell channel list")
     _moments(energy, channels)
     nz = len(row["profile"])
     _require(nz > 0 and ("axes" not in operator or nz == operator["axes"]["nz"]), "modular cell profile size")

@@ -95,10 +95,11 @@ def _base_cost(t):
         kernels = t["inherited_kernels"]
         expected = {"acoustic": 1}
         if t["model"]["lo"] != "off":
-            expected["LO"] = 1 if t["model"]["groups"] == "one_per_channel" else 3
+            expected["LO"] = 3 if t["model"]["groups"] == "two_lo_one_elsewhere" else 1
         for channel in ("impurity", "alloy", "IFR"):
             if t["model"][channel.lower()]:
-                expected[channel] = 1
+                expected[channel] = k*(k+1)//2 if (
+                    channel == "impurity" and t["model"]["groups"] == "impurity_rings") else 1
         shells = t["passport"]["acoustic"]["shifts"]+1
         _require(kernels.keys() == t["kernel_witness"].keys() == expected.keys()
                  and all(identical(kernels[name]["covariance"]["shape"],
@@ -110,7 +111,9 @@ def _base_cost(t):
         _require("probes" not in spec and type(shape) is list and len(shape) == 4
                  and all(type(x) is int and x > 0 for x in shape), "modular cell support covariance")
         raw += 8*math.prod(shape)
-    scratch = kernel_scratch(z, k, workers, kernels)
+    # У проверки по одним размерам нет карточки. В полном отчёте
+    # модель задаёт дополнительный резерв для квадратуры примеси.
+    scratch = kernel_scratch(z, k, workers, kernels, t.get("model"))
     _require(identical(p["kernel_bytes"], raw+scratch) and t["storage"]["kernel_bytes"] >= raw,
              "modular cell support kernel budget")
 

@@ -104,7 +104,7 @@ def _base_plan(t, kernels):
     _require(identical(plan["lengths"], lengths) and identical(plan["chain_bytes"], chain),
              "modular group_start chain budget")
     kernel = sum(v.covariance.nbytes for v in kernels.values())
-    scratch = kernel_scratch(z, k, workers, kernels)
+    scratch = kernel_scratch(z, k, workers, kernels, t["model"])
     _require(plan["kernel_bytes"] == kernel+scratch and type(storage["kernel_bytes"]) is int
              and storage["kernel_bytes"] >= kernel, "modular group_start kernel budget")
     fixed = (15+2*len(kernels)+4*history)*plan["matrix"]+16*z*z*(e+2*d*h)*k+8*e*k*(4*z+32)

@@ -18,6 +18,8 @@ include("modular_fill_start.jl")
 include("modular_exchange_start.jl")
 include("modular_group_start.jl")
 include("modular_phase.jl")
+include("modular_phase_run.jl")
+include("modular_phase_card.jl")
 
 export run_modular
 

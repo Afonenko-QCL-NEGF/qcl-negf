@@ -30,7 +30,7 @@ from .modular_phase_transfer import verify_phase_transfer
 from .modular_history import history
 from .modular_history_window import verify_history_window, verify_history_link
 from .modular_kernels import read_kernels
-from .modular_models import S_IDS, model as _model, verify_s_record
+from .modular_models import II_IDS, S_IDS, model as _model, request_model, verify_s_record
 from .modular_newton_score import verify_direct_input
 from .modular_observables import metric_header, projector, replay
 from .modular_scatter import scatter
@@ -88,7 +88,7 @@ def _inputs(card, t):
              and identical(request["shift"]*offgrid_factor(t), t["shift"])
              and ("offgrid" not in request or "request" in t)
              and isinstance(request["base"], str) and request["base"], "modular input or SHA-256")
-    _require(identical(t["model"], _model(request["model"], request.get("representation"))), "modular model")
+    _require(identical(t["model"], request_model(request)), "modular model")
     _require("start_fraction" not in request or "request" in t, "modular fill_start request")
     _require("start_exchange" not in request or "request" in t, "modular exchange_start request")
     _require("group_start" not in request or "request" in t, "modular group_start request")
@@ -104,6 +104,10 @@ def _inputs(card, t):
              or "request" in t, "modular radial request")
     _require("request" not in t or identical(t["request"], request), "modular request")
     _require(("la_sampling" in request) == resolved_la(t), "modular LA sampling request")
+    return _base_inputs(card, t, request)
+
+
+def _base_inputs(card, t, request):
     base = card.parent/request["base"]
     data, _, cfg = _card(base)
     cfg.setdefault("dump_sources", cfg["dump_modes"])
@@ -158,7 +162,7 @@ def _arrays(root, t):
         _require(identical(record["shape"], list(shape)) and record["element"] == element,
                  "modular binary shape or type "+key)
         files[key] = _array(root, key, record, "little")
-    if t.get("model", {}).get("id") in S_IDS:
+    if t.get("model", {}).get("id") in S_IDS - {"S3IIPairs"}:
         # Один и тот же результат свёртки для всех выходных колец, даже
         # если вход, G, L и P зависят от k. Сравнить и знаки нулей.
         for key in ("fresh_n", "fresh_p"):
@@ -277,7 +281,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
              "modular restart passport device")
     if "request" in old:
         req = old["request"]
-        _require(identical(old["model"], _model(req["model"], req.get("representation")))
+        _require(identical(old["model"], request_model(req))
                  and type(req["shift"]) is int and identical(old["shift"], req["shift"]*offgrid_factor(old)),
                  "modular restart request")
         _require(identical(old["passport"], t["passport"]), "modular restart passport")
@@ -379,8 +383,12 @@ def _read(card, root, prior, *, green=False, offset=False):
     restart = _restart(root, prior, t, files=files, kernels=kernels)
     earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
-    if t["model"]["id"] in S_IDS:
+    if t["model"]["id"] in S_IDS - {"S3IIPairs"}:
         result["fresh_identical_by_ring"] = True
+    if t["model"]["id"] in II_IDS:
+        from .modular_impurity import impurity_report
+
+        result["impurity_replay"] = impurity_report(t, files, kernels["impurity"])
     measured = scatter(t, files, kernels) if paired_la(t) else None
     cells = verify_cells(root, t, files, steps.get("free", 1), _arrays, kernels=kernels, green=green)
     direct = offgrid_replay(root, t, files, _arrays, kernels=kernels, green=green,

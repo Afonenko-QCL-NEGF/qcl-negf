@@ -9,7 +9,7 @@ from .equilibrium import _require, _same
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_energy_groups import _components
 from .modular_exchange_start import exchange_cost
-from .modular_models import INELASTIC_BDD_IDS, model as _model
+from .modular_models import INELASTIC_BDD_IDS, request_model
 
 _PROJECTION_LIMIT = 1.e-8
 _CONFLICT = {"group_start", "phase_start", "phase_power", "start_fraction", "save_history", "anderson",
@@ -121,7 +121,7 @@ def verify_resolved_plan(t, coarse, base_disk):
     joint = joint_la(t)
     _require(resolved_la(t) and model["id"] == req["model"] in INELASTIC_BDD_IDS
              and model["representation"] == "bdd_coordinates"
-             and identical(model, _model(req["model"], req.get("representation")))
+             and identical(model, request_model(req))
              and op["backend"] == req.get("backend", "band") == "band"
              and it.get("accelerator", "none") == req.get("accelerator", "none") in ("none", "diagonal")
              and it["prepare"] in ("none", "thermal", "damped", "charge", "transfer")
