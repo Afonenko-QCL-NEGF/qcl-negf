@@ -180,12 +180,63 @@ def checks(data):
     yield from table(("Старт", "Правило", "Проб", "δN", "Профиль", "Грани", "D", "Bφ", "δBφ"), rows)
 
 
+def equal_cost(folder, analysis, data, verified):
+    """Сравнение с GL12 в одном читателе. Обе меры требуют ровно 16 проб."""
+    if __package__:
+        from .symmetric import panels
+    else:
+        from symmetric import panels
+    files = checked(folder)
+    audit.require("measure.toml" in files, "нет подписанной меры")
+    rule = tomllib.loads((folder/"measure.toml").read_text())
+    parents = [s.split() for s in (analysis/"controls").read_text().splitlines()]
+    rows = []
+    seen = set()
+    for row in (folder/"controls").read_text().splitlines():
+        tag, job, parent, arm = row.split()
+        name = "result/"+job+"-"+arm+".json"
+        audit.require(name in files and [tag, job, parent, "H", "C"] in parents,
+                      "исходная квитанция сравнения")
+        result = json.loads((folder/name).read_text())
+        basic = result["basic"]
+        label = basic["model"]+" "+arm
+        ref = verified[label]
+        audit.require(result["calls"] == ref["calls"]["gl8"] == 16
+                      and label not in seen and arm == "H" and basic == ref["basic"]
+                      and result["accepted"] is False and result["diagnostic_only"] is True
+                      and result["coverage_verified"] is False and result["measure_sha256"] == files["measure.toml"]
+                      and result["guard_sha256"] == audit.read.digest(analysis/name),
+                      "источник симметричной проверки")
+        seen.add(label)
+        x, w = panels(rule, data[label]["trials"]["adaptive"])
+        audit.require(x == result["offsets"] and w == result["weights"], "другая мера")
+        high = ref["higher"]["gl12"]
+        for key, trial in (("4 × GL4", result), ("2 × GL8", ref["higher"]["gl8"])):
+            power = "field_plus_fresh"
+            diffs = [abs(trial[k]-high[k]) for k in ("number", "mean")]
+            diffs += [abs(trial[k][power]-high[k][power]) for k in ("mean_products", "phase_products")]
+            audit.require(len(trial["mass"]) == 4 and all(audit.scalar(v) and v >= 0
+                          for v in diffs+trial["mass"]), "разность или норма массы")
+            rows.append((label, key, *diffs, max(trial["mass"])))
+    audit.require(seen == {k for k in verified if k.endswith(" H")}, "пропущен старт H")
+    yield "### Равная цена двух правил"
+    yield ""
+    yield "Analysis, по 16 узлов на правило. Модули разностей с GL12 по половинам."
+    yield "N в долях N₀, J в А/см², обе мощности в Вт/см². D — само отклонение"
+    yield "оконной массы от I в прежней нормировке."
+    yield ""
+    yield from table(("Старт", "Панели × порядок", "δN", "δJ", "δB₀", "δBφ", "D"), rows)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipts", type=Path)
     parser.add_argument("sources", nargs="+", type=Path)
     parser.add_argument("--analysis", type=Path)
+    parser.add_argument("--symmetric", type=Path)
     args = parser.parse_args()
+    if args.symmetric and not args.analysis:
+        parser.error("--symmetric требует --analysis")
     rows = {}
     for folder in args.sources:
         for label, value in observations(args.receipts, folder):
@@ -197,4 +248,6 @@ if __name__ == "__main__":
         verified = independent(args.analysis, parents)
         audit.require(verified.keys() == rows.keys(), "сверены не все старты")
         report.extend(checks(verified))
+        if args.symmetric:
+            report.extend(equal_cost(args.symmetric, args.analysis, rows, verified))
     print("\n".join(report).rstrip())
