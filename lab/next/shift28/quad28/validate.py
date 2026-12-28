@@ -99,7 +99,8 @@ def fixed_input(data, point):
     require(data["schema"] == "quad28/v1" and data["accepted"] is False
             and data["diagnostic_only"] is True and stage in ("p38-H", "p38-C")
             and data["step"] == 8 and data["summary_sha256"] == point["summaries"][stage]
-            and (data["app"], data["core"], data["model"]) == (APP, CORE, identity["model"]),
+            and (data["app"], data["core"], data["tree"], data["model"]) == (APP, CORE, TREE, identity["model"])
+            and scalar(data["mu"]) and 0 < data["required"] <= data["max_bytes"],
             "версия, этап или SHA-256 исходного состояния")
     require(identity["temperature_K"] == 140 and identity["lo_steps"] == 64 and identity["offgrid"] == 3
             and rule["phase_la"] == "aligned" and rule["transfer"] == "resolved"
@@ -156,6 +157,40 @@ def compare(name, trial, values):
     return result
 
 
+def check_details(trials):
+    """Проверить суммы по каналам и разности без пересчёта матриц."""
+    first = previous = trials["direct"]
+    for key in ("direct", "shifted", "whole4", "gl2", "gl4", "adaptive"):
+        trial = trials[key]
+        for name, limit in (("gap", 32*sys.float_info.epsilon),
+                            ("pair_error", 1.e-9), ("channel_gap", 1.e-9)):
+            require(scalar(trial[name]) and 0 <= trial[name] <= limit, key+" — "+name)
+        for label, channels, suffix in (("mean_products", "channels0", "0"),
+                                         ("phase_products", "channels_phi", "phi")):
+            row, parts = trial[label], trial[channels]
+            require(all(map(scalar, row.values())) and all(map(scalar, parts.values()))
+                    and row["continuity_L1"] >= 0 and row["seam_L1"] >= 0, key+" — "+label)
+            compare(key, trial, {"B"+suffix: row["field_plus_fresh"], "LO"+suffix: parts["LO"],
+                                 "LA"+suffix: parts["acoustic"]})
+            difference([row["fresh"], row["field_plus_fresh"], row["field_plus_used"]],
+                       [math.fsum(parts.values()), row["field"]+row["fresh"], row["field"]+row["used"]],
+                       1.e-9, key+" — "+label)
+        for label, ref in (("direct", first), ("previous", previous)):
+            delta = trial[label]
+            for name in ("number", "mean", "B0", "Bphi"):
+                difference([delta[name]], [trial[name]-ref[name]], 1.e-14, name)
+            for field, norm, name in (("profile", math.fsum, "profile_L1"), ("faces", max, "faces_max")):
+                value = norm(abs(a-b) for a, b in zip(trial[field], ref[field], strict=True))
+                difference([delta[name]], [value], 1.e-14, name)
+            for name in ("L", "P", "n", "p", "fresh_n", "fresh_p"):
+                require(scalar(delta[name]) and 0 <= delta[name] <= 1., key+" — "+name)
+            require(len(delta["mass"]) == 4, "число колец")
+            for a, b, d in zip(trial["mass"], ref["mass"], delta["mass"], strict=True):
+                require(scalar(d) and max(0., abs(a-b)-1.e-14) <= d <= a+b+1.e-14,
+                        "неравенство треугольника для оконной массы")
+        previous = trial
+
+
 def check_selection(data):
     """Цена адаптации учитывает повторы, прямой отклик и разбиение."""
     plan = data["selection"]
@@ -165,6 +200,7 @@ def check_selection(data):
             and all(x < y for x, y in zip(edges, edges[1:])), "стыки адаптивной сетки")
     trials = data["trials"]
     refined = trials["adaptive"]
+    require(len(refined["weights"]) == 4*(len(edges)-1), "лишняя точка на стыке")
     require(plan["rule"]["nodes"] == refined["offsets"]
             and plan["rule"]["weights"] == refined["weights"], "изменилась итоговая мера")
     for l, r in zip(edges, edges[1:]):
@@ -200,6 +236,7 @@ def validate(root, audit, path):
     require(set(trials) == {*ORDERS, "gl4", "whole4", "adaptive"}, "набор квадратур")
     for name, trial in trials.items():
         check_trial(name, trial)
+    check_details(trials)
     check_selection(data)
     rows = control["controls"][stage+"/8"]
     require([r["order"] for r in rows] == list(ORDERS.values()), "порядки контроля")
