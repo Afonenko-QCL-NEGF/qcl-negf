@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import tomllib
 
 from qcl_negf_results.modular_phase_run import _digest, verify_modular_phases
 
@@ -19,6 +20,14 @@ def check_transfers(root):
         assert first["balances"] == zero["steps"][0]["balances"]
         assert first["power_split"] == zero["steps"][0]["power_split"]
         assert second["number"] != zero["steps"][1]["number"]
+    verify_modular_phases(root/"field.toml", root/"F", restart=parent[0], digest=parent[1])
+    for card, directory, counter in (("negative", "N", "common_la_calls"),
+                                     ("blocked", "B", "blocked_la_calls"),
+                                     ("shared", "shared_out", "reused_pairs")):
+        verify_modular_phases(root/(card+".toml"), root/directory, restart=root/"F",
+                              digest=_digest(root/"F"/"summary.toml"))
+        raw = tomllib.loads((root/directory/"summary.toml").read_text())
+        assert raw["method_usage"]["phase"][counter] > 0
 
 
 def test_transfers(tmp_path):

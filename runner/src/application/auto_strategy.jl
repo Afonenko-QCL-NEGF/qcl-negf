@@ -364,21 +364,15 @@ function execution_plan_candidates(
         reason =
             requested === :manual ? "manual configuration policy" :
             "educational oracle keeps its literal single-thread schedule"
-        # Educational solves use the same pre-construction allocation guard.
-        # The estimate covers the model even without a production schedule.
+        # A supplied grant can be narrower than the Julia pool. A zero
+        # worker_count would let Solver use the entire pool after admission.
+        capacity = envelope === nothing ? hardware.julia_threads : envelope.thread_pool_size
+        limit = production.worker_count == 0 ? capacity : min(capacity, production.worker_count)
+        # Educational solves share the same pre-construction allocation guard.
         estimated_peak = _configured_production_estimate(
-            configuration, production; worker_capacity = hardware.julia_threads,
+            configuration, production; worker_capacity = capacity,
         ).peak_bytes
-        workers =
-            production.parallel_backend === :threads ?
-            max(
-                1,
-                min(
-                    hardware.julia_threads,
-                    production.worker_count == 0 ? hardware.julia_threads :
-                    production.worker_count,
-                ),
-            ) : 1
+        workers = production.parallel_backend === :threads ? limit : 1
         jobs = cld(configuration.numerical.N_E, production.energy_chunk)
         budget = min(
             production.memory_budget_bytes,
@@ -398,7 +392,7 @@ function execution_plan_candidates(
             ExecutionPlan(
                 requested,
                 production.parallel_backend,
-                production.worker_count,
+                envelope === nothing ? production.worker_count : limit,
                 blas_threads,
                 production.energy_chunk,
                 production.hilbert_columns,

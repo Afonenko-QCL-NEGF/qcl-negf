@@ -22,9 +22,9 @@ include("../support/common.jl")
     @test !only(cases).configuration.scattering.LO
     @test sum(case.runs for case in cases) == planned_solver_runs(resolved) == 2
     memory = 24 * 1024^3
-    hardware = HardwareProfile(
-        2,
-        2,
+    target(pool) = HardwareProfile(
+        pool,
+        pool,
         memory,
         memory,
         "test-blas",
@@ -32,20 +32,33 @@ include("../support/common.jl")
         typemax(Int),
         typemax(Int),
         0,
-        2,
+        pool,
         Inf,
         "test",
         "test",
         "test",
     )
-    resource = BN._configured_execution_resource_plan(resolved, root; hardware)
-    effective, _ = resolve_execution_strategy(only(cases).configuration; hardware)
-    expected =
-        BN._configured_production_estimate(effective, effective.production).peak_bytes
-    @test resource.campaign["maximum_estimated_peak_bytes"] == expected
-    @test only(resource.campaign["cases"])["numerical"]["energy_nodes"] == 241
-    @test resource.campaign["planned_solver_runs"] == 2
-    @test resource.calibration.mode == :analytical
+    # worker_count=0 leaves the pool size open. Both estimates must describe
+    # the target hardware, even when this test runs under a different pool.
+    peaks = Int[]
+    for pool in (2, 3)
+        hardware = target(pool)
+        resource = BN._configured_execution_resource_plan(resolved, root; hardware)
+        effective, plan = resolve_execution_strategy(only(cases).configuration; hardware)
+        @test effective.execution.solver_backend === :educational
+        @test effective.production.worker_count == 0
+        expected = BN._configured_production_estimate(
+            effective, effective.production; worker_capacity = pool,
+        ).peak_bytes
+        entry = only(resource.campaign["cases"])
+        @test resource.campaign["maximum_estimated_peak_bytes"] == expected
+        @test entry["estimated_peak_bytes"] == plan.estimated_peak_bytes == expected
+        @test entry["numerical"]["energy_nodes"] == 241
+        @test resource.campaign["planned_solver_runs"] == 2
+        @test resource.calibration.mode == :analytical
+        push!(peaks, expected)
+    end
+    @test peaks[2] > peaks[1]
 end
 
 end # independent suite

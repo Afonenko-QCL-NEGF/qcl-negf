@@ -458,7 +458,7 @@ def _phase_usage(t):
         return
     usage = t["method_usage"]
     phase = usage["phase"]
-    counts = dict(requested_steps=t["request"]["steps"], preparation_steps=len(prep),
+    counts = dict(requested_steps=t["request"].get("steps", 0), preparation_steps=len(prep),
                   free_steps=len(t["checks"]), flux_steps=t.get("flux_steps", 0), inherited=0)
     _require(all(type(usage[k]) is int and usage[k] == v for k, v in counts.items()),
              "phase schedule counts")

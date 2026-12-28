@@ -89,6 +89,23 @@ end
     @test manual_plan.blas_threads == 1
     @test managed_manual.execution.blas_threads == 1
     @test manual.execution.blas_threads == 12
+    # A grant smaller than the process pool must constrain both the peak
+    # estimate and the options that will actually reach Solver.
+    narrow = QCLNEGFRunner.ExecutionEnvelope("narrow", 8GiB, GiB, GiB, 10GiB, 2, [0, 1])
+    for (requested, granted) in ((0, 2), (1, 1), (12, 2))
+        raw = deepcopy(manual_raw)
+        raw["production"]["worker_count"] = requested
+        input = QCLNEGFRunner._resolve_configuration(raw, manual.provenance)
+        effective, bounded = resolve_execution_strategy(input; hardware, envelope = narrow)
+        @test bounded.worker_count == bounded.active_contraction_workers == granted
+        @test effective.production.worker_count == effective.raw["production"]["worker_count"] == granted
+        @test effective.production.parallel_backend === :threads
+        @test input.production.worker_count == requested
+        reference = QCLNEGFRunner._configured_production_estimate(
+            input, input.production; worker_capacity = granted,
+        )
+        @test bounded.estimated_peak_bytes == reference.peak_bytes
+    end
     # Without a prepaid numerical grant, current pressure also limits manual
     # plans. There are only 256 MiB available on this synthetic machine.
     @test_throws ArgumentError resolve_execution_strategy(manual; hardware, envelope = nothing)
