@@ -5,26 +5,9 @@ import numpy as np
 
 from .equilibrium_matsubara import _poisson
 from .modular_phase_response import phase_response
+from .modular_phase_products import _net, transferred_pair
 from .modular_phase_run import OverlapKernel, _common_rates
 from .modular_phase_tail import phase_tail_bound
-
-
-def _net(t, energy, seam, collision, faces):
-    """Здесь однофазные данные. На второй оси энергии перечислены фазы."""
-    shift = t["shift"]
-    v = t["voltage"]*t["axes"]["energy_scale_eV"]
-    a, b = seam[0], seam[1]
-    left = np.pad(a, ((max(-shift, 0), max(shift, 0)), (0, 0)))
-    right = np.pad(b, ((max(shift, 0), max(-shift, 0)), (0, 0)))
-    defect = b-a-collision[0]
-    flux = np.einsum("ea,ea->a", b-a, energy)
-    power = np.einsum("sea,ea->sa", collision, energy)
-    field = v*faces[0]
-    return dict(spread=np.ptp(faces, axis=0), seam_L1=abs(right-left).sum(axis=0),
-                continuity_L1=abs(defect).sum(axis=0), collision_used=collision[0].sum(axis=0),
-                collision_fresh=collision[1].sum(axis=0), energy_continuity=flux-power[0],
-                seam_power=field+flux, field=field, used=power[0], fresh=power[1],
-                field_plus_used=field+power[0], field_plus_fresh=field+power[1])
 
 
 def _measurements(t, terms, y, energies, *, capture=False, accumulate=None, averaged=None):
@@ -85,6 +68,10 @@ def _quadrature(t, v, rule, terms, offsets, coeffs, *, blocked_pair=False, reuse
                           accumulate=(means_by_channel, weight*rule[1]))
         data = _average(s, rule[1])
         if offset == 0:
+            # Передача следующему шагу сворачивает уже вычисленное рассеяние.
+            # В баланс выше входят произведения до этой операции.
+            x["fresh_n"], x["fresh_p"] = transferred_pair(
+                x["fresh_n"], x["fresh_p"], rule[1], t["operator"]["rule"]["transfer"])
             for k in ("sigma", "used_n", "used_p", "L", "P", "fresh_n", "fresh_p", "face_current", "mass"):
                 gap = np.linalg.norm(x[k]-v[k])
                 scale = np.linalg.norm(v[k])

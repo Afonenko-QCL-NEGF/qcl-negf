@@ -55,7 +55,8 @@
 Запуск из корня проекта. Матрицы устройства не нужны. Для сводок нужен локальный архив, для малых примеров — окружения Runner и Analysis того же среза. Скрипты `row.jl` и `tail_trace.jl` извлекают выражения по номерам строк и требуют именно этих ревизий.
 
 ```bash
-D=research/archive/routes28/probes
+D="$(mktemp -d)"
+cp research/archive/routes28/probes/* "$D/"
 export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONPATH=analysis/src
 python3 "$D/expanded.py"
 python3 "$D/channels.py"

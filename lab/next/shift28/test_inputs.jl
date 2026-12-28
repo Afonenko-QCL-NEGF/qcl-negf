@@ -27,3 +27,24 @@ const models = ("S3", "S4", "S5", "M6", "M7", "M8")
         end
     end
 end
+
+@testset "Независимые нули на двух дополнительных мерах и трёх правилах II" begin
+    mktempdir() do root
+        for n in (2,3,4)
+            ids = ("S3","S3IIArea","S3IIPairs")
+            base = V843PhaseInputs.inputs(profile,joinpath(root,string(n));
+                models=ids,points=[0,38],preview=true,preview_midpoints=n)
+            for id in ids, stage in ("Z","p38-H","p38-C","p38-Hr","p38-Cr")
+                data = TOML.parsefile(joinpath(base,id,"examples","v843-spectrum",stage*".toml"))
+                @test data["model"]==id
+                @test data["phase_rule"]["nodes"]==[(j-.5)/n-.5 for j in 1:n]
+                @test data["phase_rule"]["weights"]==fill(1/n,n)
+                @test data["phase_rule"]["transfer"]=="resolved"
+            end
+        end
+        for n in (true,0,1,5,3.0)
+            @test_throws ArgumentError V843PhaseInputs.inputs(profile,joinpath(root,"bad");preview=true,preview_midpoints=n)
+        end
+        @test_throws ArgumentError V843PhaseInputs.inputs(profile,joinpath(root,"bad");preview_midpoints=2)
+    end
+end

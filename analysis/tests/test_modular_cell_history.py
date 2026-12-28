@@ -325,3 +325,17 @@ def test_moment_corruption_between_levels(kind):
         entry["failures"].reverse()
     with pytest.raises(ValueError):
         verify_cell_history(op, row, free=False, compact=False)
+
+
+def test_legacy_off_centre_channel_totals_are_checked():
+    op, row = _sample()
+    nodes = [r for r in row["cell"]["rows"] if r["phase"]]
+    for r in nodes:
+        r["collisions"] = dict(LO=.2, acoustic=-.2)
+    assert verify_cell_history(op, row, free=True, compact=False) == []
+    nodes[0]["collisions"]["LO"] = .3
+    with pytest.raises(ValueError, match="collision sum"):
+        verify_cell_history(op, row, free=True, compact=False)
+    del nodes[0]["collisions"]
+    with pytest.raises(ValueError, match="node fields"):
+        verify_cell_history(op, row, free=True, compact=False)

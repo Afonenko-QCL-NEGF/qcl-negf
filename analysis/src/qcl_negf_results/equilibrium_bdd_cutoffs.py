@@ -330,6 +330,8 @@ def _tail_bytes(src, sizes, count):
     m = z * cfg["bdd_periods"]
     ns, nt = sizes["k_prime"], sizes["k"]
     groups, interfaces = len(p["acoustic"]["emission"]), len(p["interfaces_nm"])
+    if cfg.get("bdd_interface") == "local_product":
+        interfaces = 0  # Локальная вершина хранится без строк амплитуд.
     solve = 16 * (6 * m * m + 12 * m * z)
     states = 8 * (ns + nt) * ((r + 6) * m + 16 * r * r + 5 * z)
     covariance = 8 * z * z * (groups + 2) * (ns * (ns + 1) // 2)

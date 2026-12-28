@@ -78,7 +78,7 @@ function inherit(work,seed,meta,cards)
     meta["seed_receipt"]=suite["receipt"]
 end
 
-function run(id,points;la="aligned",preview=true,seed=nothing,balance_flux=true)
+function run(id,points;la="aligned",preview=true,seed=nothing,balance_flux=true,preview_midpoints=nothing)
     work = abspath("batch")
     mkdir(work)
     cap = parse(Int,ENV["QCL_SLOT_MEMORY_BYTES"])
@@ -86,13 +86,15 @@ function run(id,points;la="aligned",preview=true,seed=nothing,balance_flux=true)
     @assert versions["tree_verified"] && versions["core_revision"]==readchomp("core.rev")
     @assert Threads.nthreads()==parse(Int,ENV["QCL_SLOT_CPUS"]) && BLAS.get_num_threads()==1
     base = V843PhaseInputs.inputs(abspath("examples/v843-spectrum/phases-140K.toml"),
-        joinpath(work,"cards");models=[id],points=[0;points],phase_la=la,preview,balance_flux)
+        joinpath(work,"cards");models=[id],points=[0;points],phase_la=la,preview,balance_flux,preview_midpoints)
     cards = joinpath(base,id,"examples","v843-spectrum")
     idx = TOML.parsefile(joinpath(cards,"index.toml"))
     meta = Dict{String,Any}("schema"=>"qcl-v843-shift/v1","versions"=>versions,
         "app"=>readchomp("app.rev"),"phase_la"=>la,"preview"=>preview,"indices"=>points,
         "balance_flux"=>balance_flux,"model"=>id,"process"=>"started","diagnostic_only"=>true,"physical_validation"=>"pending",
         "script_sha256"=>sha(@__FILE__),"stages"=>Dict{String,Any}())
+    nodes = TOML.parsefile(joinpath(cards,"Z.toml"))["phase_rule"]["nodes"]
+    meta["midpoints"] = length(nodes)
     save() = R._equilibrium_publish(work,meta,"metrics.toml")
     folder(k) = joinpath(work,k)
     function stage(k)
@@ -105,6 +107,7 @@ function run(id,points;la="aligned",preview=true,seed=nothing,balance_flux=true)
         GC.gc(true)
         pl = R.run_modular_phase_card(src,folder(k);opts...,check=true)
         check(pl,id,la,spec,versions,cap)
+        @assert pl["operator"]["rule"]["nodes"]==nodes
         flux = balance_flux && pl["request"]["prepare"]=="transfer" && 0<spec["index"]<=64
         @assert get(pl,"flux_steps",0)==(flux ? 16 : 0)
         meta["current"]=k
@@ -119,6 +122,7 @@ function run(id,points;la="aligned",preview=true,seed=nothing,balance_flux=true)
         end
         t = R.run_modular_phase_card(src,folder(k);opts...,observe=watch)
         check(t,id,la,spec,versions,cap)
+        @assert t["operator"]["rule"]==pl["operator"]["rule"]
         @assert get(t,"flux_steps",0)==get(pl,"flux_steps",0)
         @assert t["process"]=="completed" && length(t["checks"])==t["request"]["free"]
         @assert sha(src)==spec["sha256"] && Sys.maxrss()<cap

@@ -173,6 +173,13 @@ def _compare(a, b):
             _same(v, b[key], "BDD repeated "+key, atol=tol, rtol=0.)
 
 
+def _compare_prepared(prepared, replay):
+    omit = {"step", "mode", "before", "amount", "r_green", "r_l", "r_u"}
+    events = {"halving", "occupied_transfer"}
+    _compare({k: v for k, v in prepared.items() if k not in omit | events},
+             {k: v for k, v in replay.items() if k not in omit})
+
+
 def _repeated(source, result, cfg, energy_eV):
     before = source["matsubara"]["continuation"]
     _require(identical(before.get("radial_order"), result.get("radial_order")), "BDD restart radial order")
@@ -212,9 +219,7 @@ def _repeated(source, result, cfg, energy_eV):
     # все измерения, кроме самого переноса и изменений относительно
     # предыдущей итерации. Это ещё не первая свободная подстановка.
     prepared = before["history"][len(before["history"])-len(old)-1]
-    omit = {"step", "mode", "before", "amount", "r_green", "r_l", "r_u"}
-    _compare({k: v for k, v in prepared.items() if k not in omit},
-             {k: v for k, v in result["history"][0].items() if k not in omit})
+    _compare_prepared(prepared, result["history"][0])
     new = result["history"][1:]
     # У повтора тот же бюджет и ровно один шаг до первого свободного.
     _require(len(new) >= len(old), "BDD shortened replay")

@@ -70,7 +70,7 @@ class Reading(unittest.TestCase):
         row = dict(i=4, metrics=metrics, energy=dict(balance=energy),
                    current=[30.]*12, profile=[1/11]*11)
         step = dict(current=30., number=1., rP=0., B0=0., Bphi=0., channels={},
-                    failures=["direct_number"], direct_checks={}, window=[], phase_audit={})
+                    failures=["direct_number"], direct_checks={}, window=[], phase_audit={}, balances={}, power_split={})
         arms = {"H": steps(30.), "C": steps(30.)}
         for data in (metrics, energy):
             for name in read.POWER:

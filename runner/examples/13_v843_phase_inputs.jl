@@ -30,11 +30,13 @@ function profile(path)
 end
 
 function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="aligned",
-                preview=false, balance_flux=true)
+                preview=false, balance_flux=true, preview_midpoints=nothing)
     profile_file = abspath(path)
     c = profile(profile_file)
     points = isnothing(points) ? c["points"] : collect(points)
-    allowed = preview === true ? ("S3","S4","S5","M6","M7","M8") : ("S3","M6")
+    allowed = preview === true ? ("S3","S4","S5","M6","M7","M8","S3IIArea","S3IIPairs") : ("S3","M6")
+    isnothing(preview_midpoints) || (preview===true && preview_midpoints isa Int &&
+        preview_midpoints in (2,3,4)) || throw(ArgumentError("expected 2, 3 or 4 preview midpoints"))
     !isempty(models) && allunique(models) && all(id->id in allowed,models) &&
         allunique(points) && 0 in points && all(i->i isa Int && -1<=i<=136, points) &&
         phase_la in ("aligned","overlap") && preview isa Bool && balance_flux isa Bool ||
@@ -48,7 +50,7 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
         base["bdd_periods"]==9 && base["energy_lo_min"]==c["energy_lo_min"] ||
         throw(ArgumentError("expected the V843 BDD input"))
     for id in models
-        m = preview ? Dict("midpoints"=>2,"lo_steps"=>64,"thermal_steps"=>224,
+        m = preview ? Dict("midpoints"=>something(preview_midpoints,2),"lo_steps"=>64,"thermal_steps"=>224,
                           "field_history"=>startswith(id,"S") ? 16 : 20) : c[id]
         target = joinpath(root,id,"examples","v843-spectrum")
         mkpath(target)

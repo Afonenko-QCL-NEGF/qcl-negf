@@ -15,6 +15,7 @@ from .equilibrium_bdd_measurement import _array
 from .equilibrium_matsubara import _poisson
 from .modular import _base_inputs
 from .modular_history import step_checks
+from .modular_phase_products import continuity, ring_rates, split_power, transferred_pair
 from .modular_kernels import Kernel, _groups
 from .modular_models import request_model
 from .modular_phase_continuous import continuous_sigma, degree_of
@@ -308,10 +309,14 @@ def _check_step(t, row, v, terms, rule, *, convolve_la=False, reuse_pairs=False)
         return np.einsum("zeka,a->zek", v, w)
 
     left, right = avg(L), avg(P)
-    def power(u, h):
-        b0 = scale*np.einsum("zek,k,e->", avg(u)*right-avg(h)*left, wk, energy)
-        bp = scale*np.einsum("zeka,k,ea,a->", u*P-h*L, wk, node_energy, w)
-        return b0, bp
+    splits, rates = {}, []
+
+    def power(name, u, h, *, total=False):
+        pair = ring_rates(u, h, L, P, wk, w)
+        if total:
+            rates.append(pair)
+        result, splits[name] = split_power(*pair, energy, x*a["step"], w, scale)
+        return result
 
     total_n, total_p = np.zeros_like(n), np.zeros_like(p)
     audit = check_phase_audit(t, row, v, x, w, terms)
@@ -328,14 +333,19 @@ def _check_step(t, row, v, terms, rule, *, convolve_la=False, reuse_pairs=False)
             thermal["channel_"+key] = _kms(u, h, node_energy, t["mu"], a["kT"])
         total_n += u
         total_p += h
-        b0, bp = power(u, h)
+        b0, bp = power(key, u, h)
         _same([b0, bp], [row["powers"][key], row["energy"]["powers"][key]],
               "phase power "+key, atol=1e-9, rtol=1e-9)
         channels[key] = [float(b0), float(bp)]
-    for name, value in (("n", total_n), ("p", total_p)):
-        if t["operator"]["rule"]["transfer"] == "mean":
-            value = np.broadcast_to(avg(value)[..., None], n.shape)
+    mode = t["operator"]["rule"]["transfer"]
+    next_pair = transferred_pair(total_n, total_p, w, mode)
+    for name, value in zip(("n", "p"), next_pair, strict=True):
         _same(v["fresh_"+name], value, "phase scatter "+name, atol=1e-14, rtol=1e-10)
+    if mode == "fixed_width":
+        _same(v["fresh_n"]+v["fresh_p"], total_n+total_p, "phase conserved width", atol=1e-14, rtol=1e-10)
+        for key, value in (("fresh_n", total_n), ("fresh_p", total_p)):
+            _same(avg(v[key]), avg(value), "phase transfer mean "+key, atol=1e-14, rtol=1e-10)
+    del next_pair
     lines = (n, p, total_n, total_p)
     worst = np.zeros(len(_LINES))
     for i, record in enumerate(row["rows"]):
@@ -353,11 +363,26 @@ def _check_step(t, row, v, terms, rule, *, convolve_la=False, reuse_pairs=False)
         for label, inputs in (("used", (n, p)), ("fresh", (v["fresh_n"], v["fresh_p"])), ("diag", (L, P))):
             thermal[label] = _kms(*inputs, node_energy, t["mu"], a["kT"])
     for name, values in (("used", (n, p)), ("fresh", (total_n, total_p))):
-        b0, bp = power(*values)
+        b0, bp = power(name, *values, total=True)
         key = "field_plus_"+name
         _same([field+b0, field+bp], [row["balance"][key], row["energy"]["balance"][key]],
               "phase balance "+name, atol=1e-9, rtol=1e-9)
         measured[key], measured["phase_"+key] = abs(field+b0), abs(field+bp)
+    base, phases = continuity(t, v["face_current"], rates, x, w)
+    for label, totals, reported in (("cell", base, row["balance"]), ("phase", phases, row["energy"]["balance"])):
+        for k, value in totals.items():
+            current = k in ("spread", "seam_L1", "continuity_L1", "collision_used", "collision_fresh")
+            _same(value, reported[k], label+" "+k, atol=1e-7 if current else 1e-9, rtol=1e-9)
+            if label == "cell":
+                _same(value, row["metrics"][k], "phase metric "+k, atol=1e-7 if current else 1e-9, rtol=1e-9)
+                measured[k] = abs(value)
+    measured["phase_continuity"] = max(phases["seam_L1"], phases["continuity_L1"])
+    for k in ("energy_continuity", "seam_power"):
+        measured["phase_"+k] = abs(phases[k])
+    if not t["shift"]:
+        measured["maximum_current"] = max(abs(j))
+        if "maximum_current" in row["metrics"]:
+            _same(measured["maximum_current"], row["metrics"]["maximum_current"], "phase zero current", atol=1e-7)
     mass = v["mass"]
     diag = np.einsum("iik->ik", mass)
     _same(diag, (left+right).sum(1)*a["step"]/(2*np.pi), "phase spectral diagonal", atol=1e-9)
@@ -365,10 +390,13 @@ def _check_step(t, row, v, terms, rule, *, convolve_la=False, reuse_pairs=False)
     _same(window, row["window"]["by_ring"], "phase window", atol=1e-10)
     measured["window"] = max(window)
     decision = _phase_decision(row, t["shift"], measured)
+    if not t["shift"] and "maximum_current" not in row["metrics"] and measured["maximum_current"] > .05:
+        decision["failed"].append("maximum_current")
     transport = phase_transport(v, a, row["rows"], collisions)
     return {"number": float(profile.sum()), "current": float(mean_j), "spread": float(np.ptp(j)),
                 "rP": float(gauss["r_P"]), "window": window.tolist(), "channels": channels,
                 "B0": float(field+b0), "Bphi": float(field+bp), "kms": thermal, "failures": row["failures"],
+                "power_split": splits, "balances": {"cell": base, "phase": phases},
                 "direct_checks": decision, "phase_audit": audit, "collisions": collisions,
                 "transport": transport, "wn": float(worst[0]), "wp": float(worst[1])}
 
@@ -585,6 +613,7 @@ def _replay_source(t, i, ref):
     step = root/f"step_{j}"
     _require(step.is_dir() and not step.is_symlink() and old["checks"][j-1]["files"] ==
              t["checks"][i-1]["files"], "phase replay arrays")
+    _require(identical(old["checks"][j-1] | {"i": i}, t["checks"][i-1]), "phase replay diagnostics")
     return step
 
 
@@ -605,7 +634,7 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
              and t["versions"]["tree_verified"] is True and t["physical_validation"] == "pending"
              and t["full_mass_verified"] is False and t["diagnostic_only"] is True
              and t["mode_endian"] == "little" and t["operator"]["quadrature"] == "fixed_phases"
-             and t["operator"]["rule"]["transfer"] in ("resolved", "mean")
+             and t["operator"]["rule"]["transfer"] in ("resolved", "mean", "fixed_width")
              and identical(t["request"], tomllib.loads(card.read_text())) and t["input_sha256"] == _digest(card)
              and t["base_sha256"] == _digest(card.parent/t["request"]["base"]), "phase input")
     _phase_card(t)

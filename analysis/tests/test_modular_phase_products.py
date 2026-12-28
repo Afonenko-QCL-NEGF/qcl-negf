@@ -1,0 +1,84 @@
+"""Две меры мощности и контроль непрерывности на коротких линиях."""
+import numpy as np
+import pytest
+
+from qcl_negf_results.modular_phase_products import continuity, ring_rates, split_power
+
+
+def test_signed_split_nonuniform_measure():
+    w, wk = np.array([.25, .75]), np.array([2., 3.])
+    n = np.array([[[[1., 3.], [2., 2.]]]])
+    right = np.array([[[[4., 8.], [1., 3.]]]])
+    zero = np.zeros_like(n)
+    rates = ring_rates(n, zero, zero, right, wk, w)
+    (centre, phase), pieces = split_power(*rates, np.array([2.]), np.array([-.3, .1]), w, 1.)
+    assert pieces["covariance"] == pytest.approx([-6., 0.])
+    assert pieces["moment"] == pytest.approx([-3., -.9])
+    assert sum(pieces["difference"]) == pytest.approx(centre-phase)
+    assert centre-phase == pytest.approx(-9.9)
+
+
+@pytest.mark.parametrize("shift", [-1, 0, 1])
+def test_absolute_defect_after_ring_sum_before_phase_average(shift):
+    t = dict(shift=shift, voltage=float(shift), axes=dict(
+        spin=2., step=1., current_scale=np.pi, wk=[1., 2.], en=[1., 2.], energy_scale_eV=1.))
+    raw = np.zeros((2, 2, 2, 2))
+    raw[0, 0, 0] = [1., -1.]
+    raw[1, 1, 0] = [1., -1.]
+    raw[:, 1, 1] = -raw[:, 1, 0]/2
+    rates = [(np.zeros((2, 2)), np.zeros((2, 2, 2)))]*2
+    a, b = continuity(t, raw, rates, np.array([-.25, .25]), np.array([.5, .5]))
+    assert a["seam_L1"] == a["continuity_L1"] == 0.
+    assert b["seam_L1"] == b["continuity_L1"] == 1.
+
+
+def test_shifted_reference_uses_actual_transfer():
+    from unittest.mock import patch
+    from qcl_negf_results import modular_phase_response as r
+    from qcl_negf_results import modular_phase_refinement as m
+    from qcl_negf_results.modular_kernels import Kernel
+    from qcl_negf_results.modular_phase_run import _scatter
+    geometry=(np.tile(np.arange(4)*.03, (2,1)),np.array([-.31]),(-.27,.02,-.04))
+    axes=dict(step=.1,en=np.arange(12)*.1-.55,ne=12,nz=2,nk=4,kT=.12,
+              wk=[1.,8.,16.,11.],spin=2.,target_dimless=1.,current_scale=1.,
+              energy_scale_eV=1.,faces_nm=[0.,1.,2.])
+    op=dict(dispersion='causal',tails=0,backend='band',periods=3,
+            rule=dict(gamma_degree=7,gamma_interpolation='positive_bernstein_v1',transfer="resolved"))
+    t=dict(axes=axes,operator=op,model=dict(covariance="D"),shift=1,
+           configuration=dict(eta_meV=0.),mu=-.023,voltage=.1,passport={})
+    rule=np.array([-.25,.25]),np.array([.5,.5]),None
+    n=np.full((2,12,4,2),.001,order="F")
+    n[:,4:6]=.15
+    v=dict(used_n=n,used_p=.2-n,used_U=np.zeros(2))
+    kernel=Kernel([1]*4,[0],[.5],[.5],np.ones((2,1,1,1)),None)
+    # Сравнение проходит до Пуассона. Внешнее решение U в тесте не участвует.
+    with patch.object(r,"_geometry",return_value=geometry), patch.object(m,"_poisson",return_value=(np.zeros(2),dict(r_P=0.))):
+        v.update(r.phase_response(t,v,rule,0.,mass=True))
+        v["fresh_n"],v["fresh_p"]=_scatter(kernel,v["L"],v["P"],np.asarray(axes["wk"]))
+        def inspect():
+            return m._quadrature(t,v,rule,dict(impurity=kernel),*m._panels(1))
+        assert inspect()["identities"]["fresh_n"]["relative"] < 1e-12
+        op["rule"]["transfer"]="mean"
+        for field in ("fresh_n","fresh_p"):
+            a=v[field]
+            b=np.broadcast_to(np.einsum("zeka,a->zek",a,rule[1])[...,None],a.shape)
+            assert not np.allclose(a,b)
+            v[field]=b
+        assert inspect()["identities"]["fresh_n"]["relative"] < 1e-12
+        v["fresh_p"] = v["fresh_p"] + .01
+        with pytest.raises(ValueError, match="fresh_p"):
+            inspect()
+
+
+def test_fixed_width_conserves_each_cell_and_each_width():
+    from qcl_negf_results.modular_phase_products import transferred_pair
+
+    weights = np.array([.25, .75])
+    n = np.array([0., 0., 1., 6., 1e-22, 0.]).reshape((1, 3, 1, 2))
+    p = np.array([0., 0., 2., 1., 3., 1.]).reshape(n.shape)
+    left, right = transferred_pair(n, p, weights, "fixed_width")
+    assert not np.array_equal(n, left)
+    np.testing.assert_allclose(left+right, n+p, atol=0., rtol=1e-15)
+    for a, b in ((left, n), (right, p)):
+        np.testing.assert_allclose(a@weights, b@weights, atol=0., rtol=1e-15)
+    assert np.all(left[:, -1] > 0)

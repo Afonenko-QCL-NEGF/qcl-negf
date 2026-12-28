@@ -207,16 +207,25 @@ def _nodes(row, cell, operator, rules):
     nz = len(row["profile"])
     _require(nz > 0 and ("axes" not in operator or nz == operator["axes"]["nz"]), "modular cell profile size")
     _vectors(row, nz)
+    legacy = any("collisions" in v for v in phases)
     for i, (phase, weight) in enumerate(rule):
         v = phases[i]
-        _fields(v, {"phase", "weight", "profile", "current", "balance", "powers", "pair_error", "dyson"},
-                "node fields")
+        fields = {"phase", "weight", "profile", "current", "balance", "powers", "pair_error", "dyson"}
+        # Ранее диагональное ускорение сохраняло суммы каналов вне центра.
+        if legacy and x[i] != 0.:
+            fields.add("collisions")
+        _fields(v, fields, "node fields")
         _require(abs(x[i]-phase) <= 8*_EPS and abs(w[i]-weight) <= 8*_EPS
                  and identical(v["phase"], x[i]) and identical(v["weight"], w[i])
                  and _nonnegative(v["dyson"]), "modular cell Fejer node or weight")
         _vectors(v, nz)
         _moments(v, channels)
         b, current = v["balance"], v["current"]
+        if "collisions" in v:
+            rates = v["collisions"]
+            _fields(rates, channels, "collision channels")
+            _require(all(map(_number, rates.values())), "modular cell collision rates")
+            _gap(b["collision_fresh"], math.fsum(rates.values()), "cell collision sum", _CURRENT)
         _gap(b["spread"], max(current)-min(current), "cell phase spread", _CURRENT)
         for key in ("used", "fresh"):
             _gap(b["field_plus_"+key], b["field"]+b[key], "cell phase field plus "+key, _POWER)

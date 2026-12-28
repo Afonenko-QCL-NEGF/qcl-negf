@@ -34,6 +34,8 @@ def step_checks(m, shift, *, from_saved_matrices=False):
     checks.extend((("psd", -m["psd_relative"], 1e-10), ("jump", m["jump"], 1e-10)))
     if not shift:
         checks.append(("kms", m["kms"], 1e-10))
+        if "maximum_current" in m:  # Прежние журналы не запрашивали этот критерий.
+            checks.append(("maximum_current", m["maximum_current"], .05))
     checks.extend((key, abs(m[key]), .05)
                   for key in ("spread", "seam_L1", "continuity_L1", "collision_used", "collision_fresh"))
     if not from_saved_matrices:
@@ -74,6 +76,8 @@ def _vectors(t, row):
     cuts = _current_profile({"current_A_cm2": current}, a["faces_nm"])
     _gap(m["I"], math.fsum(profile), "modular free I", _NUMBER)
     _gap(m["spread"], cuts["current_span_A_cm2"], "modular free spread", _CURRENT)
+    if "maximum_current" in m:
+        _gap(m["maximum_current"], max(map(abs, current)), "modular zero current", _CURRENT)
     _gap(m["current_mean"], cuts["mean_current_A_cm2"], "modular free mean current", _CURRENT)
     _gap(m["field"], t["voltage"]*a["energy_scale_eV"]*current[0], "modular free field", _POWER)
 

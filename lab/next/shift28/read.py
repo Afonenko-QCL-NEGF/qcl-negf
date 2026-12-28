@@ -57,8 +57,7 @@ def stages(h):
 
 
 def measure(row, step):
-    # Analysis сверил профиль и ток на каждой грани. Остатки на шве и
-    # энергетической непрерывности храним как показания Solver.
+    # Отдельно сохраняем независимые суммы и показания Solver.
     metrics, energy = row["metrics"], row["energy"]["balance"]
     def worst(balance, measured):
         return max(abs(measured), *(abs(balance[k]) for k in POWER))
@@ -66,6 +65,7 @@ def measure(row, step):
                 N=step["number"], reported_N=metrics["I"], rP=step["rP"],
                 B0=step["B0"], Bphi=step["Bphi"], B0_max=worst(metrics, step["B0"]),
                 Bphi_max=worst(energy, step["Bphi"]), channels=step["channels"],
+                balances=step["balances"], power_split=step["power_split"],
                 continuity=metrics["continuity_L1"], phase_continuity=energy["continuity_L1"],
                 failures=step["failures"], independent=step["direct_checks"],
                 window=step["window"], residual=step["phase_audit"])
