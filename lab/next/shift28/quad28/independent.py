@@ -36,6 +36,12 @@ def compare_new(root, archive, path, names, guard=False):
     a = t["axes"]
     shape = a["nz"], a["ne"], a["nk"], len(rule[0])
     values = _arrays(folder/"step_8", t["checks"][7], shape)
+    # У оценки хвоста собственные, более узкие условия на оси и модель.
+    # Отказ этой проверки не отменяет измерений внутри окна.
+    try:
+        tail = phase_tail_bound(t, values, rule)
+    except ValueError as exc:
+        tail = dict(available=False, number_limit=None, reason=str(exc))
     extra, measured = {}, {}
     counts = {}
 
@@ -89,7 +95,6 @@ def compare_new(root, archive, path, names, guard=False):
                 **{k: check[k] for k in ("number", "mean", "limited", "offsets", "weights",
                                          "mean_products", "phase_products")})
             previous = check
-    tail = phase_tail_bound(t, values, rule)
     audit.require(audit.read.digest(summary) == basic["summary_sha256"]
                   and audit.read.digest(path) == basic["result_sha256"], "вход изменён")
     return dict(basic=basic, additional=extra, external_bound=tail, accepted=False,

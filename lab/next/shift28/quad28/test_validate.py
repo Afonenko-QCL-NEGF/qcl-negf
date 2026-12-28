@@ -5,8 +5,9 @@ import tempfile
 import unittest
 
 if __package__:
-    from . import validate
+    from . import summarize, validate
 else:
+    import summarize
     import validate
 
 
@@ -34,6 +35,39 @@ def trials():
 
 
 class Validation(unittest.TestCase):
+    def test_return_errors(self):
+        names = ["number", "profile", "mass", "mean", "faces", *validate.POWERS]
+        for label in ("mean_products", "phase_products"):
+            names.extend(label+"."+k for k in (
+                "field_plus_used", "energy_continuity", "continuity_L1", "seam_L1"))
+        row = dict.fromkeys(names, 0.)
+        value = dict(additional=dict(adaptive=row), calls=dict(adaptive=1), higher={})
+        result = dict(trials=trials())
+        summarize.check_errors(value, result)
+        for key, err in (("faces", 1.e-6), ("number", 1.e-9), ("Bphi", float("nan")),
+                         ("mass", -1.e-15), ("phase_products.field_plus_used", 1.e-7)):
+            row[key] = err
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                summarize.check_errors(value, result)
+            row[key] = 0.
+        del row["mean"]
+        with self.assertRaises(ValueError):
+            summarize.check_errors(value, result)
+
+    def test_return_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/"outcome").write_text("0")
+            files = ("launch.sha256", "controls", "tests.log", "before.log", "run.time")
+            for name in files:
+                (path/name).write_text(name)
+            (path/"receipt").write_text("".join(
+                f"{validate.read.digest(path/name)}  {name}\n" for name in files))
+            self.assertEqual(set(summarize.checked(path)), set(files))
+            (path/"controls").write_text("другой вход")
+            with self.assertRaises(ValueError):
+                summarize.checked(path)
+
     def test_details(self):
         valid = trials()
         validate.check_details(valid)
