@@ -36,10 +36,13 @@ iv26-bosco = ["physics"]
 iv26-precision = ["physics", "implementation"]
 iv26-solver = ["physics", "implementation"]
 
+shift28-strict = ["physics", "implementation"]
+shift28-curve = ["physics", "implementation"]
+
 # Сверка рабочих решений в общей базе. Дата as_of относится к архиву.
 [lead]
-decision = "iv26-lead"
-routes = ["iv26-reference", "iv26-solver", "iv26-bosco", "iv26-precision"]
+decision = "shift28-program"
+routes = ["shift28-strict", "shift28-curve"]
 
 # Счётчики остаются в отчёте. Дневные пороги сняты владельцем программы.
 [limits]

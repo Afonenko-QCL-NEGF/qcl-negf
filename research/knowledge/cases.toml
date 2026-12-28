@@ -212,3 +212,30 @@ scope = "V843, 50 К, Q23, 24 положения GL2. На 8312 фиксиров
 finding = "В 8807–10 проверка выявила 44 отклонения p от сохранённых данных выше 10⁻¹⁰. В 8821–24 около максимума помогли расширенная сборка матрицы периода и уточнение её обращения."
 next = "Проверить все 24 фазы без подбора по номеру узла. Отделить округление от погрешности интегрирования по энергии и от замыкания ширин уровней."
 sources = ["research/program/iv26-physical.md", ".build/next/iv26/physical/precision13.json", ".build/next/iv26/physical/gap12-summary.json"]
+
+[[case]]
+id = "shift28-strict"
+status = "open"
+scope = "V843, 140 К. Строгий контроль числа и остаточной памяти заполнения на двух стартах"
+finding = "Исходные S3 и M6 проходят уточнённый нуль, в поле 48 из 48 шагов отклонены по числу. Для S3 с перекрытием LA после первого переноса не было двух полных стартов. В граф 10287 включён отдельный контроль на 192 × 3 × 12."
+next = "Сопоставить H и C без нормировки, проверить число, мощность, непрерывность и изменение при уточнении. При отказе сравнить действие производной с прямой разностью невязок."
+sources = ["research/archive/c28.md", "research/archive/tan28.md", "research/program/shift28.md", "runner/src/composition/modular_phase_card.jl"]
+commit = "2b7c2ae2b7e6bab07a5eb4a435c6b4fcc5029c84"
+evidence = { experiment = "research/program/shift28.md", direct = "research/archive/c28.md", integrated = "runner/src/composition/modular_phase_card.jl" }
+
+[[case]]
+id = "shift28-curve"
+status = "open"
+scope = "Плотность тока V843 при 140 К, общая мера 64 × 3 × 2, отдельные карты S3, M6 и M8"
+finding = "В 10278–10286 заданы малое поле и два напряжения в области возможного плеча, дальнейшие поля зависят от проверенных возвратов. Форма ВАХ пока не установлена."
+next = "Проверить подписи, собрать карту с диапазонами обоих стартов и отметить каждый отказ. Сравнить соседние наклоны и различить исходную связь LA и перекрытие."
+sources = ["research/program/shift28.md", "lab/next/shift28/read.py", "runner/examples/13_v843_phase_inputs.jl"]
+evidence = { experiment = "research/program/shift28.md" }
+
+[[case]]
+id = "shift28-program"
+status = "open"
+scope = "Автономная смена 28–29 декабря 2026 года, V843 при 140 К"
+finding = "Владелец возобновил программу. Расчёты 10278–10286 и DAGMan 10287. Общее решение учитывает shift28-strict@74ce247c67de44bfa0d6015239d3927fc7cd45c6e6b8680c1a8e6b228b6b28cb shift28-curve@4ec6a32f26ec33635032c9f55439925b038529165f72355574bd5f60b2a08b8c"
+next = "В 07:30 по Минску проверить граф и обе площадки, принять подписанные результаты, сверить два уровня вывода и продолжить независимые проверки без повторения работ. Общий вход B остаётся V843 0/4, Bosco 0/2."
+sources = ["research/program/shift28.md", "research/CURRENT.md"]

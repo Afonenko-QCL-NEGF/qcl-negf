@@ -39,6 +39,20 @@ class CycleTests(unittest.TestCase):
         config = memory.read(SPEC)["lead"]
         entries = memory.seed()
         lead = coordination.leadership(config, entries)
+        self.assertEqual(lead["decision"], "shift28-program")
+        self.assertEqual(set(lead["versions"]), {"shift28-strict", "shift28-curve"})
+        self.assertEqual(lead["pending"], [])
+        for key in lead["versions"]:
+            changed = dict(entries[key], finding="Новый результат")
+            updated = coordination.leadership(config, {**entries, key: changed})
+            self.assertEqual(updated["pending"], [key])
+
+    def test_archived_lead_tracks_each_route(self):
+        config = dict(decision="iv26-lead", routes=[
+            "iv26-reference", "iv26-solver", "iv26-bosco", "iv26-precision"
+        ])
+        entries = memory.seed()
+        lead = coordination.leadership(config, entries)
         self.assertEqual(lead["decision"], "iv26-lead")
         self.assertEqual(set(lead["versions"]), {
             "iv26-reference", "iv26-solver", "iv26-bosco", "iv26-precision"
