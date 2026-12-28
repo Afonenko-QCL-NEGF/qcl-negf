@@ -3,6 +3,19 @@ using Test, TOML, YAML
 import QCLNEGFRunner as R
 include("../support/equilibrium_pair.jl")
 
+@testset "События подготовки не повторяются из готового used" begin
+    replay = Dict{String,Any}("mode"=>"replay","current"=>1.)
+    for event in ("halving","occupied_transfer")
+        primary = merge(replay,Dict("mode"=>"prepare",event=>Dict("fraction"=>.5)))
+        errors = Dict("current_A_cm2"=>0.)
+        R._bdd_compare_rows!(errors,primary,replay;entry=true)
+        @test iszero(errors["current_A_cm2"])
+        @test_throws ArgumentError R._bdd_compare_rows!(errors,primary,replay)
+        @test_throws ArgumentError R._bdd_compare_rows!(errors,replay,primary;entry=true)
+        @test_throws ArgumentError R._bdd_compare_rows!(errors,primary,Dict("mode"=>"replay");entry=true)
+    end
+end
+
 @testset "Границы повторных измерений на сохранённой опоре" begin
     plan = Dict("environment"=>Dict("additional_safe_bytes"=>120,"required_memory_bytes"=>20,
             "available_disk_bytes"=>140),"replay"=>Dict("required_disk_bytes"=>40),
@@ -82,6 +95,13 @@ end
         # Не строим свободный участок и не меняем опорную сетку.
         plan = R.run_equilibrium(card,joinpath(directory,"unused");check=true)
         (;geo,chain,thermal) = R._equilibrium_operators!(plan,point)
+        for interface in ("local_product","amplitude")
+            model = merge(plan["configuration"],Dict("bdd_interface"=>interface))
+            changed = merge(plan,Dict("configuration"=>model))
+            rebuilt = R._bdd_tail_operator(point,geo,thermal.problem,trial,changed,2^27)
+            @test rebuilt.kernel.interface===Symbol(interface)
+            @test iszero(size(rebuilt.kernel.interface_probes,1)) == (interface=="local_product")
+        end
         plan["replay"] = Dict{String,Any}("required_disk_bytes"=>0)
         options = (;max_bytes=2^27,max_nodes=12,k_prime_subdivisions=3,k_prime=extension)
         control = R._bdd_audit_options(:tails,options,plan)

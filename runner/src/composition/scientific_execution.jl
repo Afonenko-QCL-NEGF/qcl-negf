@@ -218,6 +218,11 @@ function _load_scientific_source(root, old, source, config, point; strict_build,
         recovery, problem; strict_build, archive_sha256, for_analysis,
         algorithms=config.algorithms, solver_options=config.solver,
     )
+    if !for_analysis
+        n = problem.numerical
+        saved_domain = (; n.N_E, n.E_min, n.E_max, restart.adaptation, restart.completed)
+        _check_sweep_adaptation(config.numerical, saved_domain, config.domain_adaptation)
+    end
     if restart.transition !== nothing
         restart.transition["previous_checkpoint"] = old.data["full_state"]
     end
@@ -367,16 +372,19 @@ function _scientific_resume_result(item)
     )
 end
 
-function _strict_voltage_state(solution)
-    return solution.converged &&
-           solution.scba.converged &&
-           solution.scba.quality===:strictly_converged
-end
-function _usable_voltage_state(solution, mode)
+function _usable_voltage_state(solution, mode, target = nothing)
+    mode in (:strict, :research) || return false
+    target === nothing || _same_voltage_grid(solution.problem.numerical, target) || return false
     _strict_voltage_state(solution) && return true
-    mode===:research || return false
-    return solution.scba.status in
-           (:converged, :approximately_converged, :research_continue) &&
+    mode === :research || return false
+    scba = solution.scba
+    # A strict inner solve can also seed research continuation when the
+    # outer criterion failed. Neither diagnostic status is a strict pass.
+    return (scba.converged, scba.status, scba.quality) in (
+               (true, :converged, :strictly_converged),
+               (false, :approximate, :approximate_fixed_point),
+               (false, :research_continue, :unresolved),
+           ) &&
            all(isfinite, solution.Uᴴ) &&
            all(isfinite, solution.scba.green.Gˡ) &&
            all(isfinite, solution.scba.green.Gᴿ)
@@ -865,7 +873,7 @@ function _execute_scientific_plan(plan, output_directory; resume, execution_id, 
                     candidate = _completed_restart_solution(problem, config.solver, saved)
                     old.postprocessing["optical"] = Dict{String,Any}("status"=>"pending", "error"=>nothing)
                     _complete_scientific_optics!(root, old, candidate, config, source)
-                    previous=_usable_voltage_state(candidate, execution.policies.voltage.mode) ?
+                    previous=_usable_voltage_state(candidate, execution.policies.voltage.mode, config.numerical) ?
                              candidate : nothing
                     previous_source=nothing
                 end
@@ -887,7 +895,7 @@ function _execute_scientific_plan(plan, output_directory; resume, execution_id, 
                     root, predecessor, previous_source, config, points[previous_id]; strict_build, for_analysis=true,
                 )
                 candidate=_completed_restart_solution(saved_problem, config.solver, saved)
-                previous=_usable_voltage_state(candidate, execution.policies.voltage.mode) ?
+                previous=_usable_voltage_state(candidate, execution.policies.voltage.mode, config.numerical) ?
                          candidate : nothing
             end
             previous_source=nothing
@@ -1196,6 +1204,9 @@ function _execute_scientific_plan(plan, output_directory; resume, execution_id, 
                 observables["operating_point"]=_configured_point_passport(solution.problem, config, point)
                 solution.observables[:operating_point]=observables["operating_point"]
                 solution.observables[:representation_preflight]=coverage
+                if config.domain_adaptation.mode !== :none
+                    solution.observables[:adaptation_checkpoint] = solution.observables[:domain_adaptation]
+                end
                 assessment=solution_scientific_assessment(solution)
                 observables["scientific_assessment"]=assessment
                 final_scientific_status=_point_scientific_status(:completed; assessment)
@@ -1307,7 +1318,7 @@ function _execute_scientific_plan(plan, output_directory; resume, execution_id, 
                 publish()
                 terminal_status=:completed
                 _scientific_progress(root, point, attempt, :completed, directory)
-                previous=_usable_voltage_state(solution, execution.policies.voltage.mode) ?
+                previous=_usable_voltage_state(solution, execution.policies.voltage.mode, config.numerical) ?
                          solution : nothing
                 previous_id=point_id
                 if execution.policies.on_child_failure===:stop && !solution.converged

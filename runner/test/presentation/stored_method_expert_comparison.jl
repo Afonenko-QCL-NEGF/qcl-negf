@@ -54,11 +54,15 @@ include("../support/common.jl")
     threaded = filter(row -> row.candidate_id === :threaded, current_rows)
     @test all(row -> !row.modifies_physics, threaded)
     @test maximum(row -> something(row.relative_error, Inf), threaded) < 2e-15
-    @test threaded[1].speedup ≈ 120 / 42
+    # This legacy catalog has timings but no solver, grid or initial-state
+    # contract. It still supports comparisons of observables.
+    @test all(row -> ismissing(row.speedup), threaded)
+    @test all(row -> row.speedup_status === :unverified_discretization, threaded)
     @test threaded[1].memory_ratio == 3_600_000_000 / 4_800_000_000
     local_rows = filter(row -> row.candidate_id === :local_sigma, current_rows)
     @test all(row -> row.modifies_physics, local_rows)
     @test local_rows[1].relative_error ≈ 0.025
+    @test all(row -> ismissing(row.speedup), local_rows)
     @test !local_rows[2].candidate_converged
     @test local_rows[2].candidate_scba_quality == :approximate_fixed_point
 
@@ -101,7 +105,9 @@ include("../support/common.jl")
         @test all(isfile, values(generated.paths))
         markdown = read(generated.paths.markdown, String)
         @test occursin("Fixture reference design comparison", markdown)
-        @test occursin("computational only", markdown)
+        @test occursin("diagnostic comparison", markdown)
+        @test occursin("unverified_discretization", markdown)
+        @test !occursin("exact computational", markdown)
         @test occursin("**physics changed**", markdown)
         @test occursin("physics-first test suite", markdown)
         @test occursin("current continuity", markdown)
@@ -116,6 +122,7 @@ include("../support/common.jl")
         @test length(comparison_lines) == 13
         @test occursin("reference_scba_quality", first(comparison_lines))
         @test occursin("candidate_scba_quality", first(comparison_lines))
+        @test occursin("speedup_status", first(comparison_lines))
         @test occursin("1.862645149230957e-9", join(comparison_lines, '\n'))
         point_header = first(readlines(generated.paths.points_csv))
         @test occursin("scba_quality", point_header)

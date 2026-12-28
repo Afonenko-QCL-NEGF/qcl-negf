@@ -36,6 +36,12 @@ function _bdd_replay_input(initial,source,used,step)
 end
 
 function _bdd_replay_output!(report,root,state,result)
+    if !haskey(report,"cell") && (haskey(report["replay"],"drive_boundary") || hasproperty(result,:drive_boundary))
+        get(report["replay"],"drive_boundary",nothing)=="shared_paired" &&
+            get(result,:drive_boundary,nothing)===:shared_paired ||
+            error("BDD native replay boundary differs from the requested boundary")
+        report["drive_boundary"] = String(result.drive_boundary)
+    end
     files = report["mode_files"] = Dict{String,Any}()
     _bdd_save_state!(files,root,"used",state)
     if hasproperty(result,:data)
@@ -115,6 +121,11 @@ end
 Режимы `:dyson` и `:integrate` не обновляют источники. Все результаты
 диагностические. При `check=true` результат не записывается.
 
+Для `:step`, `:dyson` и `:integrate` при `cell_continuation=:native`
+можно задать `drive_boundary=:shared_paired`. У всех энергий одного
+класса сдвига будут общие торцы. Нужен ненулевой сдвиг. Замена
+оператора, кеш и локальные пробы здесь неприменимы.
+
 Для `:step` на постоянных ячейках задайте `cell_continuation=:full`
 или контроль `:cut` либо `:pad`. На первом шаге берутся n, p, U из
 выбранного источника. Установите `drive_boundary=:shared_paired` для
@@ -139,6 +150,17 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         isempty(probes) && isnothing(cache) && mode in (:step,:dyson,:integrate,:poisson) ||
             throw(ArgumentError("nodal probes, joint replay and cache cannot use an integrated BDD state"))
     end
+    active_radial = mode in (:step,:dyson,:integrate) ? radial : 0
+    usage = report["method_usage"]
+    # Паспорт исходной точки содержит поле и тепловой цикл. В повторе
+    # берём из него только ядра и явно отмечаем выбранную подстановку.
+    delete!(usage,"thermal")
+    delete!(usage,"field")
+    state_source = thermal_only ? :thermal : isnothing(cell_restart) ? state : :cell_restart
+    usage["replay"] = _bdd_replay_methods(mode,active_radial,state_source)
+    if mode in (:step,:dyson,:integrate)
+        usage["replay"]["drive_boundary"] = String(drive_boundary)
+    end
     measurement = state===:used || thermal_only
     restart = _bdd_checkpoint(source,report;measurement)
     cells && restart.t["matsubara"]["continuation"]["status"]=="causal_seed" &&
@@ -153,13 +175,8 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
     end
     env = report["environment"]
     memory = big(get(report,"probe_memory_bytes",env["required_memory_bytes"]))
-    if cells
-        report["versions"]["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver"))
-        hasmethod(LinkedCore.linked_bdd_replay,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
-            (:cell_continuation,:drive_boundary)) ||
-            throw(ArgumentError("the loaded Solver lacks BDD cell continuation"))
-        memory += _bdd_cell_plan!(report,cell_continuation,drive_boundary)
-    end
+    boundary_options,extra = _bdd_replay_boundary!(report,cell_continuation,drive_boundary)
+    memory += extra
     isnothing(cache) || (memory += cache.max_bytes)
     isnothing(audit) || (memory += audit.max_bytes)
     memory<=env["additional_safe_bytes"] || throw(ArgumentError("insufficient memory for BDD replay"))
@@ -194,6 +211,8 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
         report["mu"] = out.mu
         report["rule"] = _equilibrium_plain(initial.rule)
         report["shift"] = initial.shift
+        drive_boundary===:shared_paired && initial.shift!=report["bdd_layout"]["axes"]["shift"] &&
+            throw(ArgumentError("different shared BDD replay shift"))
         if cells
             X = _bdd_cell_input!(report,cell_restart,X)
         end
@@ -224,9 +243,9 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
             writer = mode===:feedback ? _bdd_charge_writer(joinpath(root,"charge"),
                 summary,role,out.mu,problem.nz,problem.nk) : nothing
             callbacks = isnothing(writer) ? (;) : (;writer.observe_step,writer.spectrum)
-            cells && (callbacks = (;callbacks...,cell_continuation,drive_boundary))
-            if radial>0 && mode in (:step,:dyson,:integrate)
-                callbacks = (;callbacks...,radial_order=radial)
+            callbacks = (;callbacks...,boundary_options...)
+            if active_radial>0
+                callbacks = (;callbacks...,radial_order=active_radial)
             end
             if !isnothing(operator)
                 k = string(only(keys(operator)))
@@ -287,6 +306,12 @@ function _equilibrium_replay_cli(args)
         "--cell-continuation","--drive-boundary","--cell-restart"))
     mode = Symbol(get(opts,"--mode","step"))
     state = Symbol(get(opts,"--state","prepared"))
+    haskey(opts,"--state") && mode in (:basis,:tails,:feedback) &&
+        throw(ArgumentError("--state is not used by basis, tails or feedback"))
+    haskey(opts,"--drive-boundary") && !(mode in (:step,:dyson,:integrate)) &&
+        throw(ArgumentError("--drive-boundary requires --mode step, dyson or integrate"))
+    haskey(opts,"--control") && !(mode in (:basis,:tails,:joint)) &&
+        throw(ArgumentError("--control requires --mode basis, tails or joint"))
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     step = haskey(opts,"--step") ? parse(Int,opts["--step"]) : nothing
@@ -303,6 +328,7 @@ function _equilibrium_replay_cli(args)
     cell_restart = get(opts,"--cell-restart",nothing)
     r = replay_equilibrium_state(args[1:3]...;mode,state,step,check,profile,probes,compare_update,control,
         cell_continuation,drive_boundary,cell_restart)
-    TOML.print(stdout,r["replay"];sorted=true)
+    output = check ? merge(r["replay"],Dict("method_usage"=>r["method_usage"])) : r["replay"]
+    TOML.print(stdout,output;sorted=true)
     return 0
 end

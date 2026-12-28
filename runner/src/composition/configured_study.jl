@@ -189,14 +189,14 @@ end
 
 function _expected_method_family(configuration::ResolvedRunConfiguration)
     impact = algorithm_impact(configuration.algorithms)
-    return if configuration.classification === :physics_changing
+    return if configuration.classification === :physics_changing || impact === :physical_model
         :reduced_model
-    elseif impact === :physics_preserving
-        configuration.classification === :reference ? :direct_reference : :exact_optimized
-    elseif impact === :controlled_numerical
+    elseif impact === :controlled_numerical ||
+           configuration.classification === :controlled_numerical ||
+           configuration.algorithms.occupation_normalization !== :paired_convex
         :controlled_approximation
     else
-        :reduced_model
+        configuration.classification === :reference ? :direct_reference : :exact_optimized
     end
 end
 
@@ -311,6 +311,49 @@ function _structure_signature(configuration::ResolvedRunConfiguration)
     structural_fields = (:layers, :N_dop²ᴰ, :z₀, :interfaces)
     return "reference design-structure-v2:" *
            _signature_record("PhysicalStructure", physical, structural_fields)
+end
+
+"""Условия сравнения эффективных входов после применения поправок метода."""
+function _study_comparison_conditions(configuration::ResolvedRunConfiguration)
+    a = configuration.algorithms
+    p = configuration.production
+    output = configuration.output
+    production = a.solver_backend === :production
+    voltages = configuration.study.voltages_per_period
+    # A rebuilt window may differ from the requested one. The compact sweep
+    # summary alone cannot establish the final grid or a common warm state.
+    grid = configuration.domain_adaptation.mode === :none ? content_id("grid", (
+        numerical = _runtime_typed_identity(configuration.numerical),
+        scales = _runtime_typed_identity(configuration.scales),
+        localization = a.localization,
+        energy_rule = a.energy_shift === :conservative_pair ? :finite_volume : :nodal,
+        hilbert_rule = a.hilbert === :product_integration ? :product_integration : :nodal,
+        longitudinal = configuration.kernels.longitudinal_relative_tolerance,
+    )) : ""
+    verified = !production || p.verify_fft_roundoff
+    solver = content_id("solver", (
+        options = _runtime_typed_identity(configuration.solver),
+        occupation = a.occupation_normalization,
+        elastic_retarded = a.elastic_retarded,
+        verify_roundoff = verified,
+    ))
+    start = production && output.resume ? :restart_possible :
+            production && length(voltages) > 1 ? :voltage_continuation : :cold
+    # Both clocks include the final point commit. Only production times the
+    # additional full-state file and can issue intermediate checkpoints.
+    scope = "solve+history+point_commit"
+    if production && output.intermediate_checkpoints
+        scope *= "+intermediate($(p.checkpoint_every_scba),$(p.checkpoint_every_outer),$(output.snapshot_every_outer))"
+    end
+    production && output.save_full_state && (scope *= "+full_state")
+    return (;
+        discretization_signature = grid,
+        solver_signature = solver,
+        start_policy = start,
+        first_voltage_V = Float64(ustrip(u"V", first(voltages))),
+        timing_scope = scope,
+        roundoff_method = verified ? a.hilbert : :unmeasured,
+    )
 end
 
 _fatal_diagnostic_error(error) = error isa InterruptException
@@ -505,6 +548,7 @@ function _write_repetition_aggregation(path::AbstractString, rows)
                     "quality_agreement",
                     "converged_agreement",
                     "memory_estimate_agreement",
+                    "timing_eligible",
                     "aggregate_status",
                     "aggregate_quality",
                     "aggregate_converged",
@@ -533,6 +577,7 @@ function _write_repetition_aggregation(path::AbstractString, rows)
                         row.quality_agreement,
                         row.converged_agreement,
                         row.memory_estimate_agreement,
+                        row.timing_eligible,
                         row.aggregate_status,
                         row.aggregate_quality,
                         row.aggregate_converged,
@@ -547,7 +592,8 @@ end
 
 function _aggregate_sweep_repetitions(
     sweeps::AbstractVector{<:ProductionSweepResult},
-    destination::AbstractString,
+    destination::AbstractString;
+    require_optics::Bool = false,
 )
     isempty(sweeps) && throw(ArgumentError("no method repetitions to aggregate"))
     point_count = length(first(sweeps).records)
@@ -576,26 +622,35 @@ function _aggregate_sweep_repetitions(
                 _aggregate_repetition_value(getfield.(peers, :field_V_per_m)),
             :current_A_per_m2 =>
                 _aggregate_repetition_value(getfield.(peers, :current_A_per_m2)),
-            :wall_seconds =>
-                _aggregate_repetition_value(getfield.(peers, :wall_seconds)),
+            :wall_seconds => _aggregate_repetition_value([
+                record.converged && isfinite(record.current_A_per_m2) &&
+                isfinite(record.wall_seconds) && record.wall_seconds > 0 &&
+                (!require_optics || get(record.metrics, :optical_trusted_fraction, 0) > 0) &&
+                !any(w -> get(w, "code", "") == "OPTIONAL_OPTICS_FAILED", record.warnings) ?
+                record.wall_seconds : nothing for record in peers
+            ]),
         )
         for name in metric_names
             aggregates[name] = _aggregate_repetition_value([
                 get(record.metrics, name, nothing) for record in peers
             ])
         end
-        numeric_disagreement = any(value.disagreement for value in values(aggregates))
+        numeric_disagreement = any(
+            name !== :wall_seconds && aggregate.disagreement for (name, aggregate) in aggregates
+        )
         disagreement =
             !status_agreement ||
             !quality_agreement ||
             !converged_agreement ||
             !memory_agreement ||
             numeric_disagreement
-        failed = any(record -> record.status === :execution_failed, peers)
+        failed = any(record -> record.status in (:failed, :execution_failed), peers)
         aggregate_status = failed ? :execution_failed :
                            disagreement ? :repetition_disagreement : source.status
         aggregate_quality = disagreement ? :invalid : source.scba_quality
         aggregate_converged = !disagreement && all(getfield.(peers, :converged))
+        timing = aggregates[:wall_seconds]
+        timing_eligible = aggregate_converged && timing.finite_count == length(peers)
         statuses = join(String.(getfield.(peers, :status)), ';')
         qualities = join(String.(getfield.(peers, :scba_quality)), ';')
         for (quantity, aggregate) in
@@ -619,14 +674,26 @@ function _aggregate_sweep_repetitions(
                     quality_agreement,
                     converged_agreement,
                     memory_estimate_agreement = memory_agreement,
+                    timing_eligible,
                     aggregate_status,
                     aggregate_quality,
                     aggregate_converged,
                 ),
             )
         end
-        # Preserve the physical record and its checkpoint as one observation.
-        # Aggregate outcomes belong to the separate repetition table.
+        # A partial median remains available in the diagnostic table. Never
+        # attach it to the first physical record as comparable elapsed time.
+        warnings = reduce(vcat, (record.warnings for record in peers);
+                          init = Dict{String,Any}[])
+        if !timing_eligible
+            push!(warnings, Dict{String,Any}(
+                "code" => "STUDY_TIMING_EXCLUDED",
+                "scope" => "repetitions",
+                "aggregate_status" => String(aggregate_status),
+                "timed_count" => timing.finite_count,
+                "repetition_count" => length(peers),
+            ))
+        end
         push!(
             records,
             ProductionSweepRecord(
@@ -637,17 +704,13 @@ function _aggregate_sweep_repetitions(
                 source.converged,
                 source.status,
                 source.scba_quality,
-                maximum(getfield.(peers, :outer_iterations)),
-                maximum(getfield.(peers, :final_scba_iterations)),
-                maximum(getfield.(peers, :estimated_peak_bytes)),
-                aggregates[:wall_seconds].value,
+                source.outer_iterations,
+                source.final_scba_iterations,
+                source.estimated_peak_bytes,
+                timing_eligible ? timing.value : NaN,
                 copy(source.metrics),
                 source.checkpoint,
-                reduce(
-                    vcat,
-                    (record.warnings for record in peers);
-                    init = Dict{String,Any}[],
-                ),
+                warnings,
             ),
         )
     end
@@ -661,13 +724,6 @@ function _aggregate_sweep_repetitions(
     return result
 end
 
-
-function _aggregate_repetitions(
-    results::Vector{ProductionSweepResult},
-    destination::AbstractString,
-)
-    return _aggregate_sweep_repetitions(results, destination)
-end
 
 function _method_catalog(
     path::AbstractString,
@@ -689,6 +745,12 @@ function _method_catalog(
                     "summary_path",
                     "description",
                     "literature",
+                    "discretization_signature",
+                    "solver_signature",
+                    "start_policy",
+                    "first_voltage_V",
+                    "timing_scope",
+                    "roundoff_method",
                 ),
                 ',',
             ),
@@ -707,6 +769,7 @@ function _method_catalog(
                 relpath(summary, dirname(path)),
                 method.description,
                 join(method.literature, "; "),
+                _study_comparison_conditions(configuration)...,
             )
             println(stream, join(_csv_field.(values), ','))
         end
@@ -765,8 +828,10 @@ function run_comparison_study(
             )
             push!(repetition_results, invocation.sweep)
         end
-        summaries[method_metadata.profile] =
-            _aggregate_repetitions(repetition_results, method_root).summary_path
+        summaries[method_metadata.profile] = _aggregate_sweep_repetitions(
+            repetition_results, method_root;
+            require_optics = study.study.calculate_optical_response,
+        ).summary_path
     end
     catalog = _method_catalog(
         joinpath(output, "method_catalog.csv"),
@@ -1108,7 +1173,7 @@ function run_convergence_study(
             failed_invocations,
         )
         sweep = _materialize_diagnostic_summary(invocation.sweep, directory)
-        descriptor = MethodDescriptor(
+        descriptor = MethodDescriptor(;
             id = Symbol(request.grid_id),
             label = request.grid_id,
             structure_id = _structure_signature(study),
@@ -1116,6 +1181,7 @@ function run_convergence_study(
             modifies_physics = false,
             algorithm_family = reference_metadata.algorithm_family,
             description = "unique one-axis discretization convergence grid",
+            _study_comparison_conditions(configured)...,
         )
         runs[request.key] = load_method_run(descriptor, sweep.summary_path)
     end

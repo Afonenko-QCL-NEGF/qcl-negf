@@ -82,3 +82,30 @@ def test_fixed_width_conserves_each_cell_and_each_width():
     for a, b in ((left, n), (right, p)):
         np.testing.assert_allclose(a@weights, b@weights, atol=0., rtol=1e-15)
     assert np.all(left[:, -1] > 0)
+
+
+@pytest.mark.parametrize("overlap,expected", [(True, 1), (False, 3)])
+def test_method_usage_distinguishes_requested_and_applied_la(overlap, expected):
+    from qcl_negf_results.modular_phase_run import _phase_usage
+    counts = dict(common_la_calls=expected, blocked_la_calls=0, reused_pairs=0)
+    phase = dict(operator_counts="recorded", **counts)
+    rule = dict(nodes=[-1/3, 0., 1/3])
+    if overlap:
+        rule["phase_la"] = "overlap_v1"
+    t = dict(preparation=[dict(usage=counts)], operator=dict(rule=rule), axes=dict(nk=2),
+             request=dict(steps=1), preparation_scatter="sum_common_la", checks=[{}],
+             kernel_witness=dict(acoustic=dict(group=[1, 1])),
+             method_usage=dict(phase=phase, requested_steps=1, preparation_steps=1,
+                               free_steps=1, flux_steps=0, inherited=0))
+    _phase_usage(t)
+    phase["common_la_calls"] = 0
+    with pytest.raises(ValueError, match="totals"):
+        _phase_usage(t)
+    counts["common_la_calls"] = 0
+    with pytest.raises(ValueError, match="operator counts"):
+        _phase_usage(t)
+    del t["method_usage"]
+    with pytest.raises(ValueError, match="missing"):
+        _phase_usage(t)
+    del t["preparation"][0]["usage"]
+    _phase_usage(t)

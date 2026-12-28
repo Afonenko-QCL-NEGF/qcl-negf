@@ -1,4 +1,5 @@
 include("equilibrium_matsubara.jl")
+include("equilibrium_methods.jl")
 include("equilibrium_bdd_screen.jl")
 include("equilibrium_resolution.jl")
 include("equilibrium_axes.jl")
@@ -92,8 +93,6 @@ function _equilibrium_card(path)
         throw(ArgumentError("invalid equilibrium TOML: $(sprint(showerror,error))"))
     end
     requested = copy(cfg)
-    haskey(cfg,"angular_depth") && !haskey(cfg,"angular_tolerance") &&
-        throw(ArgumentError("angular_depth requires angular_tolerance"))
     integers = ("modes","periods","rank","rings","angles","qz_nodes",
         "energy_lo_min","energy_lo_max","lo_steps","max_dress","free_steps","poisson_steps")
     reals = ("donor_center_nm","kmax_nm_inv","qmax_nm_inv","phase","projection_limit",
@@ -624,6 +623,8 @@ function _run_equilibrium(card,directory;check=false,observe=identity,restart=no
             report["identities"] = _bdd_identities(report)
         end
         initial = isnothing(restart) ? nothing : _bdd_checkpoint(restart,report)
+        report["method_usage"] = _equilibrium_methods(input.cfg,point;
+            resume=!isnothing(initial),lower_only,causal=!isnothing(causal))
         isnothing(expected) || _bdd_match_plan(expected,report)
         check && return report
         mkpath(dirname(output))
@@ -631,6 +632,7 @@ function _run_equilibrium(card,directory;check=false,observe=identity,restart=no
         _equilibrium_publish(output,report)
         try
             _equilibrium_solve!(report,point,output,start,observe,initial;lower_only)
+            _equilibrium_observed_methods!(report)
             report["process"] = "completed"
         catch error
             report["process"] = error isa InterruptException ? "cancelled" : "failed"
@@ -683,6 +685,12 @@ function _equilibrium_cli(arguments)
             row = result["matsubara"]
             println("QCL_MATSUBARA status=",row["status"]," free=",row["free_count"],
                 " mu_meV=",get(result,"mu_meV","unresolved")," physical_validation=pending")
+            methods = result["method_usage"]["thermal"]
+            if haskey(methods,"compressed_steps")
+                println("QCL_MATSUBARA_METHOD history=",methods["history_source"],
+                    " compressed_steps=",methods["compressed_steps"],
+                    " direct_steps=",methods["direct_steps"]," fallback_steps=",methods["fallback_steps"])
+            end
             if haskey(row,"contour")
                 pair = row["contour"]
                 println("QCL_CONTOUR passed=",pair["passed"]," profile_L1_fraction=",pair["profile_L1"],
@@ -697,7 +705,9 @@ function _equilibrium_cli(arguments)
                 println("QCL_BDD_SCREEN verdict=",s["verdict"]," scope=",s["scope"],
                     " failed=",join(s["failed"],",")," missing=",join(s["missing"],","))
             end
-            println("QCL_COMPLETE dwell=",result["solve_seconds"]," mu_meV=",result["mu_meV"],
+            unresolved = row["status"]=="quadrature_unresolved"
+            println("QCL_COMPLETE dwell=",unresolved ? "unresolved" : result["solve_seconds"],
+                " mu_meV=",unresolved ? "unresolved" : result["mu_meV"],
                 " construction_converged=",result["construction_converged"],
                 " discrete_stationary=",result["discrete_stationary"])
             return 0
@@ -731,7 +741,10 @@ function _equilibrium_cli(arguments)
                     " violating_steps=",item["violating_steps"]," peak_step=",item["step"],
                     " peak_channel=",item["channel"]," signed_peak_A_cm2=",item["signed_peak_A_cm2"])
             end
+            usage = result["method_usage"]["field"]
             println("QCL_FIELD steps=",field["steps"]," stride=",field["stride"],
+                " requested=",field["kinetics"]," acceleration=",usage["acceleration"],
+                " accelerated_steps=",usage["accelerated_steps"],
                 " direct_steps=",count(r->r["audited"],rows)," direct_fallback=",field["direct_fallback"],
                 " last_node_r_number=",row["r_number"]," last_r_K=",row["r_K"],
                 " last_fresh_balance_W_cm2=",row["balance"]["field_plus_fresh_W_cm2"],

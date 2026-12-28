@@ -364,6 +364,9 @@ function _write_checkpoint(
             sprint(_light_json, get(solution.observables, :warnings, Any[]))
         metadata["adaptation_checkpoint_json"] =
             sprint(_light_json, get(solution.observables, :adaptation_checkpoint, nothing))
+        if haskey(solution.observables, :sweep_contract)
+            metadata["sweep_contract_json"] = sprint(_light_json, solution.observables[:sweep_contract])
+        end
         metadata["acceptance_measurement_context_json"] =
             sprint(_light_json, get(solution.observables, :acceptance_measurement_context, Dict()))
         attributes(metadata)["julia_threads"] = Base.Threads.nthreads(:default)

@@ -110,7 +110,8 @@ function _bdd_tail_operator(point,geo,problem,panels,report,max_bytes)
         return (;build.kernel,bytes)
     end
     kernel = _linked_kernels(point.p,point.s,g,point.profiles,geo.local_frame,base,
-        point.quadrature;options.roughness,options.impurity_radial).kernel
+        point.quadrature;options.roughness,options.impurity_radial,
+        interface=Symbol(get(cfg,"bdd_interface","amplitude"))).kernel
     la = LinkedCore.linked_inelastic_la(point.p,point.s,g,geo.local_frame;
         max_bytes,options.cutoff,options.vertex,a.nangle,a.order,a.phase_limit,workers)
     return (;kernel=LinkedCore.with_inelastic_la(kernel,la),bytes)

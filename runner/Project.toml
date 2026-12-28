@@ -18,7 +18,7 @@ YAML = "ddb6d928-2868-570f-bddf-ab3f9cf99eb6"
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 
 [sources]
-QCLNEGF = {rev = "2b7c2ae2b7e6bab07a5eb4a435c6b4fcc5029c84", url = "https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl.git"}
+QCLNEGF = {rev = "cacf444802ec12aedd0c25dd65e458530f77dbf9", url = "https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl.git"}
 
 [extensions]
 QCLNEGFRunnerPlotsExt = "CairoMakie"

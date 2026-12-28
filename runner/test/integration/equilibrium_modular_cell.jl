@@ -49,6 +49,7 @@ end
         z = joinpath(root,"Z")
         a = R.run_modular(zero_card,z)
         @test a["preparation"][1]["cell"]["compact"]
+        @test a["checks"][1]["metrics"]["maximum_current"]==maximum(abs,a["checks"][1]["current"])
         @test !a["checks"][1]["cell"]["compact"]
         @test a["operator"]["quadrature"]=="adaptive"
         @test length(a["cell_files"])==1

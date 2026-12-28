@@ -126,6 +126,8 @@ function continue_from(root,name,c,dir,t,reference)
     @test out["previous_sha256"]==digest(joinpath(dir,"summary.toml"))
     @test out["restart_mode"]=="history" && events==collect(inherited+1:out["steps"])
     @test out["preparation"][1:inherited]==t["preparation"]
+    @test out["method_usage"]["inherited"]==inherited
+    @test out["method_usage"]["history_steps"]==length(out["preparation"])-inherited
     data = window(dest,out;inherited,discarded)
     if !isnothing(reference)
         for key in ("preparation","checks","steps","tail","mu","mode_files","metrics","channels")

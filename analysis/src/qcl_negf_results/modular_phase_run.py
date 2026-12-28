@@ -449,6 +449,41 @@ def _phase_card(t):
              and req.get("steps", 0) == t["iteration"]["steps"], "phase input schedule")
 
 
+def _phase_usage(t):
+    """Проверить числа вызовов по журналу шагов и группам фактического ядра."""
+    prep = t.get("preparation", [])
+    have = sum("usage" in row for row in prep)
+    if "method_usage" not in t:
+        _require(not have, "missing phase usage summary")
+        return
+    usage = t["method_usage"]
+    phase = usage["phase"]
+    counts = dict(requested_steps=t["request"]["steps"], preparation_steps=len(prep),
+                  free_steps=len(t["checks"]), flux_steps=t.get("flux_steps", 0), inherited=0)
+    _require(all(type(usage[k]) is int and usage[k] == v for k, v in counts.items()),
+             "phase schedule counts")
+    keys = ("common_la_calls", "blocked_la_calls", "reused_pairs")
+    if not have:
+        _require(phase["operator_counts"] == ("unavailable" if prep else "no_preparation")
+                 and not any(k in phase for k in keys), "unmeasured phase counters")
+        return
+    _require(have == len(prep) and phase["operator_counts"] == "recorded", "partial operator counts")
+    rule = t["operator"]["rule"]
+    kernel = t["kernel_witness"].get("acoustic")
+    common = kernel is not None and set(kernel["group"]) == {1}
+    calls = (1 if "phase_la" in rule else len(rule["nodes"])) if common else 0
+    scatter = t.get("preparation_scatter")
+    for row in prep:
+        m = row["usage"]
+        _require(all(type(m[k]) is int and m[k] >= 0 for k in keys)
+                 and m["common_la_calls"] == (calls if scatter == "sum_common_la" else 0)
+                 and m["blocked_la_calls"] == (calls if scatter == "blocked_common_la_128" else 0)
+                 and m["reused_pairs"] < t["axes"]["nk"]
+                 and (not m["reused_pairs"] or "preparation_sigma" in t), "phase operator counts")
+    _require(all(type(phase[k]) is int and phase[k] == sum(row["usage"][k] for row in prep)
+                 for k in keys), "phase usage totals")
+
+
 def _preparation(t):
     """Сверить разделение начальной коррекции и свободной цепочки."""
     plan = t["request"].get("steps", 0)
@@ -546,6 +581,7 @@ def _preparation(t):
             _require(not keys, "phase flux outside preparation")
     if prep:
         _require(prep[-1]["mu"] == t["mu"], "phase preparation mu")
+    _phase_usage(t)
 
 
 def _exchange_witness(ex, base, axes, weights, changed=None):

@@ -257,11 +257,32 @@ using HDF5
         @test sweep.records[1].status !== :execution_failed
         @test sweep.records[1].final_scba_iterations == 1
 
+        checkpoint = sweep.records[1].checkpoint
+        original_bytes = read(checkpoint)
+        function repeat_point(; options = one_step, production = production_options)
+            return only(run_production_sweep(
+                problem, [60.0u"mV"], [250.0u"K"];
+                output_directory = directory, options, production_options = production,
+                checkpoint_prefix = "reference2019_state", resume_from_checkpoints = true,
+                save_csv = false,
+            ).records)
+        end
+        reused = repeat_point()
+        @test reused.status === only(sweep.records).status
+        @test isequal(reused.metrics, only(sweep.records).metrics)
+        @test any(w -> w["code"] == "COMPLETED_CHECKPOINT_REUSED", reused.warnings)
+        changed = QCLNEGFRunner.with_production_options(production_options; verify_fft_roundoff = true)
+        larger = SolverOptions(max_scba = 2, max_poisson = 1, tolerances = one_step.tolerances)
+        for rejected in (repeat_point(; production = changed), repeat_point(; options = larger))
+            @test rejected.status === :execution_failed
+            @test occursin("sweep FFT verification", only(rejected.warnings)["message"])
+        end
+        @test read(checkpoint) == original_bytes
+
         # A rejected restart fails this point, preserves the evidence, and
         # leaves an independent point able to execute real solver iterations.
         # Continuing the study must not turn the rejected state into a warm
         # start or report it as a numerically accepted solution.
-        checkpoint = sweep.records[1].checkpoint
         HDF5.h5open(checkpoint, "r+") do file
             dataset = file["numerical_inputs/Nz"]
             HDF5.write(dataset, problem.numerical.N_z - 1)

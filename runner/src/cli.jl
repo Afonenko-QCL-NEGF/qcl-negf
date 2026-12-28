@@ -173,16 +173,30 @@ usage: qcl-negf COMMAND
     plan CONFIG [--max-runs N] [--strict-build]
     compare-plans LEFT RIGHT
     run-plan PLAN OUTPUT [--execution-id ID] [--scratch-root DIRECTORY] [--strict-build]
-    run-linked INPUT OUTPUT [OPTIONS]
+    $_LINKED_USAGE
     linked-study CARD OUTPUT [--case ID] [--input PATH] [--historical-recipe TOML] [--check true]
     linked-freeze CARD OUTPUT
     modular CARD OUTPUT [--check true] [--restart PREVIOUS] [--from used|fresh]
     modular-phases CARD OUTPUT [--check true] [--restart PREVIOUS --sha256 HASH --from used|fresh] [--repeat true]
     equilibrium CARD OUTPUT [--check true] [--restart RESULT]
-    equilibrium-replay CARD RESULT OUTPUT [--mode step] [--state prepared] [--step N] [--probes FILE] [--control FILE] [--check true]
-    equilibrium-causal-zero CARD OUTPUT [--prepare-history 0|3] [--check true]
+    equilibrium-replay CARD RESULT OUTPUT [--mode step|dyson|integrate|poisson|feedback|basis|tails|joint]
+        [--state prepared|used|free] [--step N] [--profile FILE] [--probes FILE] [--control FILE]
+        [--cell-continuation native|cut|pad|full] [--drive-boundary window_paired|shared_paired]
+        [--cell-restart PREVIOUS] [--check true]
+        Для --step нужен --state free. Профиль --profile задают для poisson, --probes для step.
+        Ключ --control применим к basis, tails и joint.
+        Для native в step, dyson и integrate доступен --drive-boundary shared_paired без --probes.
+        Для --cell-restart нужен step с cut, pad или full.
+    equilibrium-causal-zero CARD OUTPUT [--prepare-history 0|3] [--reclose-steps N] [--zero-steps 1|5] [--check true]
     equilibrium-bdd-observable CARD SOURCE STEP OUTPUT --restart PREVIOUS [--check true]
-    equilibrium-causal CARD RESULT OUTPUT [--subdivisions M] [--mode neutral|free|driven] [--interpolation linear|hermite5] [--area-order N] [--area-rule gauss|midpoint] [--area-stencil 5|7] [--area-refine true] [--compare-refinement true] [--width-mix ALPHA] [--prepare-steps N] [--prepare-history D] [--prepare-metric width|joint|joint_floor|guarded|root|contour|contour_floor] [--contour-charge true] [--prepare-charge true|--prepare-kinetic true|--prepare-constrained true] [--probe-role pair|potential] [--probe-zero RESULT] [--drive-boundary window|shared|window_paired|shared_paired] [--thermal-scattering direct|real] [--limiter dyadic|continuous] [--restart PREVIOUS] [--check true]
+    equilibrium-causal CARD RESULT OUTPUT [--subdivisions 1|2|4] [--mode neutral|free|driven]
+        [--interpolation linear|hermite5] [--area-order N] [--area-rule gauss|midpoint] [--area-stencil 5|7]
+        [--area-refine true] [--compare-refinement true] [--width-mix ALPHA] [--prepare-steps N] [--prepare-history D]
+        [--prepare-metric width|joint|joint_floor|guarded|root|contour|contour_floor] [--contour-charge true]
+        [--prepare-charge true|--prepare-kinetic true|--prepare-constrained true]
+        [--source-steps N] [--source-history D] [--source-budget N]
+        [--probe-role pair|potential] [--probe-zero RESULT] [--drive-boundary window|shared|window_paired|shared_paired]
+        [--thermal-scattering direct|real] [--limiter dyadic|continuous] [--restart PREVIOUS] [--check true]
     equilibrium-pair CARD OUTPUT [--check true] [--evidence true]
     equilibrium-profile CARD PRIMARY OUTPUT [--check true] [--evidence true]
     equilibrium-compare OUTPUT [--primary PRIMARY]

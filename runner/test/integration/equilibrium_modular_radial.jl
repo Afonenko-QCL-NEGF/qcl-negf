@@ -46,6 +46,10 @@ end
         z = joinpath(root,"Z")
         a = R.run_modular(c,z)
         @test "radial_fallback" in only(a["checks"])["failures"]
+        counts = a["method_usage"]["radial"]
+        @test counts["rank_scope"]=="poles" && !counts["primary_node_budget"]
+        @test counts["preparation_fallback_rings"]==counts["free_fallback_rings"]==
+            counts["saved_fallback_rings"]==a["axes"]["nk"]
         @test a["tail"]==0
         @test !only(a["preparation"])["radial"]["coverage_verified"]
         @test all(r->r["search"]["reason"]=="rank" && r["rule"]["mode"]=="direct",
@@ -59,6 +63,9 @@ end
             t = R.run_modular(f,path;restart=z)
             @test t["physical_validation"]=="pending"
             @test length(t["radial_files"])==(flag ? 2 : 1)
+            effort = t["method_usage"]["radial"]
+            @test effort["saved_free_steps"]==(flag ? 2 : 1)
+            @test effort["free_fallback_rings"]==2*t["axes"]["nk"]
             @test isdir(joinpath(path,"free_1","radial"))==flag
             for name in ("original","control")
                 @test isdir(joinpath(path,"radial",name))
@@ -92,6 +99,7 @@ end
             path = joinpath(root,key)
             a = R.run_modular(c,path)
             @test a["operator"]["radial_rule"]==rule
+            @test a["method_usage"]["radial"]["rank_scope"]==(rule=="gauss" ? "inactive" : "poles")
             @test check(c;restart=path,from=:used)["process"]=="checked"
             @test all(r->r["search"]["maximum_rank"]==a["plan"]["radial"]["rank"],
                 only(a["radial_files"])["rings"])

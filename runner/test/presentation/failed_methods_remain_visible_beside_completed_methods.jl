@@ -52,8 +52,10 @@ using HDF5
         )
         markdown = read(paths.markdown, String)
         @test occursin("| `failed` | 1 | 0 | 0 | 0 | 1 |", markdown)
-        @test occursin("| `failed` | exact computational | 0 |", markdown)
-        @test occursin("| `threaded` | exact computational | 2 |", markdown)
+        @test occursin("| `failed` | diagnostic comparison | 0 |", markdown)
+        @test occursin("| `threaded` | diagnostic comparison | 2 |", markdown)
+        @test all(row -> row.speedup_status === :unconverged && ismissing(row.speedup),
+                  filter(row -> row.candidate_id === :failed, comparison.rows))
     end
 end
 

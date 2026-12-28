@@ -177,6 +177,9 @@ end
         path_warm = joinpath(root,"warm")
         warm = R.run_modular(mixed,path_warm;restart=cold,from=:used)
         @test warm["steps"]==3 && warm["newton"]["warmup"]==1 && warm["newton"]["calls"]==0
+        @test warm["method_usage"]["newton"]["calls"]==0
+        @test warm["method_usage"]["preparation_steps"]==warm["method_usage"]["linear_steps"]==1
+        @test warm["method_usage"]["free_steps"]==2
         @test warm["checks"][1]["step"]==2 && warm["preparation"][1]["mode"]=="transfer"
         @test R.run_modular(field_card,unused;restart=path_warm,check=true)["process"]=="checked"
         for key in ("calls","accepted","warmup","budget","f_calls","jv_calls")

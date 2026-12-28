@@ -235,6 +235,7 @@ end
         old = R.run_modular(plain,old_path)
         a = R.run_modular(enabled,z)
         verify(z,a)
+        @test a["method_usage"]["radial"]["rank_scope"]=="inactive"
         @test old["mode_files"]==a["mode_files"]
         @test all(k->!haskey(old[k],"radial_inertia"),("request","operator","iteration"))
         @test !haskey(old["plan"]["radial"],"radial_inertia")
@@ -251,6 +252,7 @@ end
             path = joinpath(root,rule)
             t = R.run_modular(c,path;restart=save ? z : nothing)
             verify(path,t)
+            @test t["method_usage"]["radial"]["rank_scope"]==(rule=="gauss" ? "inactive" : "poles")
             @test isdir(joinpath(path,"free_1","radial","subdivided"))==save
             @test length(t["preparation"])==Int(save)
             replay = card(root,"repeat",shift;rule)

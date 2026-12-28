@@ -102,13 +102,29 @@ function exercise(root;chains_only=false)
     @test_throws ArgumentError R.run_modular(zero,bad;check=true)
     @test_throws ArgumentError R.run_modular_phase_card(ref,bad;check=true)
     @test_throws ArgumentError R.run_modular_phases(zero,bad;nodes,weights,check=true)
+    base = joinpath(root,"base.toml")
+    original = read(base)
+    grouped = merge(TOML.parsefile(base),Dict("bdd_kernel_groups"=>1,"bdd_kernel_reduced"=>true))
+    open(io->TOML.print(io,grouped),base,"w")
+    @test_throws "modular kernel groups" R.run_modular_phase_card(zero,bad;check=true)
+    write(base,original)
     for (key,value) in ("gamma_degree"=>true,"grouped_free_la"=>1,"transfer"=>"joint",
             "flux_steps"=>-1,"blocked_la"=>1,"blocked_la"=>true,"reuse_pairs"=>1,"reuse_pairs"=>true,"spaced_history"=>1,"spaced_history"=>true,"extra"=>0,"nodes"=>[1,2],"weights"=>[.4,.6],"phase_la"=>"auto")
         wrong = card("wrong",0;v=merge(rule,Dict(key=>value)))
         @test_throws ArgumentError R.run_modular_phase_card(wrong,bad;check=true)
     end
+    wrong = card("damped_zero",0;prep="damped",steps=1)
+    @test_throws ArgumentError R.run_modular_phase_card(wrong,bad;check=true)
+    for (key,value) in ("accelerator"=>"none","model"=>"S0")
+        path = card("conflict",1;prep="transfer",steps=2,v=merge(rule,Dict("flux_steps"=>1)))
+        conf = TOML.parsefile(path)
+        conf[key] = value
+        open(io->TOML.print(io,conf),path,"w")
+        @test_throws ArgumentError R.run_modular_phase_card(path,bad;check=true)
+    end
     planned = R.run_modular_phase_card(zero,bad;check=true)
     @test planned["request"]==TOML.parsefile(zero)
+    @test !haskey(planned,"method_usage")
     @test planned["input_sha256"]==S.digest(zero)
     @test !ispath(bad)
     z = R.run_modular_phase_card(zero,dir("Z"))
@@ -116,13 +132,44 @@ function exercise(root;chains_only=false)
     @test z["operator"]==direct["operator"]
     @test z["checks"]==direct["checks"]
     @test z["preparation"]==direct["preparation"]
+    @test z["method_usage"]==direct["method_usage"]
+    @test z["method_usage"]["linear_steps"]==length(z["preparation"])
+    prior = deepcopy(z)
+    delete!(prior,"method_usage")
+    foreach(r->delete!(r,"usage"),prior["preparation"])
+    @test isnothing(R._modular_check_usage(prior))
+    @test R._modular_method_usage(prior)["phase"]["operator_counts"]=="unavailable"
     @test z["request"]["phase_rule"]==rule
     replay = card("replay",0)
     repeat = R.run_modular_phase_card(replay,dir("R");restart=parent("Z"),from=:used,replay=:last)
     @test only(repeat["checks"])["files"]==last(z["checks"])["files"]
     @test repeat["previous_sha256"]==parent("Z")[2]
     @test only(repeat["replay"])["step"]==2
+    saved = joinpath(dir("Z"),"summary.toml")
+    intact = read(saved)
+    altered = TOML.parsefile(saved)
+    altered["method_usage"]["free_steps"] += 1
+    open(io->TOML.print(io,altered),saved,"w")
+    @test_throws "inconsistent modular method usage" R.run_modular_phase_card(replay,bad;
+        restart=parent("Z"),from=:used,replay=:last,check=true)
+    write(saved,intact)
+    altered = TOML.parsefile(saved)
+    last(altered["checks"])["metrics"]["I"] += 0.1
+    open(io->TOML.print(io,altered),saved,"w")
+    @test_throws "phase replay diagnostics mismatch" R.run_modular_phase_card(replay,dir("tampered");
+        restart=parent("Z"),from=:used,replay=:last)
+    write(saved,intact)
     @test_throws ArgumentError R.run_modular_phase_card(replay,bad;restart=parent("Z"),replay=:last)
+    for mode in ("fixed_width","mean")
+        ctrl = card(mode,0;free=2,prep="thermal",steps=2,v=merge(rule,Dict("transfer"=>mode)))
+        control = R.run_modular_phase_card(ctrl,dir(mode*"_steps"))
+        @test control["operator"]["rule"]["transfer"]==mode
+        initial,second = control["checks"]
+        @test initial["powers"]==z["checks"][1]["powers"]
+        @test initial["energy"]==z["checks"][1]["energy"]
+        @test all(initial["files"]["fresh_"*k]==second["files"]["used_"*k] for k in ("n","p","U"))
+        @test_throws ArgumentError R.run_modular_phase_card(replay,bad;restart=parent(mode*"_steps"),check=true)
+    end
     field = card("field",-1)
     f = R.run_modular_phase_card(field,dir("F");restart=parent("Z"))
     @test f["shift"] == -3 && f["voltage"]<0
@@ -151,6 +198,7 @@ function exercise(root;chains_only=false)
     joint = R.run_modular_phase_card(with_number,dir("J");restart=parent("F"),from=:used)
     @test !haskey(negative_result,"number_metric")
     @test joint["number_metric"]=="before" && joint["operator"]==negative_result["operator"]
+    @test joint["method_usage"]["phase"]["number_predictions"]==length(joint["preparation"])
     @test all(x->haskey(x["mixing"],"number_prediction"),joint["preparation"])
     @test first(joint["preparation"])["metrics"]==first(negative_result["preparation"])["metrics"]
     jr = R.run_modular_phase_card(field,dir("Jr");restart=parent("J"),from=:used,replay=:last)
@@ -162,6 +210,7 @@ function exercise(root;chains_only=false)
     alt = R.run_modular_phase_card(chron,dir("A");restart=parent("F"),from=:used)
     @test !haskey(joint,"history_spacing")
     @test alt["history_spacing"]=="alternate_old" && alt["operator"]==joint["operator"]
+    @test alt["method_usage"]["phase"]["spaced_steps"]==1
     @test [x["mixing"]["history_steps"] for x in alt["preparation"]]==[[1],[1,2],[1,2,3],[1,3,4]]
     ar = R.run_modular_phase_card(field,dir("Ar");restart=parent("A"),from=:used,replay=:last)
     @test !haskey(ar,"history_spacing") && ar["checks"][1]["files"]==alt["checks"][1]["files"]
@@ -172,6 +221,7 @@ function exercise(root;chains_only=false)
     choice = card("odds",-1;prep="transfer",steps=3,history=2,v=odds)
     alt = R.run_modular_phase_card(choice,dir("O");restart=parent("F"),from=:used)
     @test alt["number_transfer"]=="odds" && alt["operator"]==negative_result["operator"]
+    @test alt["method_usage"]["phase"]["odds_steps"]==length(alt["preparation"])
     @test all(haskey(x["metrics"],"odds_offset") && abs(x["metrics"]["after"]-1.)<1e-10
         for x in alt["preparation"])
     o = R.run_modular_phase_card(field,dir("Or");restart=parent("O"),from=:used,replay=:last)
@@ -179,6 +229,10 @@ function exercise(root;chains_only=false)
     shared = card("shared",-1;prep="transfer",steps=3,history=2,v=merge(settings,Dict("reuse_pairs"=>true)))
     fast = R.run_modular_phase_card(shared,dir("shared_out");restart=parent("F"),from=:used)
     @test fast["preparation_sigma"]=="identical_pairs"
+    tracked = fast["method_usage"]["phase"]
+    @test tracked["operator_counts"]=="recorded"
+    @test tracked["reused_pairs"]==sum(r->r["usage"]["reused_pairs"],fast["preparation"])>0
+    @test negative_result["method_usage"]["phase"]["reused_pairs"]==0
     @test !haskey(negative_result,"preparation_sigma")
     @test fast["operator"]==negative_result["operator"]
     @test fast["checks"][1]["files"]==negative_result["checks"][1]["files"]
@@ -187,6 +241,8 @@ function exercise(root;chains_only=false)
     accel = card("blocked",-1;prep="transfer",steps=3,history=2,v=merge(settings,Dict("blocked_la"=>true)))
     b = R.run_modular_phase_card(accel,dir("B");restart=parent("F"),from=:used)
     @test b["preparation_scatter"]=="blocked_common_la_128"
+    @test b["method_usage"]["phase"]["common_la_calls"]==0
+    @test b["method_usage"]["phase"]["blocked_la_calls"]==length(nodes)*length(b["preparation"])
     @test b["phase_budget"]["la_block_bytes"]>0
     @test b["phase_budget"]["preparation_bytes"]==negative_result["phase_budget"]["preparation_bytes"]+
         b["phase_budget"]["la_block_bytes"]

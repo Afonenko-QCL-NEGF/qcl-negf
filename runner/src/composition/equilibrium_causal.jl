@@ -837,6 +837,9 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
             return _bdd_observable!(root,card,source,restart,observable,report,state,point,problem,
                 chain,thermal.thermal_energy;check)
         end
+        origin = isnothing(state) ? :seed : hasproperty(state,:get) ? :area : :centres
+        report["method_usage"]["causal"] = _bdd_causal_methods(report["causal"],origin,
+            get(radial,:radial_order,0))
         check && return report
         cfg = report["configuration"]
         mkpath(dirname(root))

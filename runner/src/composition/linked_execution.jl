@@ -461,6 +461,23 @@ function _linked_kernel_target(directory, original, active, recipe, radial_nodes
     return target,candidate
 end
 
+# При прямом сдвиге LO Solver повторно строит только первый канал.
+# Сверяем ответ с параметрами фактического вызова, включая унаследованный рецепт.
+function _linked_collision_usage(options,summary)
+    projected = options.projection_for_collision
+    direct = !isnothing(options.direct_lo_displacement)
+    expected = projected ? "positive adaptive hat projection" :
+        "nodal occupation with adaptive charge coefficients"
+    transfer = direct ? "direct shifted Dyson arguments" : "standard Bose-weighted adjoint pair"
+    haskey(summary,"projected_input") && haskey(summary,"projected_fresh") &&
+        get(summary,"collision_occupation",nothing)==expected &&
+        get(summary,"LO_occupation_transfer",nothing)==transfer ||
+        error("linked map used a different projection or LO occupation transfer")
+    measure = projected ? "projected" : "normalized-nodal"
+    return (;normalization="projected",other_channels=measure,
+        LO=direct ? "direct_shifted_dyson" : measure,stored_current="projected_fresh")
+end
+
 function _execute_linked_run(directory, options; prepared_input=nothing)
     start = time_ns()
     counter = LinkedDysonCounter()
@@ -570,6 +587,7 @@ function _execute_linked_run(directory, options; prepared_input=nothing)
                 event["continuation"] = (;source_step=restored.step, producer=restored.producer,
                     state_sha256=restored.state_sha256,previous_confirmations_reused=false)
             end
+            event["collision_usage"] = _linked_collision_usage(map_options,result.summary)
             event["metrics"] = result.summary
             width = max(workers,chunk_workers)
             event["mode"]["phase_worker_limits"] = (;projection_rings=min(workers,p.nk),

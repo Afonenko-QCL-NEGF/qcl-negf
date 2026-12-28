@@ -6,6 +6,8 @@ _linked_continuum_available() = hasmethod(LinkedCore.linked_reference_kernels,
 function _linked_quadrature(raw)
     angular = get(raw,"angular_tolerance",nothing)
     longitudinal = get(raw,"longitudinal_tolerance",nothing)
+    haskey(raw,"angular_depth") && isnothing(angular) &&
+        throw(ArgumentError("angular_depth requires angular_tolerance"))
     depth = get(raw,"angular_depth",14)
     method = get(raw,"lo_longitudinal","axis")
     for (name,tolerance) in (("angular",angular),("longitudinal",longitudinal))
@@ -20,6 +22,26 @@ function _linked_quadrature(raw)
     end
     return (;angular_tolerance=angular,angular_depth=depth,
         longitudinal_tolerance=longitudinal,lo_longitudinal=Symbol(method))
+end
+
+# Разделяем угловую оценку на общей сетке и собственные правила каналов.
+# В частности, отсутствие оценки для пар колец не означает нулевую ошибку.
+function _linked_kernel_measures(options,scattering;impurity_radial=:node,bdd_quadrature=false)
+    adaptive = !isnothing(options.angular_tolerance)
+    angular = bdd_quadrature ? "bdd_uniform" : adaptive ? "adaptive" : "uniform"
+    paired = impurity_radial===:cell_pair
+    axis = options.lo_longitudinal===:axis
+    qz = !axis ? "continuum" : bdd_quadrature ? "bdd_finite_axis" :
+        isnothing(options.longitudinal_tolerance) ? "axis" : "adaptive_finite_axis"
+    return (;
+        LO=scattering.LO ? angular : "disabled",
+        IFR=scattering.IFR ? angular : "disabled",
+        impurity=!scattering.impurity ? "disabled" : paired ? "cell_pair" :
+            bdd_quadrature ? "gauss_squared" : angular,
+        LO_longitudinal=scattering.LO ? qz : "disabled",
+        finite_qz_used=scattering.LO && axis,
+        angular_error_channels=[name for (name,enabled) in (("LO",scattering.LO),
+            ("IFR",scattering.IFR),("impurity",scattering.impurity && !paired)) if adaptive && enabled])
 end
 
 function _linked_quadrature_bytes(nz,r,angles,qz,options;lo=true)
@@ -101,6 +123,9 @@ function _linked_cold_checkpoint(path,settings;cases=(),header_only=false,destin
     (;plan,point,execution,configuration,raw) = _resolve_linked_cold_configuration(path,settings)
     p,n,s = configuration.physical,configuration.numerical,configuration.scales
     units = _linked_cold_units(p,s,configuration.scattering)
+    measures = _linked_kernel_measures(settings,configuration.scattering)
+    !isnothing(settings.angular_tolerance) && isempty(measures.angular_error_channels) &&
+        throw(ArgumentError("angular_tolerance requires LO, IFR or ionized impurity scattering"))
     nfaces = configuration.scattering.IFR ? length(p.interfaces) : 0
     storage = _linked_storage(n.N_E,n.N_k,n.N_z,settings.local_rank,n.N_b,2n.P_basis+1;nfaces)
     quadrature = _linked_quadrature_bytes(n.N_z,settings.local_rank,n.N_φ,n.N_qz,settings;
@@ -128,7 +153,7 @@ function _linked_cold_checkpoint(path,settings;cases=(),header_only=false,destin
     required = _required_spatial_interfaces(p)
     _check_spatial_interfaces(cuts,required)
     if header_only
-        identity = merge(units,Dict("input_kind"=>"declared_cold",
+        identity = merge(units,Dict("input_kind"=>"declared_cold","kernel_measures"=>measures,
             "scientific_fingerprint"=>scientific_plan_dict(plan)["scientific_fingerprint"]))
         return (;identity,current_midpoints=cuts,required_spatial_faces=required,
             layer_passport_sha=nothing,layer_device_binding="declared cold configuration",
@@ -182,6 +207,7 @@ function _linked_cold_checkpoint(path,settings;cases=(),header_only=false,destin
         "seed_chemical_potential_eV"=>relative_mu,
         "seed_sheet_density_cm2"=>cold.sheet_density_cm2,
         "geometry_diagnostics"=>diagnostics,"longitudinal_quadrature"=>kernels.longitudinal,
+        "kernel_measures"=>measures,
         "core"=>_package_revision(QCLNEGF),"runner"=>_package_revision(@__MODULE__),
     )
     merge!(origin,units)

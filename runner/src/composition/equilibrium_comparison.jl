@@ -152,6 +152,11 @@ function _bdd_route(report)
 end
 
 function _bdd_compare_rows!(errors,a,b;entry=false)
+    if entry
+        # У подготовленного used нет предыдущей попытки. В replay эти
+        # события недопустимы, измерения состояния остаются обязательными.
+        a = filter(p->first(p) ∉ ("halving","occupied_transfer"),a)
+    end
     keys(a)==keys(b) || throw(ArgumentError("different BDD step fields"))
     for (key,x) in a
         key=="step" && continue

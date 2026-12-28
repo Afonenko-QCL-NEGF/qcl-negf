@@ -27,6 +27,9 @@ function exercise(root)
     @test_throws ArgumentError run(zero,"bad";regularize=true,check=true)
     guarded = run(mixed,"AMg";regularize=true)
     @test guarded["history_policy"]=="retry_peak"
+    @test guarded["method_usage"]["phase"]["regularization_checks"]==length(guarded["preparation"])
+    @test guarded["method_usage"]["phase"]["regularized_steps"]==
+        count(r->r["mixing"]["regularized"],guarded["preparation"])
     @test all(x->haskey(x["mixing"],"raw_peak"),guarded["preparation"])
     @test last(guarded["checks"])["files"]==last(am["checks"])["files"]
     realmix = run(mixed,"AMreal";regularize=true,real_history=true)
@@ -47,6 +50,9 @@ function exercise(root)
     @test_throws ArgumentError run(field,"bad";reduce_la=true,check=true)
     replay = run(point("mixed_r",0,1;history=3),"AMr";restart=parent("AM"),from=:used)
     @test iszero(replay["phase_budget"]["history"])
+    @test replay["method_usage"]["history_depth"]==3
+    @test replay["method_usage"]["history_steps"]==0
+    @test replay["method_usage"]["phase"]["operator_counts"]=="no_preparation"
     @test only(replay["checks"])["files"]==last(am["checks"])["files"]
     smooth = run(mixed,"smooth";degree=7)
     @test smooth["operator"]["rule"]["gamma_degree"]==7
@@ -104,6 +110,9 @@ function exercise(root)
     ob = run(balanced,"OB";restart=parent("OF"),from=:used,phase_la=:overlap,flux_steps=2,
         regularize=true,real_history=true,reduce_la=true)
     @test ob["flux_steps"]==2
+    @test ob["method_usage"]["flux_steps"]==2
+    @test ob["method_usage"]["blend_steps"]==length(ob["preparation"])-2
+    @test ob["method_usage"]["phase"]["common_la_calls"]==length(ob["preparation"])
     @test haskey(ob["preparation"][2]["metrics"],"flux_peak")
     @test abs(last(ob["preparation"])["metrics"]["after"]-1.)<=1e-10
     @test b["flux_steps"]==2

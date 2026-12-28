@@ -141,7 +141,18 @@ include("../support/production_backend.jl")
             include_kernels = false,
             algorithms = AlgorithmOptions(),
         )
-        progress = load_production_restart(progress_path, problem)
+        read_only = load_production_restart(progress_path, problem)
+        @test read_only.scba.working_options === nothing
+        @test_throws "effective SCBA restart policy is missing" solve_scba_production(
+            problem, read_only.Uᴴ; options = solver_options, cache,
+            production_options = ProductionOptions(),
+            initial = read_only.scba, resume_iterations = true,
+        )
+        progress = load_production_restart(progress_path, problem; solver_options)
+        @test progress.scba.restart_hartree == progress.Uᴴ
+        @test progress.scba.restart_hartree !== progress.Uᴴ
+        @test progress.scba.working_options ==
+              QCLNEGFRunner.QCLNEGF.inner_working_policy(solver_options, progress.outer_history).options
         @test last(progress.scba.history).ν == 20
         @test progress.resume_scba
         @test !progress.completed
@@ -209,7 +220,9 @@ include("../support/production_backend.jl")
             false,
             :restart,
             :unresolved,
-            QCLNEGFRunner._solver_restart_contract(terminal_options, AlgorithmOptions()),
+            QCLNEGFRunner._solver_restart_contract(terminal_options, AlgorithmOptions());
+            restart_hartree = solution.Uᴴ,
+            working_options = terminal_options,
         )
         terminal = solve_scba_production(
             problem,

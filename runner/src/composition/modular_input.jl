@@ -156,6 +156,8 @@ function _modular_request(card;phase_card=false)
     islink(base) && throw(ArgumentError("unexpected base symlink"))
     input = _equilibrium_card(base)
     cfg = input.cfg
+    any(k->haskey(cfg,k),("bdd_kernel_groups","bdd_kernel_reduced")) &&
+        throw(ArgumentError("modular kernel groups belong to the model profile, remove bdd_kernel_groups and bdd_kernel_reduced from base"))
     get(cfg,"bdd_coordinates",false)===true && get(cfg,"bdd_interface","")=="local_product" &&
         cfg["roughness"]=="exponential" && get(cfg,"lo_longitudinal","axis")=="continuum" &&
         get(cfg,"impurity_radial","node")=="node" && iszero(cfg["eta_meV"]) &&

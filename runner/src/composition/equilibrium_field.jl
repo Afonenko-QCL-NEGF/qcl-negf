@@ -51,8 +51,13 @@ function _equilibrium_field_options!(cfg,ne)
     return nothing
 end
 
-_field_accelerated(cfg) = cfg["field_kinetics"]!="direct" &&
-    cfg["field_steps"]>2+_FIELD_DIRECT_TAIL && cfg["field_audit_period"]>1
+function _field_acceleration(cfg)
+    cfg["field_kinetics"]=="direct" && return :direct_requested
+    cfg["field_steps"]<=2+_FIELD_DIRECT_TAIL && return :short_trajectory
+    cfg["field_audit_period"]==1 && return :audit_every_step
+    return :eligible
+end
+_field_accelerated(cfg) = _field_acceleration(cfg)===:eligible
 
 function _equilibrium_field_storage(input,la_storage)
     (;cfg,nz,ne) = input

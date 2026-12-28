@@ -72,6 +72,104 @@ function _retarget_point(base::NEGFProblem, algorithms::AlgorithmOptions, point)
     )
 end
 
+# Adjacent voltages share all other discretization settings. Adaptation can
+# change both the number of energy nodes and the energies at those nodes.
+_same_voltage_grid(source, target) =
+    source.N_E == target.N_E && source.E_min == target.E_min && source.E_max == target.E_max
+
+function _strict_voltage_state(solution)
+    return solution.converged && solution.scba.converged &&
+           solution.scba.status === :converged &&
+           solution.scba.quality === :strictly_converged
+end
+
+function _sweep_contract(options, production, adaptation, kernels; terminal)
+    adaptive = adaptation.mode !== :none
+    return Dict{String,Any}(
+        "schema"=>"qcl-negf-sweep-restart-v1",
+        "verify_fft_roundoff"=>production.verify_fft_roundoff,
+        "domain_adaptation"=>adaptive ? _runtime_typed_identity(adaptation)["fields"] : nothing,
+        "adaptive_kernel_options"=>adaptive ? _runtime_typed_identity(kernels) : nothing,
+        # An interrupted solve can continue with an extended iteration budget.
+        # Reusing a returned report under a different budget would skip work.
+        "iteration_budget"=>terminal ? [options.max_scba, options.max_poisson] : nothing,
+    )
+end
+
+function _check_sweep_adaptation(n, saved, policy)
+    adaptation = saved.adaptation
+    if policy.mode === :none
+        adaptation === nothing || _restart_mismatch("unexpected adaptive energy checkpoint")
+        return 0
+    end
+    adaptation isa AbstractDict &&
+        get(adaptation, "policy", nothing) == _runtime_typed_identity(policy)["fields"] ||
+        _restart_mismatch("missing or incompatible energy adaptation policy")
+    count = get(adaptation, "expansions", nothing)
+    revisions = get(adaptation, "revisions", nothing)
+    count isa Int && 0 <= count <= policy.maximum_expansions &&
+        revisions isa AbstractVector && length(revisions) == count + saved.completed &&
+        all(i -> get(revisions[i], "revision", nothing) == i - 1, eachindex(revisions)) ||
+        _restart_mismatch("incomplete or out-of-budget energy adaptation history")
+    matches(row, axis) = row["NE"] == axis.N_E &&
+        row["E_min_eV"] == _electronvolts(axis.E_min) &&
+        row["E_max_eV"] == _electronvolts(axis.E_max)
+    isempty(revisions) || matches(first(revisions), n) ||
+        _restart_mismatch("energy adaptation started on a different grid")
+    if saved.completed
+        get(adaptation, "energy_coverage_met", nothing) isa Bool &&
+            last(revisions)["source"] == "measured_state" && matches(last(revisions), saved) ||
+            _restart_mismatch("returned solution lacks the final energy coverage measurement")
+    end
+    if count == 0
+        _same_voltage_grid(n, saved) ||
+            _restart_mismatch("energy grid changed without an expansion")
+    else
+        n.N_E < saved.N_E <= policy.maximum_energy_nodes &&
+            isfinite(saved.E_min) && isfinite(saved.E_max) && saved.E_min < saved.E_max ||
+            _restart_mismatch("restart energy grid exceeds the admitted adaptive domain")
+        # A scaled-to-eV round trip can shift an unchanged edge by a few ulps.
+        tolerance = 128eps(Float64) * max(abs(n.E_min), abs(n.E_max), 1.0u"eV")
+        saved.E_min <= n.E_min + tolerance && saved.E_max >= n.E_max - tolerance ||
+            _restart_mismatch("adapted energy grid no longer contains the declared domain")
+    end
+    return count
+end
+
+function _restore_sweep_problem(problem, saved, options, production, policy, kernels)
+    expected = _sweep_contract(options, production, policy, kernels; terminal = saved.completed)
+    saved.contract == expected ||
+        _restart_mismatch("sweep FFT verification, adaptation, or returned iteration budget differs")
+    n = problem.numerical
+    _check_sweep_adaptation(n, saved, policy) == 0 && return problem
+    numerical = NumericalParameters(; (
+        name => (name in (:N_E, :E_min, :E_max) ? getfield(saved, name) : getfield(n, name))
+        for name in fieldnames(NumericalParameters)
+    )...)
+    rebuilt = build_configured_scattering_problem(
+        physical = problem.physical, numerical = numerical, scales = problem.scales,
+        scattering = problem.scattering, algorithms = production.algorithms,
+        kernel_options = kernels, physical_models = problem.models,
+    ).problem
+    estimate_production_memory(rebuilt; options = production).peak_bytes <= production.memory_budget_bytes ||
+        throw(ArgumentError("saved adaptive domain exceeds the production memory budget"))
+    return rebuilt
+end
+
+function _sweep_resume_adaptation(restart)
+    restart === nothing && return nothing
+    adaptation = restart.adaptation
+    # A build transition invalidates the last measurement and requires a
+    # fresh solve on that domain. Keep only the preceding expansion decisions.
+    if adaptation !== nothing && restart.transition !== nothing && haskey(adaptation, "energy_coverage_met")
+        return Dict(
+            "policy"=>adaptation["policy"], "expansions"=>adaptation["expansions"],
+            "revisions"=>adaptation["revisions"][1:end-1],
+        )
+    end
+    return adaptation
+end
+
 """
     run_production_sweep(base_problem, voltages, temperatures; ...)
 
@@ -90,8 +188,13 @@ end
 
 При `resume_from_checkpoints=true` совместимая контрольная точка имеет
 приоритет над начальным приближением из решения на предыдущем напряжении.
-Завершённая точка проверяется повторным вычислением на сохранённом
-состоянии, включая сходимость и физические критерии.
+При повторном использовании завершённой точки Runner восстанавливает плотность
+и наблюдаемые из сохранённых полей. Статус, сходимость и отчёт о физических
+критериях берутся из файла. Для нового расчёта задайте
+`resume_from_checkpoints=false`. Смена проверки FFT, политики адаптации или
+бюджета завершённой точки исключает повторное использование отчёта.
+При расширении энергетического окна сохраняется итог измерения хвостов.
+На соседнем напряжении с другой сеткой расчёт начинается с нуля.
 По умолчанию повреждённая или несовместимая контрольная точка завершает
 рабочую точку ошибкой. При `fail_fast=false` ошибка фиксируется как
 `:execution_failed`, и независимые точки продолжают расчёт без её состояния.
@@ -119,7 +222,7 @@ function run_production_sweep(
     temperatures;
     output_directory::AbstractString = "production_results",
     options::SolverOptions = baseline_options(),
-    production_options::ProductionOptions = ProductionOptions(),
+    production_options::ProductionOptions = QCLNumerics._default_production_options(base_problem),
     resume_from_checkpoints::Bool = true,
     checkpoint_prefix::AbstractString = "state",
     save_full_state::Bool = true,
@@ -136,7 +239,7 @@ function run_production_sweep(
     checkpoint_request::Union{Nothing,Function} = nothing,
     history_observer::Union{Nothing,Function} = nothing,
     domain_adaptation::DomainAdaptationPolicy = DomainAdaptationPolicy(),
-    kernel_options::ProductionKernelOptions = ProductionKernelOptions(),
+    kernel_options::Union{Nothing,ProductionKernelOptions} = nothing,
 )
     voltage_values = collect(voltages)
     temperature_values = collect(temperatures)
@@ -145,6 +248,9 @@ function run_production_sweep(
     production_options.algorithms.solver_backend === :production ||
         throw(ArgumentError("run_production_sweep requires production algorithms"))
     _validate_solver_capabilities(production_options.algorithms, domain_adaptation, voltage_values)
+    if domain_adaptation.mode !== :none
+        kernel_options = QCLNumerics._adaptive_kernel_options(base_problem, production_options, kernel_options)
+    end
     _validate_production_checkpoint_prefix(checkpoint_prefix)
     resume_from_checkpoints &&
         !save_full_state &&
@@ -184,7 +290,6 @@ function run_production_sweep(
             try
                 axes = _sweep_axes(base_problem.physical, voltage, temperature, Tᴸᴼ_of_Tᴸ(temperature))
                 problem = _retarget_point(base_problem, production_options.algorithms, axes)
-                cache = retarget_production_cache(base_cache, problem)
                 checkpoint =
                     save_full_state ?
                     _production_checkpoint_name(
@@ -196,13 +301,11 @@ function run_production_sweep(
                 restart = nothing
                 initial_outer_history = OuterIteration[]
                 resume_scba = false
-                initial_Uᴴ = previous === nothing ? nothing : previous.Uᴴ
-                initial_scba = previous === nothing ? nothing : previous.scba
                 source = point_start === nothing ? nothing :
                     point_start(problem, it, iv, resume_from_checkpoints)
                 recovery = source === nothing ? checkpoint : source.path
                 if resume_from_checkpoints && (source !== nothing || isfile(recovery))
-                    restart = load_production_restart(
+                    restart = _load_compatible_production_restart(
                         recovery,
                         problem;
                         incompatible = source === nothing ? incompatible_checkpoint : :error,
@@ -210,8 +313,18 @@ function run_production_sweep(
                         archive_sha256 = source === nothing ? nothing : source.sha256,
                         algorithms = production_options.algorithms,
                         solver_options = options,
+                        restore_problem = function (requested, saved)
+                            restored = _restore_sweep_problem(
+                                requested, saved, options, production_options, domain_adaptation, kernel_options,
+                            )
+                            if source !== nothing && hasproperty(source, :verify_problem)
+                                source.verify_problem(restored)
+                            end
+                            return restored
+                        end,
                     )
                     if restart !== nothing
+                        problem = restart.problem
                         if source !== nothing
                             if restart.transition === nothing
                                 restart.completed || source.restore_history(restart)
@@ -227,47 +340,80 @@ function run_production_sweep(
                             _sync_artifact_directory(dirname(original))
                             restart.transition["previous_checkpoint"] = basename(original)
                         end
-                        initial_Uᴴ = restart.Uᴴ
-                        initial_scba = restart.scba
                         initial_outer_history = restart.outer_history
                         resume_scba = restart.resume_scba
                         production_options.event_sink === nothing &&
                             @info("Resuming $point_label from $(relpath(recovery, output_directory))")
                     end
                 end
-                production_options.event_sink === nothing && @info(
-                    "Solving $point_label | peak≤$(compact_number(cache.estimate.peak_bytes / 1024.0^3)) GiB"
+                initial_warnings = restart === nothing ? Dict{String,Any}[] : restart.warnings
+                cold_fallback = restart === nothing && previous !== nothing &&
+                    !_same_voltage_grid(previous.problem.numerical, problem.numerical)
+                if cold_fallback
+                    push!(initial_warnings, Dict{String,Any}(
+                        "code"=>"VOLTAGE_GRID_COLD_START",
+                        "scope"=>"point",
+                        "message"=>"Predecessor used a different energy grid. Starting cold.",
+                    ))
+                    previous = nothing
+                end
+                seed = restart === nothing ? previous : restart
+                initial_Uᴴ = seed === nothing ? nothing : seed.Uᴴ
+                initial_scba = seed === nothing ? nothing : seed.scba
+                reused = restart !== nothing && restart.completed
+                cache = if reused
+                    nothing
+                elseif _same_voltage_grid(base_problem.numerical, problem.numerical)
+                    retarget_production_cache(base_cache, problem)
+                else
+                    build_production_cache(problem; options = production_options)
+                end
+                !reused && production_options.event_sink === nothing && @info(
+                    "Solving $point_label | initial grid peak≤$(compact_number(cache.estimate.peak_bytes / 1024.0^3)) GiB"
                 )
                 solve_started = time_ns()
                 point_checkpoint = if checkpoint_observer === nothing && !save_full_state
                     nothing
                 else
                     function (state, analysis)
+                        terminal = !(state.status in (:running, :running_scba))
+                        adaptation = if terminal && domain_adaptation.mode !== :none
+                            state.observables[:domain_adaptation]
+                        else
+                            get(state.observables, :adaptation_checkpoint, nothing)
+                        end
+                        state = _with_checkpoint_metadata(
+                            state;
+                            sweep_contract = _sweep_contract(
+                                options, production_options, domain_adaptation, kernel_options; terminal,
+                            ),
+                            adaptation_checkpoint = adaptation,
+                        )
                         checkpoint_observer === nothing ||
                             checkpoint_observer(state, analysis, it, iv)
-                        if save_full_state &&
-                           (checkpoint_observer === nothing || !(state.status in (:running, :running_scba)))
+                        if save_full_state && (checkpoint_observer === nothing || terminal)
                             _atomic_checkpoint(checkpoint, state; strict_build)
                         end
                         return nothing
                     end
                 end
-                point_observation = observation_sink === nothing ? nothing :
-                                    (measurement -> observation_sink(measurement, it, iv))
+                # Solver emits a terminal callback for each trial domain. Only
+                # publish a terminal state after the entire adaptation returns.
+                intermediate_checkpoint = point_checkpoint === nothing ? nothing :
+                    ((state, analysis) -> state.status in (:running, :running_scba) ?
+                        point_checkpoint(state, analysis) : nothing)
+                intermediate_observation = observation_sink === nothing ? nothing :
+                    (measurement -> measurement.stage === :terminal ? nothing :
+                        observation_sink(measurement, it, iv))
                 point_options =
                     checkpoint_request === nothing ? production_options :
                     with_production_options(
                         production_options;
                         checkpoint_request = context -> checkpoint_request(context, it, iv),
                     )
-                solution = if restart !== nothing && restart.completed
+                solution = if reused
                     _completed_restart_solution(problem, options, restart)
-                elseif domain_adaptation.mode !== :none
-                    restart===nothing || throw(
-                        ArgumentError(
-                            "domain adaptation starts from a newly declared domain; resume this point through its saved adapted-domain plan",
-                        ),
-                    )
+                else
                     solve_adaptive_production(
                         problem;
                         domain_adaptation,
@@ -277,32 +423,10 @@ function run_production_sweep(
                         cache,
                         initial_Uᴴ,
                         initial_scba,
-                        checkpoint_sink = point_checkpoint,
-                        observation_sink = point_observation,
-                        history_observer = history_observer===nothing ? nothing :
-                                           (
-                            (kind, outer, row, source)->history_observer(
-                                kind,
-                                outer,
-                                row,
-                                source,
-                                it,
-                                iv,
-                            )
-                        ),
-                    )
-                else
-                    solve_production(
-                        problem;
-                        options,
-                        production_options = point_options,
-                        cache,
-                        initial_Uᴴ,
-                        initial_scba,
-                        checkpoint_sink = point_checkpoint,
+                        checkpoint_sink = intermediate_checkpoint,
+                        initial_adaptation = _sweep_resume_adaptation(restart),
                         initial_outer_history,
-                        initial_warnings = restart === nothing ? Dict{String,Any}[] :
-                                           get(restart, :warnings, Dict{String,Any}[]),
+                        initial_warnings,
                         resume_scba,
                         resume_outer = restart !== nothing && restart.resume_outer,
                         initial_poisson_streak = restart === nothing ? nothing : restart.poisson_streak,
@@ -317,12 +441,16 @@ function run_production_sweep(
                                 iv,
                             )
                         ),
-                        observation_sink = point_observation,
+                        observation_sink = intermediate_observation,
                     )
                 end
-                if restart !== nothing && restart.completed
-                    point_observation === nothing || point_observation(ProductionObservation(solution))
+                if cold_fallback && !any(w -> get(w, "code", "") == "VOLTAGE_GRID_COLD_START",
+                                         solution.observables[:warnings])
+                    # Expansion starts a fresh set of solver warnings.
+                    push!(solution.observables[:warnings], first(initial_warnings))
                 end
+                observation_sink === nothing || observation_sink(ProductionObservation(solution), it, iv)
+                reused || point_checkpoint === nothing || point_checkpoint(solution, true)
                 wall_seconds = (time_ns() - solve_started) * 1e-9
                 current =
                     Float64(ustrip(u"A/m^2", solution.observables[:electron_flow_current]))
@@ -339,7 +467,7 @@ function run_production_sweep(
                         solution.scba.quality,
                         length(solution.outer_history),
                         length(solution.scba.history),
-                        cache.estimate.peak_bytes,
+                        estimate_production_memory(solution.problem; options = production_options).peak_bytes,
                         wall_seconds,
                         metrics,
                         checkpoint,
@@ -418,11 +546,7 @@ function run_production_sweep(
                 # Cross-point reuse is deliberately stricter than same-point
                 # checkpoint recovery: diagnostic or otherwise incomplete states
                 # never seed a different physical operating point.
-                previous =
-                    solution.converged &&
-                    solution.scba.converged &&
-                    solution.scba.status === :converged &&
-                    solution.scba.quality === :strictly_converged ? solution : nothing
+                previous = _strict_voltage_state(solution) ? solution : nothing
             catch error
                 error isa InterruptException && rethrow()
                 error isa _NativePhasePressure && rethrow()
@@ -629,14 +753,20 @@ function _completed_restart_solution(problem::NEGFProblem, options::SolverOption
     observables[:restart_contract] = scba.restart_contract
     observables[:poisson_convergence_streak] = restart.poisson_streak
     observables[:acceptance_measurement_context] = restart.measurement_context
-    restart.adaptation === nothing || (observables[:adaptation_checkpoint] = restart.adaptation)
+    if restart.adaptation !== nothing
+        observables[:adaptation_checkpoint] = restart.adaptation
+        haskey(restart.adaptation, "energy_coverage_met") &&
+            (observables[:domain_adaptation] = restart.adaptation)
+    end
     QCLNEGF._publish_charge_diagnostics!(observables, restart.report)
     push!(
         observables[:warnings],
         Dict{String,Any}(
             "code"=>"COMPLETED_CHECKPOINT_REUSED",
             "scope"=>"point",
-            "message"=>"Completed compatible case reused without solver iterations.",
+            "message"=>"Completed compatible case reused without solver iterations or a fresh acceptance audit.",
+            "restored"=>["report", "converged", "status", "scba_quality", "outer_history", "scba_history"],
+            "recomputed"=>["electron_density", "electron_flow_current"],
         ),
     )
     n = _electron_density_bar(problem, scba.green.Gˡ)

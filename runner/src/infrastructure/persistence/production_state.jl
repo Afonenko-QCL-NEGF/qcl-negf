@@ -335,12 +335,13 @@ end
 
 function _load_production_restart(
     path::AbstractString,
-    problem::NEGFProblem;
+    requested_problem::NEGFProblem;
     algorithms::Union{Nothing,AlgorithmOptions} = nothing,
     solver_options::Union{Nothing,SolverOptions} = nothing,
     strict_build::Bool = false,
     for_analysis::Bool = false,
     archive_sha256::Union{Nothing,AbstractString} = nothing,
+    restore_problem = nothing,
 )
     facts = _historical_file_facts(path)
     seal = if isnothing(archive_sha256)
@@ -353,6 +354,25 @@ function _load_production_restart(
     _historical_file_facts(path) == facts ||
         throw(ArgumentError("production checkpoint changed during verification"))
     restored = h5open(path, "r") do file
+        # A sweep may have expanded its energy window. Read only the small
+        # control records after verifying the file, then run all normal
+        # physical, kernel and state checks against the rebuilt problem.
+        problem = requested_problem
+        if restore_problem !== nothing
+            metadata = file["metadata"]
+            numerical = file["numerical_inputs"]
+            haskey(metadata, "sweep_contract_json") ||
+                _restart_mismatch("checkpoint lacks the production sweep validation and adaptation contract")
+            saved = (;
+                contract = YAML.load(String(read(metadata["sweep_contract_json"])); dicttype = Dict{String,Any}),
+                adaptation = YAML.load(String(read(metadata["adaptation_checkpoint_json"])); dicttype = Dict{String,Any}),
+                completed = String(read_attribute(metadata, "checkpoint_boundary")) == "returned_solution",
+                N_E = Int(read(numerical["NE"])),
+                E_min = Float64(read(numerical["E_min_eV"])) * u"eV",
+                E_max = Float64(read(numerical["E_max_eV"])) * u"eV",
+            )
+            problem = restore_problem(requested_problem, saved)
+        end
         _validate_restart_metadata(file, problem)
         metadata = file["metadata"]
         haskey(metadata, "restart_contract_yaml") || _restart_mismatch(
@@ -534,6 +554,13 @@ function _load_production_restart(
             rows in (mixer.states, mixer.residuals) for families in rows for
             family in families for component in (:Σᴿ, :Σˡ, :Σᵍ)
         ) || throw(DimensionMismatch("checkpoint mixer array shape differs"))
+        Uᴴ = Float64.(read(state["UH"]))
+        length(Uᴴ) == problem.numerical.N_z ||
+            throw(DimensionMismatch("restart Hartree field differs from problem"))
+        all(isfinite, Uᴴ) ||
+            throw(ArgumentError("restart Hartree field contains non-finite values"))
+        working_options = !changed_build && resume_scba && solver_options !== nothing ?
+            QCLNEGF.inner_working_policy(solver_options, outer_history).options : nothing
         scba = SCBAResult(
             green,
             scattering,
@@ -545,13 +572,10 @@ function _load_production_restart(
             changed_build || resume_scba ? :restart : scba_status,
             changed_build || (resume_scba && stored_quality === :strictly_converged) ? :unresolved : stored_quality,
             contract,
-            changed_build ? SCBAMixerState(method,Vector{SelfEnergyFamily}[],Vector{SelfEnergyFamily}[]) : mixer,
+            changed_build ? SCBAMixerState(method,Vector{SelfEnergyFamily}[],Vector{SelfEnergyFamily}[]) : mixer;
+            restart_hartree = changed_build ? nothing : copy(Uᴴ),
+            working_options,
         )
-        Uᴴ = Float64.(read(state["UH"]))
-        length(Uᴴ) == problem.numerical.N_z ||
-            throw(DimensionMismatch("restart Hartree field differs from problem"))
-        all(isfinite, Uᴴ) ||
-            throw(ArgumentError("restart Hartree field contains non-finite values"))
         metadata=file["metadata"]
         for name in ("warnings_json", "adaptation_checkpoint_json", "acceptance_measurement_context_json")
             haskey(metadata, name) ||
@@ -564,7 +588,7 @@ function _load_production_restart(
         warning_data isa AbstractVector ||
             throw(ArgumentError("checkpoint warnings must be an array"))
         warnings=Dict{String,Any}[Dict{String,Any}(warning) for warning in warning_data]
-        adaptation = YAML.load(
+        adaptation = restore_problem !== nothing ? saved.adaptation : YAML.load(
             String(read(metadata["adaptation_checkpoint_json"]));
             dicttype = Dict{String,Any},
         )
@@ -598,7 +622,7 @@ function _load_production_restart(
                 "transition"=>transition,
             ))
         end
-        return (;
+        result = (;
             Uᴴ,
             scba,
             outer_history = changed_build ? OuterIteration[] : outer_history,
@@ -614,6 +638,7 @@ function _load_production_restart(
             measurement_context,
             transition,
         )
+        return restore_problem === nothing ? result : (; result..., problem)
     end
     _historical_file_facts(path) == facts ||
         throw(ArgumentError("production checkpoint changed during loading"))
@@ -655,6 +680,8 @@ end
 передать контрольную сумму всего файла из его квитанции. При переходе версии физические поля служат
 начальным приближением, а проверки сходимости начинаются заново. Если заданы
 `algorithms` или `solver_options`, сохранённые значения должны совпасть с ними.
+Для точного продолжения внутри SCBA обязательно передайте `solver_options`.
+Без них рабочие допуски нельзя восстановить из истории внешнего цикла.
 Возобновление на той же стадии линейного смешивания сохраняет логический счётчик
 итераций и продолжает расчёт в пределах оставшегося лимита. Для смешивания
 Андерсона сохраняются состояние и история невязок на принятой границе итерации.
@@ -682,11 +709,17 @@ function load_production_restart(
     for_analysis::Bool = false,
     archive_sha256::Union{Nothing,AbstractString} = nothing,
 )
+    return _load_compatible_production_restart(
+        path, problem; incompatible, algorithms, solver_options, strict_build, for_analysis, archive_sha256,
+    )
+end
+
+function _load_compatible_production_restart(path, problem; incompatible, kwargs...)
     incompatible in (:error, :ignore, :quarantine) ||
         throw(ArgumentError("incompatible must be :error, :ignore, or :quarantine"))
     before = incompatible === :quarantine ? _historical_file_facts(path) : nothing
     try
-        return _load_production_restart(path, problem; algorithms, solver_options, strict_build, for_analysis, archive_sha256)
+        return _load_production_restart(path, problem; kwargs...)
     catch error
         error isa _ProductionRestartMismatch || rethrow(error)
         message = error.message

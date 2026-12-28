@@ -224,7 +224,11 @@ function _modular_cell_log(t,axes,operator,plan)
             throw(ArgumentError("invalid modular cell free step"))
         consistent,split = _modular_cell_history(r["cell"],axes,operator,plan;free=true)
         gates = _modular_cell_energy_record(r["cell"],axes,t["channels"],consistent,operator,split)
-        m = _modular_cell_numbers(r["metrics"],iszero(t["shift"]) ? (fields...,:kms) : fields)
+        m = _modular_cell_numbers(r["metrics"],iszero(t["shift"]) ? (fields...,:kms,:maximum_current) : fields)
+        if iszero(t["shift"])
+            m.maximum_current==maximum(abs,r["current"]) ||
+                throw(ArgumentError("inconsistent modular cell maximum current"))
+        end
         failed = append!(LinkedCore.linked_modular_failures(m,t["shift"]),gates)
         tail = isempty(failed) ? tail+1 : 0
         r["tail"]===tail && r["failures"]==String.(failed) ||

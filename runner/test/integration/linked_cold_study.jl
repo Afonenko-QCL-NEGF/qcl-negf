@@ -70,6 +70,7 @@ end
         header = YAML.load(Runner.preflight_linked_study(plan;observations))
         @test header["dimensions"]["energy"] == 41
         @test header["input"]["lo_displacement"] ≈ 0.367
+        @test header["input"]["kernel_measures"]["impurity"]=="disabled"
         @test !haskey(header["input"],"input_seed_sha256")
         @test all(c -> c["admission"]["required_memory_bytes"]>0,header["cases"])
         @test Runner.run_linked_study(plan;observations) == 0
@@ -83,6 +84,8 @@ end
         @test events[2]["assertion"]["unit"] == "cm^-2"
         @test events[3]["linked_step"]["energy_adaptation"]["inserted_nodes"] > 0
         @test events[4]["continuation"]["source_step"] == 1
+        @test events[3]["collision_usage"]==events[4]["collision_usage"]
+        @test all(e->e["collision_usage"]["LO"]=="projected",events)
         @test all(e -> all(isfinite,e["metrics"]["projected_fresh"]["raw_profile_A_cm2"]),events)
         for event in events
             state = event["state"]
@@ -96,6 +99,7 @@ end
         open(io -> TOML.print(io,authored),card,"w")
         baseline = Runner.freeze_linked_input(card,joinpath(directory,"baseline"))
         loaded = Runner._read_linked_checkpoint(baseline)
+        @test loaded.identity["cold_origin"]["kernel_measures"]==header["input"]["kernel_measures"]
         @test loaded.identity["input_seed_sha256"] == events[1]["input"]["input_seed_sha256"]
         @testset "Проверка бинарного архива без загрузки исходного seed" begin
             probe = Runner._read_linked_checkpoint(baseline;load_seed=false)

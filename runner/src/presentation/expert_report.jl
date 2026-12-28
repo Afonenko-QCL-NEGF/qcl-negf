@@ -19,6 +19,8 @@ const _METHOD_FAMILIES = (
 `modifies_physics=true` обозначает изменение уравнений, дискретизации
 взаимодействия, усечения базиса или другого физического приближения.
 При сравнении такие изменения учитываются отдельно от ускорения вычислений.
+Для оценки ускорения также нужны совпадающие подписи сетки и решателя,
+подтверждённый холодный старт и одинаковые границы измерения времени.
 
 См. [подробное сравнение методов](@ref expert-comparison-workflow).
 """
@@ -31,7 +33,17 @@ struct MethodDescriptor
     algorithm_family::Symbol
     description::String
     literature::String
+    discretization_signature::String
+    solver_signature::String
+    start_policy::Symbol
+    first_voltage_V::Union{Nothing,Float64}
+    timing_scope::String
+    roundoff_method::Symbol
 end
+
+# Older callers still supply only the method and physics description.
+MethodDescriptor(args::Vararg{Any,8}) =
+    MethodDescriptor(args..., "", "", :unknown, nothing, "", :unknown)
 
 function MethodDescriptor(;
     id,
@@ -42,6 +54,12 @@ function MethodDescriptor(;
     algorithm_family,
     description::AbstractString = "",
     literature::AbstractString = "",
+    discretization_signature::AbstractString = "",
+    solver_signature::AbstractString = "",
+    start_policy = :unknown,
+    first_voltage_V::Union{Nothing,Real} = nothing,
+    timing_scope::AbstractString = "",
+    roundoff_method = :unknown,
 )
     method_id = Symbol(id)
     isempty(String(method_id)) && throw(ArgumentError("method id cannot be empty"))
@@ -61,6 +79,12 @@ function MethodDescriptor(;
         family,
         String(description),
         String(literature),
+        String(strip(discretization_signature)),
+        String(strip(solver_signature)),
+        Symbol(start_policy),
+        isnothing(first_voltage_V) ? nothing : Float64(first_voltage_V),
+        String(strip(timing_scope)),
+        Symbol(roundoff_method),
     )
 end
 
@@ -146,7 +170,10 @@ struct MethodComparisonRow
     candidate_scba_quality::Symbol
     speedup::Union{Missing,Float64}
     memory_ratio::Union{Missing,Float64}
+    speedup_status::Symbol
 end
+
+MethodComparisonRow(args::Vararg{Any,16}) = MethodComparisonRow(args..., :unverified)
 
 """
 Сравнение нескольких сохранённых запусков для одной заданной физической
@@ -416,7 +443,8 @@ end
 `method_id`, `label`, `structure_id`, `physics_signature`, `modifies_physics`,
 `algorithm_family` и `summary_path`. Относительные пути сводок раскрываются
 относительно каталога. Необязательные `description` и `literature`
-переносятся в отчёт.
+переносятся в отчёт. Без сведений об условиях сравнения старые каталоги
+можно использовать для сопоставления наблюдаемых величин.
 
 См. [подробное сравнение методов](@ref expert-comparison-workflow).
 """
@@ -426,6 +454,7 @@ function load_method_catalog(path::AbstractString)
     runs = MethodRun[]
     ids = Symbol[]
     for row in rows
+        voltage = _optional_report_field(row, "first_voltage_V")
         descriptor = MethodDescriptor(
             id = _required_report_field(row, "method_id", catalog),
             label = _required_report_field(row, "label", catalog),
@@ -440,6 +469,15 @@ function load_method_catalog(path::AbstractString)
             ),
             description = something(_optional_report_field(row, "description"), ""),
             literature = something(_optional_report_field(row, "literature"), ""),
+            discretization_signature = something(
+                _optional_report_field(row, "discretization_signature"), "",
+            ),
+            solver_signature = something(_optional_report_field(row, "solver_signature"), ""),
+            start_policy = something(_optional_report_field(row, "start_policy"), "unknown"),
+            first_voltage_V = voltage === nothing ? nothing :
+                              _parse_report_float(voltage, "first_voltage_V"),
+            timing_scope = something(_optional_report_field(row, "timing_scope"), ""),
+            roundoff_method = something(_optional_report_field(row, "roundoff_method"), "unknown"),
         )
         descriptor.id in ids &&
             throw(ArgumentError("duplicate method id :$(descriptor.id) in $catalog"))
@@ -477,6 +515,44 @@ function _comparison_ratio(numerator, denominator)
     denominator === missing && return missing
     isfinite(numerator) && isfinite(denominator) && denominator > 0 || return missing
     return numerator / denominator
+end
+
+function _verified_cold_start(method::MethodDescriptor, point::MethodPoint)
+    method.start_policy === :cold && return true
+    return method.start_policy === :voltage_continuation &&
+           method.first_voltage_V == point.voltage_per_period_V
+end
+
+function _speedup_status(reference, candidate, left, right)
+    for (method, point) in ((reference, left), (candidate, right))
+        method.modifies_physics && return :physics_changed
+        method.algorithm_family in (:direct_reference, :exact_optimized) ||
+            return :different_method_class
+        method.roundoff_method === :unmeasured && return :unverified_roundoff
+        any(w -> get(w, "code", "") == "STUDY_TIMING_EXCLUDED", point.warnings) &&
+            return :incomplete_repetitions
+        point.converged && isfinite(point.current_A_per_m2) || return :unconverged
+        any(w -> get(w, "code", "") == "OPTIONAL_OPTICS_FAILED", point.warnings) &&
+            return :optics_failed
+    end
+    any(method -> isempty(method.discretization_signature), (reference, candidate)) &&
+        return :unverified_discretization
+    any(method -> isempty(method.solver_signature), (reference, candidate)) &&
+        return :unverified_solver
+    left.temperature_K == right.temperature_K &&
+        left.voltage_per_period_V == right.voltage_per_period_V || return :different_point
+    reference.discretization_signature == candidate.discretization_signature ||
+        return :different_discretization
+    reference.solver_signature == candidate.solver_signature || return :different_solver
+    _verified_cold_start(reference, left) && _verified_cold_start(candidate, right) ||
+        return :unverified_start
+    !isempty(reference.timing_scope) && reference.timing_scope == candidate.timing_scope ||
+        return :different_or_unknown_timing
+    for point in (left, right)
+        t = point.wall_seconds
+        t !== missing && isfinite(t) && t > 0 || return :missing_time
+    end
+    return :eligible
 end
 
 """
@@ -537,13 +613,22 @@ function compare_method_runs(
                 );
                 by = String,
             )
-            speedup = _comparison_ratio(
-                reference_point.wall_seconds,
-                candidate_point.wall_seconds,
+            reason = _speedup_status(
+                reference.descriptor, candidate.descriptor, reference_point, candidate_point,
             )
+            speedup = reason === :eligible ?
+                _comparison_ratio(reference_point.wall_seconds, candidate_point.wall_seconds) :
+                missing
             memory_ratio =
                 _comparison_ratio(candidate_point.peak_bytes, reference_point.peak_bytes)
             for metric in common_metrics
+                # Direct summation order and FFT padding measure different
+                # sensitivities. Keep both in the point file without subtracting.
+                if metric === :fft_roundoff
+                    method = reference.descriptor.roundoff_method
+                    method in (:direct, :fft, :product_integration) &&
+                        method === candidate.descriptor.roundoff_method || continue
+                end
                 reference_value = reference_point.metrics[metric]
                 candidate_value = candidate_point.metrics[metric]
                 absolute_error = abs(candidate_value - reference_value)
@@ -571,6 +656,7 @@ function compare_method_runs(
                         candidate_point.scba_quality,
                         speedup,
                         memory_ratio,
+                        reason,
                     ),
                 )
             end
@@ -623,6 +709,7 @@ function _write_comparison_csv(path::AbstractString, comparison::ExpertCompariso
                     "candidate_scba_quality",
                     "speedup",
                     "memory_ratio",
+                    "speedup_status",
                 ),
                 ',',
             ),
@@ -645,6 +732,7 @@ function _write_comparison_csv(path::AbstractString, comparison::ExpertCompariso
                 row.candidate_scba_quality,
                 _report_missing(row.speedup),
                 _report_missing(row.memory_ratio),
+                row.speedup_status,
             )
             println(stream, join(_report_csv_field.(values), ','))
         end
@@ -792,7 +880,7 @@ function _write_expert_markdown(
                 descriptor.id === comparison.reference_id ? "reference equations" :
                 descriptor.modifies_physics ? "**physics changed**" :
                 descriptor.algorithm_family === :controlled_approximation ?
-                "controlled numerical" : "computational only"
+                "controlled numerical" : "declared computational method"
             source =
                 isempty(descriptor.literature) ? "—" :
                 _markdown_escape(descriptor.literature)
@@ -870,11 +958,19 @@ function _write_expert_markdown(
         println(stream, "\n## Current-density accuracy and resources\n")
         println(
             stream,
+            "Current and convergence describe the first repetition. Speedup uses " *
+            "only complete sets of converged repetitions with the same discretization, " *
+            "solver policy, cold start and timing scope. It measures elapsed time " *
+            "for the reported solve. Independent physical acceptance and operator " *
+            "equivalence require separate evidence.\n",
+        )
+        println(
+            stream,
             "| Candidate | Classification | Converged J pairs | " *
-            "Max relative current error | Median speedup | " *
+            "Max relative current error | Timed pairs | Median speedup | " *
             "Median peak-memory ratio |",
         )
-        println(stream, "|---|---|---:|---:|---:|---:|")
+        println(stream, "|---|---|---:|---:|---:|---:|---:|")
         for run in sort(comparison.runs; by = run -> String(run.descriptor.id))
             run.descriptor.id === comparison.reference_id && continue
             rows = filter(
@@ -889,11 +985,13 @@ function _write_expert_markdown(
                 [row.relative_error for row in valid_rows if row.relative_error !== missing]
             maximum_relative = isempty(relative) ? missing : maximum(relative)
             speedup = _report_median(getfield.(valid_rows, :speedup))
+            timed = count(row -> row.speedup !== missing, valid_rows)
             memory = _report_median(getfield.(valid_rows, :memory_ratio))
             classification =
                 run.descriptor.modifies_physics ? "physics changed" :
                 run.descriptor.algorithm_family === :controlled_approximation ?
-                "controlled numerical" : "exact computational"
+                "controlled numerical" :
+                timed == 0 ? "diagnostic comparison" : "matched computational"
             println(
                 stream,
                 "| `",
@@ -904,6 +1002,8 @@ function _write_expert_markdown(
                 length(valid_rows),
                 " | ",
                 _report_number(maximum_relative),
+                " | ",
+                timed,
                 " | ",
                 _report_number(speedup),
                 " | ",
@@ -970,9 +1070,9 @@ function _write_expert_markdown(
             stream,
             "| Candidate | T (K) | Vp (V) | " *
             "Reference J (A/cm²) | Candidate J (A/cm²) | Relative error | " *
-            "SCBA quality (ref / candidate) | Pair converged |",
+            "SCBA quality (ref / candidate) | Pair converged | Speedup status |",
         )
-        println(stream, "|---|---:|---:|---:|---:|---:|---|---|")
+        println(stream, "|---|---:|---:|---:|---:|---:|---|---|---|")
         current_rows = filter(row -> row.metric === :current_A_per_m2, comparison.rows)
         for row in current_rows
             pair_ok = row.reference_converged && row.candidate_converged
@@ -997,6 +1097,9 @@ function _write_expert_markdown(
                 row.candidate_scba_quality,
                 "` | ",
                 pair_ok ? "yes" : "**no**",
+                " | `",
+                row.speedup_status,
+                "`",
                 " |",
             )
         end

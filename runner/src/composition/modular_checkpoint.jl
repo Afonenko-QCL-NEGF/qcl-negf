@@ -117,6 +117,7 @@ function _modular_parent(directory,report,plan,from;la_input=nothing)
     _modular_check_group_start(directory,t,plan)
     _modular_check_phase(directory,t,plan)
     _modular_check_mass(directory,t,plan)
+    _modular_check_usage(t)
     _linked_file_digest(summary)==digest || throw(ArgumentError("changed modular parent"))
     report["previous_sha256"] = digest
     report["restart_mode"] = String(from)
@@ -166,6 +167,7 @@ function _modular_save!(directory,report,out,plan;prefix=nothing,la_input=nothin
     _modular_check_group_start(directory,report,plan)
     _modular_phase_files!(report)
     _modular_check_phase(directory,report,plan)
+    report["method_usage"] = _modular_method_usage(report)
     _equilibrium_publish(directory,report,"modular.toml")
     report["seal_sha256"] = _linked_file_digest(joinpath(directory,"modular.toml"))
     return report

@@ -11,7 +11,7 @@ function _modular_phase_settings(r)
         get(v,"number_metric",false) isa Bool && get(v,"reuse_pairs",false) isa Bool &&
         get(v,"blocked_la",false) isa Bool && get(v,"number_transfer","original") in ("original","odds") &&
         all(k->v[k] isa Bool,flags) && v["gamma_degree"] isa Int && v["flux_steps"] isa Int &&
-        v["transfer"] in ("resolved","mean") && v["phase_la"] in ("aligned","overlap") &&
+        v["transfer"] in ("resolved","mean","fixed_width") && v["phase_la"] in ("aligned","overlap") &&
         all(k->v[k] isa Vector{Float64} && all(isfinite,v[k]),("nodes","weights")) ||
         throw(ArgumentError("invalid or incomplete phase_rule"))
     exchange = get(v,"exchange",nothing)

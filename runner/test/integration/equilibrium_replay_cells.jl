@@ -43,7 +43,16 @@ end
     @test !validate(:native)
     @test validate(:cut) && validate(:pad) && validate(:full;boundary=:shared_paired,previous="old")
     @test_throws ArgumentError validate(:native;previous="old")
-    @test_throws ArgumentError validate(:native;boundary=:shared_paired)
+    for mode in (:step,:dyson,:integrate)
+        @test !validate(:native;mode,boundary=:shared_paired)
+    end
+    for mode in (:poisson,:feedback,:basis,:tails,:joint)
+        @test_throws ArgumentError validate(:native;mode,boundary=:shared_paired)
+    end
+    for invalid in ((;previous="old"),(;op=(;alloy=ones(1))),(;cache=true),(;probes=(1,)))
+        @test_throws ArgumentError validate(:native;boundary=:shared_paired,invalid...)
+    end
+    @test_throws ArgumentError validate(:native;boundary=:shared)
     @test_throws ArgumentError validate(:full;mode=:dyson)
     @test_throws ArgumentError validate(:full;probes=(1,))
     @test_throws ArgumentError validate(:full;cache=true)
@@ -64,6 +73,36 @@ end
     @test first(plan(;shift=2))["cell"]==full["cell"]
     @test full["replay"]["required_disk_bytes"]-cut["replay"]["required_disk_bytes"]==c-a
     @test_throws ArgumentError plan(;disk=full["replay"]["required_disk_bytes"]-1)
+end
+
+@testset "Общие торцы при native, договор с Solver" begin
+    function native(shift)
+        t = first(plan(;shift))
+        delete!(t,"cell")
+        t["replay"] = Dict{String,Any}("mode"=>"dyson","state"=>"used")
+        return t
+    end
+    @test_throws ArgumentError R._bdd_shared_plan!(native(0))
+    @test_throws ArgumentError R._bdd_shared_plan!(native(-8))
+    q = result(first(plan()))
+    mktempdir() do directory
+        t = native(-2)
+        t["versions"]["tree_verified"] = false
+        @test_throws ArgumentError R._bdd_replay_boundary!(t,:native,:shared_paired)
+        @test R._bdd_replay_boundary!(t,:native,:window_paired)==((;),0)
+        t["versions"]["tree_verified"] = true
+        options,bytes = R._bdd_replay_boundary!(t,:native,:shared_paired)
+        @test options==(;cell_continuation=:native,drive_boundary=:shared_paired)
+        @test bytes==64*7*2+Threads.nthreads(:default)*48
+        @test t["replay"]["drive_boundary"]=="shared_paired" && !haskey(t,"drive_boundary")
+        @test_throws ErrorException R._bdd_replay_output!(t,directory,q.used,(;q.data))
+        @test_throws ErrorException R._bdd_replay_output!(t,directory,q.used,
+            (;q.data,drive_boundary=:window_paired))
+        @test isempty(readdir(directory))
+        R._bdd_replay_output!(t,directory,q.used,(;q.data,drive_boundary=:shared_paired))
+        @test t["drive_boundary"]=="shared_paired" && length(t["mode_files"])==10
+        @test !haskey(t,"cell") && !haskey(t,"cell_seal_sha256")
+    end
 end
 
 @testset "Свежее состояние, сырая H и проверка родителя" begin

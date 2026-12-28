@@ -36,6 +36,7 @@ function _zero_plan(card,root,history,budget,reclose_steps=0,zero_steps=1)
     env = plan["environment"]
     memory,disk = env["required_memory_bytes"],big(env["required_disk_bytes"])
     stages = Dict{String,Any}()
+    methods = plan["method_usage"]["stages"] = Dict{String,Any}()
     for (;name,prior,options) in route
         a = options
         causal = (a.subdivisions,a.interpolation,a.area_order,a.area_rule,a.area_stencil,
@@ -46,6 +47,9 @@ function _zero_plan(card,root,history,budget,reclose_steps=0,zero_steps=1)
         stages[name] = Dict("previous"=>prior,"options"=>_equilibrium_plain(options),
             "memory_bytes"=>resources["required_memory_bytes"],"disk_bytes"=>resources["required_disk_bytes"],
             "storage"=>resources["field_storage"])
+        origin = isempty(prior) ? :seed : iszero(stages[prior]["options"]["area_order"]) ? :centres : :area
+        radial = _bdd_causal_radial(plan["configuration"],a.area_order)
+        methods[name] = _bdd_causal_methods(stages[name]["options"],origin,get(radial,:radial_order,0))
         memory = max(memory,resources["required_memory_bytes"])
         disk += resources["required_disk_bytes"]
     end
@@ -132,6 +136,8 @@ function run_causal_zero(card::AbstractString,directory::AbstractString;
         _equilibrium_publish(root,index)
         row = _causal_step(card,seed,out;restart,mass=options.mode===:free,options...)
         _bdd_match_plan(plan,row)
+        row["method_usage"]["causal"]==plan["method_usage"]["stages"][name] ||
+            error("changed BDD causal interpolation or measure at $name")
         row["versions"]==plan["versions"] || error("changed BDD versions")
         row["environment"]["field_storage"]==plan["zero"]["stages"][name]["storage"] ||
             error("changed causal storage")

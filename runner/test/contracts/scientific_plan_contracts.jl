@@ -5,6 +5,38 @@ using QCLNEGFRunner
 using SHA
 using Unitful
 
+@testset "Voltage continuation requires a compatible energy axis and SCBA classification" begin
+    workflow = QCLNEGFRunner.QCLScientificWorkflow
+    grid = (N_E = 3, E_min = -1.0, E_max = 1.0)
+    function candidate(status, quality; strict = false, value = 1.0)
+        scba = (; status, quality, converged = status === :converged,
+                green = (Gˡ = [value], Gᴿ = [value]))
+        return (; scba, converged = strict, Uᴴ = [value], problem = (numerical = grid,))
+    end
+    strict = candidate(:converged, :strictly_converged; strict = true)
+    usable = workflow._usable_voltage_state
+    @test usable(strict, :strict, grid)
+    @test !usable(strict, :independent, grid)
+    for mode in (:strict, :research)
+        @test !usable(strict, mode, merge(grid, (N_E = 5,)))
+        @test !usable(strict, mode, merge(grid, (E_max = 2.0,)))
+        @test !usable(strict, mode, merge(grid, (E_min = -2.0,)))
+    end
+    for (status, quality) in (
+        (:converged, :strictly_converged),
+        (:approximate, :approximate_fixed_point),
+        (:research_continue, :unresolved),
+    )
+        seed = candidate(status, quality)
+        @test usable(seed, :research, grid)
+        @test !usable(seed, :strict, grid)
+        @test !usable(candidate(status, quality; value = NaN), :research, grid)
+    end
+    @test !usable(candidate(:approximately_converged, :approximate_fixed_point), :research, grid)
+    @test !usable(candidate(:approximate, :unresolved), :research, grid)
+    @test !usable(candidate(:research_continue, :invalid), :research, grid)
+end
+
 @testset "Field-authored study has one canonical bias in the point passport" begin
     mktempdir() do directory
         examples = normpath(joinpath(@__DIR__, "..", "..", "examples", "config"))

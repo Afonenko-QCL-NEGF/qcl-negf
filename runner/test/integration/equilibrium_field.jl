@@ -255,6 +255,9 @@ end
         write_card(merge(field,Dict("bdd_radial_order"=>2)))
         radial = Runner.run_equilibrium(card,blocked;check=true)
         @test radial["bdd_layout"]["settings"]["bdd_radial_order"]["applied"]==2
+        applied = radial["method_usage"]["field"]
+        @test applied["field_radial_order"]==2 && applied["zero_radial_order"]==0
+        @test !applied["vertex_window_available"] && !applied["extended_mass_available"]
         fw = radial["environment"]["field_storage"]
         @test fw["factor"]==fw["original_band"]+fw["lu_band"]+fw["row_work"]
         @test fw["original_band"]<fw["lu_band"]
@@ -312,6 +315,9 @@ end
         @test !haskey(result,"field") && !haskey(result,"resolution")
         @test !haskey(result["mode_files"],"matsubara_previous_G")
         @test only(result["matsubara"]["history"])["mode"]=="direct"
+        policy = result["method_usage"]["thermal"]
+        @test policy["compression_requested"] && policy["compressed_steps"]==0
+        @test policy["direct_steps"]==1 && policy["fallback_steps"]==0
         @test sum(result["matsubara"]["profile"]) ≈ 1 atol=1e-11
         @test result["mode_files"]["matsubara_used"]["shape"] == [16,16,106,2,5]
         for (name,file) in result["mode_files"]
@@ -353,7 +359,10 @@ end
         for (n,period) in ((9,2),(10,2),(11,1))
             write_card(merge(cfg,Dict("field_kinetics"=>"packed","field_steps"=>n,
                 "field_audit_period"=>period,"dump_modes"=>false)))
-            storage = Runner.run_equilibrium(card,dest;check=true)["environment"]["field_storage"]
+            checked = Runner.run_equilibrium(card,dest;check=true)
+            storage = checked["environment"]["field_storage"]
+            @test checked["method_usage"]["field"]["acceleration"] ==
+                (period==1 ? "audit_every_step" : "short_trajectory")
             @test iszero(storage["guard"]) && iszero(storage["vertices"]) && iszero(storage["dump"])
         end
         write_card(cfg)
@@ -405,6 +414,9 @@ end
             @test rows[2]["audited"] && rows[2]["comparison"]["agreement"]
             @test rows[3]["method"]==method && !rows[3]["audited"]
             @test rows[4]["comparison"]["agreement"] && rows[4]["comparison"]["final_check"]
+            usage = TOML.parsefile(joinpath(dest2,"summary.toml"))["method_usage"]["field"]
+            @test usage["accelerated_steps"]==1 && usage["direct_steps"]==11
+            @test usage["requested"]==method && usage["comparison_steps"]==3
             if method=="guarded_local_fft"
                 @test rows[4]["la_guard"]["calls"]==4
                 @test rows[4]["la_guard"]["audits"]==2

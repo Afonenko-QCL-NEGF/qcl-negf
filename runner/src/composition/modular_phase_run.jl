@@ -33,7 +33,11 @@ end
 # Точки с n,p на каждом узле имеют собственную схему.
 function _phase_admission(request,output,nodes,weights,transfer,degree;real_history=false,repeating=false,phase_la=:aligned,blocked_la=false)
     (;r,model,options,iteration) = request
-    transfer in (:resolved,:mean) && LinkedCore._modular_diagonal_profile(model) &&
+    get(iteration,:accelerator,:diagonal)===:diagonal ||
+        throw(ArgumentError("phase steps require the diagonal backend, omit accelerator or set diagonal"))
+    iteration.steps>0 && iszero(options.shift) && iteration.prepare!==:thermal &&
+        throw(ArgumentError("phase preparation at zero shift requires thermal"))
+    transfer in (:resolved,:mean,:fixed_width) && LinkedCore._modular_diagonal_profile(model) &&
         options.backend===:band && options.dispersion===:causal &&
         (iszero(options.history) || 2<=options.history<=24) &&
         iteration.check_pairs && iteration.prepare in (:none,:thermal,:damped,:transfer) &&
@@ -142,6 +146,7 @@ function _phase_parent(restart,t,from)
         old["mu"] isa Float64 && isfinite(old["mu"]) ||
         throw(ArgumentError("incompatible phase restart"))
     parent = (;root,old,from,digest)
+    _modular_check_usage(old)
     for key in ("n","p","U")
         _phase_source(parent,t,key)
     end
@@ -197,7 +202,7 @@ function _phase_replay(replay,parent,t)
         mode = i==1 ? "used" : "fresh"
         all(k->row["files"]["used_"*k]==previous[mode*"_"*k],("n","p","U")) ||
             throw(ArgumentError("discontinuous phase replay reference"))
-        push!(refs,(;root,digest,j,files=row["files"]))
+        push!(refs,(;root,digest,j,files=row["files"],row))
         previous = row["files"]
     end
     t["schema"] = "qcl-modular-phase-replay/v1"
@@ -232,8 +237,13 @@ function _phase_save_step(output,i,r;ref=nothing)
             throw(ArgumentError("changed phase replay reference"))
     end
     powers = Dict(String(k)=>v.power for (k,v) in pairs(r.channels))
-    return _equilibrium_plain((;i,files,r.metrics,r.profile,r.window,r.rows,r.energy,r.failures,
+    record = _equilibrium_plain((;i,files,r.metrics,r.profile,r.window,r.rows,r.energy,r.failures,
         r.moments.current,r.moments.balance,powers,r.linear,r.phase_audit))
+    if !isnothing(ref)
+        isequal(record,merge(ref.row,Dict("i"=>i))) ||
+            throw(ArgumentError("phase replay diagnostics mismatch at reference step $(ref.j)"))
+    end
+    return record
 end
 
 """
@@ -317,7 +327,8 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
             throw(ArgumentError("number_transfer=:odds requires transfer preparation"))
         number_metric && !(real_history && iteration.prepare===:transfer && iteration.steps>0) &&
             throw(ArgumentError("number_metric requires transfer with real_history"))
-        iszero(flux_steps) || (iteration.prepare===:transfer && 0<options.shift<=request.input.cfg["lo_steps"] &&
+        iszero(flux_steps) || (model.lo!==:off && iteration.prepare===:transfer &&
+            0<options.shift<=request.input.cfg["lo_steps"] &&
             0<flux_steps<iteration.steps) ||
             throw(ArgumentError("flux_steps requires a positive bias up to one LO quantum and more transfer steps"))
         real_history && (options.history<2 || iteration.steps==0) &&
@@ -337,6 +348,14 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         reuse_pairs && (t["preparation_sigma"]="identical_pairs")
         spaced_history && (t["history_spacing"]="alternate_old")
         (;point,plan,max_bytes) = admission
+        if flux_steps>0
+            factor = hasproperty(plan,:offgrid) ? plan.offgrid.factor : 1
+            m = request.input.cfg["lo_steps"]*factor
+            radius = hasproperty(plan,:la_sampling) ? plan.la_sampling.fine_shifts :
+                factor*LinkedCore._la_parameters(point.p,point.s,plan.step*factor,options.la_options.cutoff).shifts
+            2m<=plan.ne && radius<=m ||
+                throw(ArgumentError("phase flux requires two LO blocks and LA transfers up to LO"))
+        end
         parent = isnothing(restart) ? nothing : _phase_parent(restart,t,from)
         # Источник рестарта один. Последующие ссылки на снимки повтора
         # подтверждают результаты и не меняют происхождение первого used.
@@ -344,6 +363,8 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
             t["previous_sha256"],t["restart_mode"] = parent.digest,String(parent.from)
         end
         refs = repeating ? _phase_replay(replay,parent,t) : nothing
+        !isnothing(exchange) && iteration.steps>0 &&
+            throw(ArgumentError("save exchange in a separate free step before phase preparation"))
         isnothing(exchange) || (from===:used && !iszero(t["shift"]) &&
             exchange isa Float64 && 0<exchange<1 && !haskey(parent.old,"exchange")) ||
             throw(ArgumentError("exchange requires an unmodified field input"))
@@ -378,9 +399,11 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
             t["exchange"] = _equilibrium_plain(swapped.report)
         end
         if iteration.steps>0
+            track = hasmethod(LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:report_usage,)) ?
+                (;report_usage=true) : NamedTuple()
             prep = LinkedCore.linked_modular_phase_prepare(q,state;iteration.prepare,
                 iteration.steps,iteration.blend,regularize,depth=options.history,reduce_la,blocked_la,flux_steps,
-                real_history,overlap,number_transfer,number_metric,reuse_pairs,spaced_history,observe)
+                real_history,overlap,number_transfer,number_metric,reuse_pairs,spaced_history,observe,track...)
             state = prep.state
             t["preparation"] = _equilibrium_plain(prep.records)
             # Свободный участок не получает историю или буферы подготовки.
@@ -399,6 +422,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
             state = r.fresh
         end
         t["process"] = "completed"
+        t["method_usage"] = _modular_method_usage(t)
         _equilibrium_publish(output,t)
         return t
     end

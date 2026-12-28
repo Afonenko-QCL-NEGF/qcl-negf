@@ -908,9 +908,11 @@ function _configured_storage_observers(
             get(identity, "point_id", nothing) == point &&
             get(identity, "plan_fingerprint", nothing) == fingerprint ||
             throw(ArgumentError("saved configured point belongs to a different study or model"))
-        passport = _configured_point_passport(problem, configuration, point_axes(it, iv))
-        get(identity, "operating_point", nothing) == passport ||
-            throw(ArgumentError("saved configured point has a different operating point or grid"))
+        function verify_problem(restored)
+            passport = _configured_point_passport(restored, configuration, point_axes(it, iv))
+            get(identity, "operating_point", nothing) == passport ||
+                throw(ArgumentError("saved configured point has a different operating point or grid"))
+        end
         commit = verify_point_artifacts(current.path)
         bytes2hex(open(sha256, current.path)) == current.sha256 ||
             throw(ArgumentError("saved configured point changed during verification"))
@@ -926,7 +928,8 @@ function _configured_storage_observers(
             saved.outer_count[] = prefix.outer
         end
         return (path = joinpath(dirname(current.path), payload["path"]),
-                sha256 = payload["sha256"], restore_history = restore_history)
+                sha256 = payload["sha256"], restore_history = restore_history,
+                verify_problem = verify_problem)
     end
     history=(kind, outer, row, source, it, iv)->record_scientific_history!(
         recorder(it, iv),

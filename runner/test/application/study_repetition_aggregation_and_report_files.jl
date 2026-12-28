@@ -94,6 +94,7 @@ include("../support/configured_study.jl")
         @test disagreed_record.status == :converged
         @test disagreed_record.scba_quality == :strictly_converged
         @test disagreed_record.checkpoint == "state.h5"
+        @test isnan(disagreed_record.wall_seconds)
         disagreement_csv =
             read(joinpath(temporary, "bad", "repetition_aggregation.csv"), String)
         @test occursin("converged;max_iterations", disagreement_csv)
@@ -110,9 +111,57 @@ include("../support/configured_study.jl")
         @test only(mixed_status.records).status === :converged
         @test only(mixed_status.records).checkpoint == "state.h5"
         @test only(mixed_status.records).current_A_per_m2 == 10.0
+        @test isnan(only(mixed_status.records).wall_seconds)
         rows = readlines(joinpath(temporary, "failed_second", "repetition_aggregation.csv"))
         @test endswith(first(rows), "aggregate_status,aggregate_quality,aggregate_converged")
         @test all(row -> endswith(row, "execution_failed,invalid,false"), rows[2:end])
+
+        conditions = (
+            structure_id = "reference design", physics_signature = "full",
+            modifies_physics = false, algorithm_family = :exact_optimized,
+            discretization_signature = "grid", solver_signature = "settings",
+            start_policy = :cold, timing_scope = "solve",
+        )
+        reference = load_method_run(
+            MethodDescriptor(; id = :reference, label = "reference", conditions...),
+            aggregate.summary_path,
+        )
+        candidate = MethodDescriptor(; id = :candidate, label = "candidate", conditions...)
+        fast = BN._aggregate_sweep_repetitions([second_sweep], joinpath(temporary, "fast"))
+        matched = compare_method_runs(
+            [reference, load_method_run(candidate, fast.summary_path)]; reference_id = :reference,
+        )
+        @test all(row -> row.speedup_status === :eligible && row.speedup == 2, matched.rows)
+        paths = save_expert_report(joinpath(temporary, "eligible"), matched)
+        @test occursin("matched computational", read(paths.markdown, String))
+        for (name, sweeps) in (
+            ("success_first", [first_sweep, failed]),
+            ("failure_first", [failed, first_sweep]),
+        )
+            root = joinpath(temporary, name)
+            output = BN._aggregate_sweep_repetitions(sweeps, root)
+            @test only(output.records).status === only(first(sweeps).records).status
+            @test isnan(only(output.records).wall_seconds)
+            _, diagnostics = BN._read_report_csv(joinpath(root, "repetition_aggregation.csv"))
+            timing = only(filter(row -> row["quantity"] == "wall_seconds", diagnostics))
+            @test parse(Float64, timing["aggregate_value"]) == 3.0
+            @test timing["finite_count"] == "1"
+            @test timing["missing_count"] == "1"
+            @test timing["aggregate_converged"] == "false"
+            @test timing["timing_eligible"] == "false"
+            run = load_method_run(candidate, output.summary_path)
+            for pair in ([reference, run], [run, reference])
+                comparison = compare_method_runs(pair; reference_id = first(pair).descriptor.id)
+                @test all(row -> row.speedup_status === :incomplete_repetitions &&
+                                 ismissing(row.speedup), comparison.rows)
+            end
+        end
+        optical = BN._aggregate_sweep_repetitions(
+            [first_sweep], joinpath(temporary, "missing_optics"); require_optics = true,
+        )
+        @test isnan(only(optical.records).wall_seconds)
+        @test only(optical.records).converged
+        @test isempty(only(first_sweep.records).warnings)
 
         finite = ProductionSweepResult(
             [

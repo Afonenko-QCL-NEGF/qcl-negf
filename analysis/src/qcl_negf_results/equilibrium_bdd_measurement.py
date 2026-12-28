@@ -114,7 +114,22 @@ def _changed_operator(t, src, root, measure, frame):
     return shifts, rough, alloy
 
 
-def _field(t, src, source, root, data, state):
+def _native_shared(t):
+    """Старые измерения без признака общих торцов используют отдельные окна."""
+    op = t["replay"]
+    if "drive_boundary" not in op and "drive_boundary" not in t:
+        return False
+    _require(op["mode"] in ("step", "integrate", "dyson")
+             and op.get("drive_boundary") == t.get("drive_boundary") == "shared_paired"
+             and t["versions"]["tree_verified"] is True
+             and type(t["shift"]) is int and 0 < abs(t["shift"]) <= t["rule"]["length"]+2*t["rule"]["pad"]
+             and t.get("changed", "none") == "none" and not op.get("controls")
+             and "cache_bytes" not in op and not {"cache", "replacement", "resonances"} & t.keys(),
+             "BDD native shared boundary")
+    return True
+
+
+def _field(t, src, source, root, data, state, *, shared):
     mode, cfg, p = t["replay"]["mode"], src["configuration"], src["passport"]
     b = src["matsubara"]
     f = b["continuation"]
@@ -139,7 +154,7 @@ def _field(t, src, source, root, data, state):
              "matsubara_G", "matsubara_moment")
     files = {k: _array(source, k, src["mode_files"][k], src["mode_endian"]) for k in names}
     cell = t.get("changed") == "cell_continuation"
-    upper, shared = None, False
+    upper = None
     if cell:
         from .equilibrium_bdd_cell_replay import check_lines, check_state
         check_state(t, fresh)
@@ -158,6 +173,8 @@ def _field(t, src, source, root, data, state):
             expected = green[k][:, pad:-pad].transpose(2, 3, 1, 0)
         errors[k] = _block_error(saved, expected, "measurement "+k)
     result = dict(matrix_errors=errors, inverse=report["inverse"])
+    if not cell:
+        result["drive_boundary"] = "shared_paired" if shared else "window_paired"
     if cell:
         errors["cell_green"] = _block_error(data.pop("bdd_cell_green"), green["Y"].transpose(2, 3, 1, 0),
                                              "BDD extended upper Green")
@@ -221,8 +238,17 @@ def _verify(card, source, root, *, cell_restart=None):
     op = t["replay"]
     mode = op["mode"]
     cell = t.get("changed") == "cell_continuation"
-    _require(mode == "step" if cell else cell_restart is None and not {"cell", "cell_seal_sha256"} & t.keys()
-             and not {"cell_continuation", "drive_boundary"} & op.keys(), "BDD cell selector")
+    if cell:
+        _require(mode == "step" and "drive_boundary" not in t, "BDD cell selector")
+    else:
+        _require(cell_restart is None and not {"cell", "cell_seal_sha256"} & t.keys()
+                 and "cell_continuation" not in op, "BDD cell selector")
+    shared = not cell and _native_shared(t)
+    usage = t.get("method_usage", {}).get("replay", {})
+    if "drive_boundary" in usage:
+        _require(mode in ("dyson", "integrate", "step")
+                 and usage["drive_boundary"] == op.get("drive_boundary", "window_paired"),
+                 "BDD replay boundary usage")
     _require(mode in (*_FIELD, "joint", "basis", "tails", "feedback"), "BDD measurement mode")
     _require(mode == "step" or not {"changed", "replacement", "resonances", "cache"} & t.keys(),
              "BDD measurement step fields")
@@ -247,7 +273,7 @@ def _verify(card, source, root, *, cell_restart=None):
     else:
         _require(op["state"] == "prepared" and "step" not in op, "BDD thermal selector")
     if mode in _FIELD:
-        result = _field(t, src, source, root, data, state)
+        result = _field(t, src, source, root, data, state, shared=shared)
     elif mode == "feedback":
         from .equilibrium_bdd_charge import _audit
         result, _, _, _ = _audit(source, root/"charge", role, None, single=True)

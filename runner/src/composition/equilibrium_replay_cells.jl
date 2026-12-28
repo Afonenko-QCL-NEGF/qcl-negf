@@ -19,8 +19,13 @@ end
 
 function _bdd_replay_cells(mode,method,boundary,previous,operator,probes,cache)
     if method===:native
-        isnothing(previous) && boundary===:window_paired ||
-            throw(ArgumentError("cell restart and shared boundaries require cell continuation"))
+        isnothing(previous) || throw(ArgumentError("cell restart requires cut, pad or full"))
+        # Локальная проверка резонанса собирает отдельное окно периодов.
+        # Её нельзя выдавать за измерение на цепи с общими торцами.
+        boundary===:window_paired || (boundary===:shared_paired &&
+            mode in (:step,:dyson,:integrate) && isnothing(operator) &&
+            isnothing(cache) && isempty(probes)) ||
+            throw(ArgumentError("native shared_paired requires step, dyson or integrate without replacement, cache or probes"))
         return false
     end
     (method===:cut || method===:pad || method===:full) && mode===:step &&
@@ -29,6 +34,31 @@ function _bdd_replay_cells(mode,method,boundary,previous,operator,probes,cache)
         (isnothing(previous) || (previous isa AbstractString && !isempty(previous))) ||
         throw(ArgumentError("invalid BDD cell replay options"))
     return true
+end
+
+function _bdd_shared_plan!(report)
+    axes,cfg = report["bdd_layout"]["axes"],report["configuration"]
+    m = big(axes["contour"]["length"])+2big(axes["contour"]["pad"])
+    shift = axes["shift"]
+    shift isa Int && 0<abs(big(shift))<=m ||
+        throw(ArgumentError("shared_paired requires a nonzero BDD shift within the contour"))
+    report["replay"]["drive_boundary"] = "shared_paired"
+    # По одному комплексному хвосту и две инжекции с каждой стороны.
+    # Верхняя линия без инжекций использует меньше памяти.
+    return 64m*cfg["rings"] + Threads.nthreads(:default)*(16big(cfg["rank"])+16)
+end
+
+function _bdd_replay_boundary!(report,cell_continuation,drive_boundary)
+    cells = cell_continuation!==:native
+    shared = drive_boundary===:shared_paired
+    cells || shared || return (;),0
+    report["versions"]["tree_verified"] || throw(ArgumentError("load Pkg to verify the Solver"))
+    hasmethod(LinkedCore.linked_bdd_replay,Tuple{LinkedCore.LinkedProblem,Any,Any,Any},
+        (:cell_continuation,:drive_boundary)) ||
+        throw(ArgumentError("the loaded Solver lacks BDD replay boundary options"))
+    memory = cells ? _bdd_cell_plan!(report,cell_continuation,drive_boundary) : 0
+    shared && (memory += _bdd_shared_plan!(report))
+    return (;cell_continuation,drive_boundary),memory
 end
 
 # Мера Γ не растёт. Контакты используют по c дополнительных энергий
