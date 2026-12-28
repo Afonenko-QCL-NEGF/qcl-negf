@@ -34,10 +34,11 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
     profile_file = abspath(path)
     c = profile(profile_file)
     points = isnothing(points) ? c["points"] : collect(points)
-    !isempty(models) && allunique(models) && all(id->id in ("S3","M6","M8"),models) &&
+    allowed = preview === true ? ("S3","S4","S5","M6","M7","M8") : ("S3","M6")
+    !isempty(models) && allunique(models) && all(id->id in allowed,models) &&
         allunique(points) && 0 in points && all(i->i isa Int && -1<=i<=136, points) &&
-        phase_la in ("aligned","overlap") && preview isa Bool && balance_flux isa Bool &&
-        (preview || !("M8" in models)) || throw(ArgumentError("invalid V843 series"))
+        phase_la in ("aligned","overlap") && preview isa Bool && balance_flux isa Bool ||
+        throw(ArgumentError("invalid V843 series"))
     src = dirname(profile_file)
     root = abspath(directory)
     (ispath(root) || islink(root)) && throw(ArgumentError("expected a new directory"))
@@ -48,7 +49,7 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
         throw(ArgumentError("expected the V843 BDD input"))
     for id in models
         m = preview ? Dict("midpoints"=>2,"lo_steps"=>64,"thermal_steps"=>224,
-                          "field_history"=>id=="S3" ? 16 : 20) : c[id]
+                          "field_history"=>startswith(id,"S") ? 16 : 20) : c[id]
         target = joinpath(root,id,"examples","v843-spectrum")
         mkpath(target)
         for k in ("zero-140K.yaml","devices.yaml","dupont-v843.yaml",
@@ -78,7 +79,7 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
                 "offgrid"=>c["offgrid"],"shift"=>shift,"check_pairs"=>true,"prepare"=>mode,
                 "steps"=>steps,"blend"=>.5,"history"=>(transfer ? m["field_history"] : c["thermal_history"]),
                 "free"=>n,"save_free"=>true)
-            id=="S3" && (r["representation"]="bdd_coordinates")
+            startswith(id,"S") && (r["representation"]="bdd_coordinates")
             h = publish(joinpath(target,name*".toml"),r)
             index[name] = Dict("sha256"=>h,"index"=>i,"mV"=>i*c["unit_mV"],"shift"=>shift,
                 "parent"=>parent,"from"=>from,"repeat"=>repeat)
