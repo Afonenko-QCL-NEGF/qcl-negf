@@ -5,9 +5,10 @@ import tempfile
 import unittest
 
 if __package__:
-    from . import summarize, validate
+    from . import summarize, symmetric, validate
 else:
     import summarize
+    import symmetric
     import validate
 
 
@@ -88,6 +89,16 @@ class Validation(unittest.TestCase):
         x = [-.4652840778985131, -.3349952608962141, -.1650047391037859, -.0347159221014869]
         w = [.08696371128436346, .16303628871563655]
         rule = dict(nodes=x+[-t for t in reversed(x)], weights=(w+w[::-1])*2)
+        left = [t/2-.25 for t in rule["nodes"]]
+        weights = [v/2 for v in rule["weights"]]
+        quarters = dict(nodes=left+[-t for t in reversed(left)], weights=weights+weights[::-1])
+        selected = dict(offsets=left, weights=weights)
+        symmetric.panels(quarters, selected)
+        for field in ("weights", "nodes"):
+            altered = deepcopy(quarters)
+            altered[field][-1] += 1.e-6
+            with self.assertRaises(ValueError):
+                symmetric.panels(altered, selected)
         plan = dict(coverage_verified=False, bounds=[-.5, 0., .5], history=[.8],
                     rule=rule, calls=12, reason="agreement")
         rows = trials()
