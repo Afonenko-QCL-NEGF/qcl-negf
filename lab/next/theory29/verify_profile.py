@@ -16,18 +16,21 @@ def digest(path):
 def verify(sample):
     base = sample["base"]
     a = np.array(base["profile"])
-    c, g, b = map(lambda k: np.asarray(sample[k]), ("C", "G", "b"))
+    c, g, b = (np.asarray(sample[k]) for k in ("C", "G", "b"))
     assert c.shape == g.shape == (11, 11)
     assert np.isfinite(g).all() and np.isfinite(c).all()
     assert max(sample["err_profile"], sample["err_r"]) < 1e-9
     d = c.sum(axis=0)
-    w, u, n = map(lambda k: np.asarray(sample[k]), ("w", "U", "N"))
+    w, u, n = (np.asarray(sample[k]) for k in ("w", "U", "N"))
     assert abs(w @ u / w.sum()) < 1e-12
     target = np.array(sample["target"])
     assert abs(target.sum() - 1) < 1e-12
-    np.testing.assert_allclose(np.array(sample["B"]) @ u,
-                               sample["lambda"] * (target * sample["sheet"] / w - n),
-                               atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(
+        np.array(sample["B"]) @ u,
+        sample["lambda"] * (target * sample["sheet"] / w - n),
+        atol=1e-12,
+        rtol=1e-12,
+    )
     singular = np.linalg.svd(c, compute_uv=False)
     np.testing.assert_allclose(singular, sample["s"], atol=1e-14)
     out = {"condition": float(singular[0] / singular[-1]) if singular[-1] > 0 else None}
@@ -62,9 +65,14 @@ def verify(sample):
         q = math.fsum(case["profile"]) - 1
         drift = math.fsum(case["next_profile"]) - (1 + q)
         assert abs(case["Q"] - q) < 2e-15 and abs(case["D"] - drift) < 3e-15
-        out[key] = dict(Q=q, D=drift, W=case["W"], rP=case["m"]["rP"],
-                        verdict=case.get("reason", "input"),
-                        internal=bool(max(abs(q), abs(drift)) <= 1e-11))
+        out[key] = {
+            "Q": q,
+            "D": drift,
+            "W": case["W"],
+            "rP": case["m"]["rP"],
+            "verdict": case.get("reason", "input"),
+            "internal": bool(max(abs(q), abs(drift)) <= 1e-11),
+        }
     return out
 
 

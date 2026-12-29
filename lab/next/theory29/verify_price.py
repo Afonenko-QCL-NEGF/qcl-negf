@@ -1,10 +1,10 @@
 """Проверка прогноза по окаймлённой системе без построения базиса ядра."""
+
 import json
 import tomllib
 from pathlib import Path
 
 import numpy as np
-
 from verify_profile import digest
 
 
@@ -17,27 +17,33 @@ def verify(r, old):
     tau = np.sqrt(v @ r["g"])
     base = r["base"]
     wmin = old["optimal"]["wr"]
-    reach = np.sqrt(base["W"]**2-wmin**2) * tau
+    reach = np.sqrt(base["W"] ** 2 - wmin**2) * tau
     Dmin = base["D"] + np.dot(r["g"], old["optimal"]["c"])
-    cost = np.hypot(wmin, Dmin/tau)
+    cost = np.hypot(wmin, Dmin / tau)
     fit = r["fit"]
-    np.testing.assert_allclose([tau, reach, cost], [fit["tau"], fit["reach"], fit["cost"]], rtol=1e-7)
-    out = {"cost_ratio": float(cost/base["W"]), "reach": float(reach), "Dmin": float(Dmin),
-           "check": max(map(abs, r["errors"]))}
+    np.testing.assert_allclose(
+        [tau, reach, cost], [fit["tau"], fit["reach"], fit["cost"]], rtol=1e-7
+    )
+    out = {
+        "cost_ratio": float(cost / base["W"]),
+        "reach": float(reach),
+        "Dmin": float(Dmin),
+        "check": max(map(abs, r["errors"])),
+    }
     for key in ("bounded", "exact"):
         y = r[key]
         if y["reason"] in ("same", "bounds"):
             out[key] = y["reason"]
             continue
         c = np.array(y["c"])
-        assert abs(base["Q"]+d @ c) < 1e-12
+        assert abs(base["Q"] + d @ c) < 1e-12
         assert abs(y["Q"] - y["Qpred"]) < 1e-12
         assert abs(sum(y["next_profile"]) - 1 - y["Q"] - y["D"]) < 1e-13
         assert abs(sum(y["profile"]) - 1 - y["Q"]) < 1e-13
-        w = np.sqrt(base["W"]**2 + 2*c @ b + c @ G @ c)
+        w = np.sqrt(base["W"] ** 2 + 2 * c @ b + c @ G @ c)
         assert abs(y["W"] - w) < 1e-12
-        delta = np.clip(Dmin, -.95*reach, .95*reach) if key == "bounded" else Dmin
-        z = np.asarray(old["optimal"]["c"]) - (delta/tau**2)*v
+        delta = np.clip(Dmin, -0.95 * reach, 0.95 * reach) if key == "bounded" else Dmin
+        z = np.asarray(old["optimal"]["c"]) - (delta / tau**2) * v
         np.testing.assert_allclose(z, c, atol=1e-13, rtol=1e-6)
         assert abs(y["Dpred"] - (Dmin - delta)) < 1e-12
         out[key] = {k: y[k] for k in ("W", "D", "Q", "Dpred", "Wpred", "reason")}
@@ -56,7 +62,10 @@ if __name__ == "__main__":
     assert m["app"] == suite["app"] and m["versions"] == suite["versions"]
     assert m["versions"]["tree_verified"] and m["probe"] == digest(Path("probe.jl"))
     old = Path("../t29profile1/result/batch/metrics.toml")
-    assert digest(old) == "e46656241c298adbbf843fd96e069f1552708867ae7bb21dfd7830e900228bf1"
+    assert (
+        digest(old)
+        == "e46656241c298adbbf843fd96e069f1552708867ae7bb21dfd7830e900228bf1"
+    )
     original = tomllib.loads(old.read_text())
     for tag in "HC":
         obj = m[tag]
@@ -65,4 +74,8 @@ if __name__ == "__main__":
             continue
         assert m["price"] == digest(Path("phase_price_probe.jl"))
         assert obj["summary"] == original[tag]["summary"]
-        print(json.dumps({tag: verify(obj["result"], original[tag]["result"])}, allow_nan=False))
+        print(
+            json.dumps(
+                {tag: verify(obj["result"], original[tag]["result"])}, allow_nan=False
+            )
+        )
