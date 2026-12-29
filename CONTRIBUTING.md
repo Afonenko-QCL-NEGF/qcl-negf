@@ -13,6 +13,8 @@
 
 | Область | Команда |
 |---|---|
+| [Все команды Runner, карточки V843 и генератор](docs/routes.md) без решения | `julia --startup-file=no --project=runner --check-bounds=yes runner/test/contracts/route_inventory.jl` |
+| Роли и происхождение входов фазовой серии | `julia --startup-file=no --project=runner --check-bounds=yes runner/test/integration/modular_phase_series.jl` |
 | Реестр и сводка опыта | `python3 -B -m unittest discover -s research/tests -v` |
 | Планирование и мониторинг без доступа к пулу | `python3 -B -m unittest discover -s lab/next -v` |
 | Сборка серии на закреплённом Solver без решения | `QCL_TEST_JULIA=1 python3 -B -m unittest discover -s lab/next -p test_series.py -v` |

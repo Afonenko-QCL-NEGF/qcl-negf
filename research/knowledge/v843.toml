@@ -39,10 +39,15 @@ iv26-solver = ["physics", "implementation"]
 shift28-strict = ["physics", "implementation"]
 shift28-curve = ["physics", "implementation"]
 
+iv29-route = ["physics", "implementation"]
+iv29-spectrum = ["physics", "implementation"]
+iv29-kinetics = ["physics", "implementation"]
+iv29-curves = ["physics", "implementation"]
+
 # Сверка рабочих решений в общей базе. Дата as_of относится к архиву.
 [lead]
-decision = "shift28-program"
-routes = ["shift28-strict", "shift28-curve"]
+decision = "iv29-program"
+routes = ["iv29-route", "iv29-spectrum", "iv29-kinetics", "iv29-curves"]
 
 # Счётчики остаются в отчёте. Дневные пороги сняты владельцем программы.
 [limits]
