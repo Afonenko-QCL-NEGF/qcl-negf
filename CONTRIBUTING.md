@@ -16,6 +16,8 @@
 | [Все команды Runner, карточки V843 и генератор](docs/routes.md) без решения | `julia --startup-file=no --project=runner --check-bounds=yes runner/test/contracts/route_inventory.jl` |
 | Роли и происхождение входов фазовой серии | `julia --startup-file=no --project=runner --check-bounds=yes runner/test/integration/modular_phase_series.jl` |
 | Реестр и сводка опыта | `python3 -B -m unittest discover -s research/tests -v` |
+| [План сравнения сеток M и S](docs/grid-check.md) | `python3 -B -m unittest discover -s research/tests -p test_grid_check.py -v` |
+| Диагностические карты и окно расчёта | `python3 -IB lab/next/ms30/test_cards.py` и `python3 -IB lab/next/ms30/night/test_night.py` |
 | Планирование и мониторинг без доступа к пулу | `python3 -B -m unittest discover -s lab/next -v` |
 | Сборка серии на закреплённом Solver без решения | `QCL_TEST_JULIA=1 python3 -B -m unittest discover -s lab/next -p test_series.py -v` |
 | Повторное чтение с общей памятью | `python3 -B research/qcl.py --db "$(mktemp -d)/memory.db" cycle --verify-files --samples 2 --interval 1` при наличии архива |
