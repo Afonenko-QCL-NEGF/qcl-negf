@@ -5,6 +5,52 @@ include("../../examples/13_v843_phase_inputs.jl")
 const V = V843PhaseInputs
 const profile = normpath(joinpath(@__DIR__,"../../../examples/v843-spectrum/phases-140K.toml"))
 
+@testset "Явные контроли примеси на обзорной мере" begin
+    mktempdir() do root
+        models = ("S3IIAngle","S3IIArea","S3IIPairs","M6IIAngle","M6IIArea","M6IIPairs")
+        folder = V.inputs(profile,joinpath(root,"preview");models=("S3","M6",models...),preview=true,points=[0])
+        path(id,k) = joinpath(folder,id,"examples/v843-spectrum",k*".toml")
+        # Как и у исходной серии, проверяем только происхождение родителя.
+        function parent(id)
+            input = path(id,"Z")
+            r = TOML.parsefile(input)
+            summary = Dict("request"=>r,"input_sha256"=>V.digest(input),"checks"=>collect(1:r["free"]))
+            dir = mkpath(joinpath(root,id))
+            return (dir,V.publish(joinpath(dir,"summary.toml"),summary))
+        end
+        prior = Dict(id=>parent(id) for id in ("S3","M6",models...))
+        for id in models
+            @test_throws ArgumentError V.inputs(profile,joinpath(root,"fine",id);models=(id,))
+            card = path(id,"Z")
+            req = R._modular_request(card;phase_card=true)
+            @test req.model.id===Symbol(id)
+            @test req.model.representation===:bdd_coordinates
+            @test R._phase_series(card,req).plan["preview"]
+            @test R._modular_expected_groups(req.model,"LO",4)==
+                (startswith(id,"S") ? [1,1,1,1] : [1,1,2,2])
+            @test R._modular_expected_groups(req.model,"acoustic",4)==[1,1,1,1]
+            @test R._modular_expected_groups(req.model,"impurity",4)==
+                (endswith(id,"Pairs") ? [1,2,3,4] : [1,1,1,1])
+            repeat = path(id,"Zr")
+            child = R._modular_request(repeat;phase_card=true)
+            @test isnothing(R._phase_series_restart(repeat,child,prior[id],:used,:last))
+            for other in keys(prior)
+                id==other && continue
+                @test_throws ArgumentError R._phase_series_restart(repeat,child,prior[other],:used,:last)
+            end
+        end
+        # Ранги Ванье доступны в обычном modular. Смена представления
+        # не превращает фазовую карточку в такой расчёт.
+        for rank in (11,14,17)
+            r = TOML.parsefile(path("S3","Z"))
+            r["representation"] = "wannier_$rank"
+            card = path("S3","W$rank")
+            V.publish(card,r)
+            @test_throws "incompatible modular geometry" R._modular_request(card;phase_card=true)
+        end
+    end
+end
+
 @testset "V843 · подпись этапа и родитель до расчёта" begin
     mktempdir() do root
         folder = V.inputs(profile,joinpath(root,"cards"))

@@ -12,7 +12,7 @@ from .modular_cell_consistency import verify_cell_consistency
 from .modular_cell_history import verify_cell_history
 from .modular_cell_panels import candidate_limit
 from .modular_cell_support import support_mode
-from .modular_models import DIAGONAL_BDD_IDS
+from .modular_models import DIAGONAL_BDD_IDS, representation_modes
 from .modular_newton_score import direct_mode
 from .modular_radial_history import radial_controls, radial_history
 from .modular_resolved_la import joint_la, resolved_la
@@ -179,6 +179,8 @@ def _controls(t, mode, steps, free):
              and _finite(seed) and seed > 0, "modular operator options")
     if "operator" in t:
         periods = t["configuration"]["bdd_periods"]
+        _require(type(periods) is int and periods >= 3 and periods % 2 == 1
+                 and phases >= 3 and tails <= min(periods//2, phases//2), "modular tails or periods")
         expected = dict(phases=phases, tails=tails, dispersion=dispersion, periods=periods,
                         backend=backend, quadrature="centres")
         expected.update(cell)
@@ -193,7 +195,7 @@ def _controls(t, mode, steps, free):
         if "plan" in t:
             a = t["axes"]
             pad = (periods//2)*abs(t["shift"]) if dispersion == "causal" else 0
-            modes = {"bdd_coordinates": 0, "wannier_5": 5, "wannier_8": 8}[t["model"]["representation"]]
+            modes = representation_modes(t["model"]["representation"])
             plan = dict(nz=a["nz"], ne=a["ne"], nk=a["nk"], step=a["step"], periods=periods, modes=modes,
                         voltage=t["voltage"], shift=t["shift"], history=depth, pad=pad,
                         matrix=16*a["nz"]**2*a["ne"]*a["nk"])

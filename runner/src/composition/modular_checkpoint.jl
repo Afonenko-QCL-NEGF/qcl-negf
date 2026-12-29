@@ -101,6 +101,7 @@ function _modular_parent(directory,report,plan,from;la_input=nothing)
         t["axes"]["faces_nm"]==report["passport"]["faces_nm"] &&
         (t["input_sha256"]!=report["input_sha256"] || t["shift"]==plan.shift) ||
         throw(ArgumentError("invalid modular axes, bias or mu"))
+    _modular_check_discretization(t)
     _modular_check_profile(t,plan)
     shapes = _modular_check_arrays(directory,t["mode_files"],plan)
     _modular_check_witness(directory,t)

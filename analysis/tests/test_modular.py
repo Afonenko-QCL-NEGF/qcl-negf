@@ -58,10 +58,9 @@ def _base(root, nz):
     return cfg, _sha(base), p, axes
 
 
-def _poisson(profile):
+def _poisson(profile, w, eps):
     # Проверим суммирование электрического смещения прямой линейной системой.
     nz = len(profile)
-    w, eps = np.array([1.]+[2.]*(nz-1)), np.array([12.]+[10.]*(nz-1))
     a = np.zeros((nz, nz))
     for i in range(nz):
         j = (i+1) % nz
@@ -69,7 +68,7 @@ def _poisson(profile):
         a[i, i] -= h
         a[j, j] -= h
         a[i, j] = a[j, i] = h
-    u = np.array([.02, -.01]+[0.]*(nz-2))
+    u = np.array([.02, -.02*w[0]/w[1]]+[0.]*(nz-2))
     coupling = _E/(_EPS0*.2*1e-9)
     charge = coupling*3e-4*(np.array([1.]+[0.]*(nz-1))-profile)
     rp = np.linalg.norm((a@u-charge)/w)/(np.linalg.norm(charge/w)+coupling*1e-14)
@@ -79,7 +78,7 @@ def _poisson(profile):
     return u, fresh, dict(rP=rp, mean=0., dU=max(abs(fresh-u)))
 
 
-def _matrices(axes, shift):
+def _matrices(axes, shift, passport):
     nz = axes["nz"]
     eye = np.eye(nz, dtype=complex)
     names = ("G", "L", "P", "used_n", "used_p", "fresh_n", "fresh_p")
@@ -126,8 +125,10 @@ def _matrices(axes, shift):
     seam = sum(abs((flow[i, -1] if 0 <= i < 5 else 0.)-(flow[i+shift, 0] if 0 <= i+shift < 5 else 0.))
                for i in range(min(0, -shift), max(5, 5-shift)))
     diff = flow[:, -1]-flow[:, 0]
-    u, trial, gauss = _poisson(profile)
     widths = np.diff(axes["faces_nm"])
+    layers = passport["resolved_physics"]["physical"]["layers"]
+    eps = np.repeat([row["relative_permittivity"] for row in layers], passport["cells"])
+    u, trial, gauss = _poisson(profile, widths, eps)
     metrics = dict(gauss, I=sum(profile), jump=0., psd=minimum, psd_relative=relative,
                    current_mean=widths@(current[1:]+current[:-1])/(2*sum(widths)),
                    window=abs(1.-5*axes["step"]/(2*np.pi)),
@@ -151,15 +152,15 @@ def _publish(root, t):
     (root/"summary.toml").write_bytes(_toml(t))
 
 
-def _point(tmp_path, shift=1, previous=None, *, model="M3", nz=3):
-    cfg, base_sha, passport, axes = _base(tmp_path/"base", nz)
+def _point(tmp_path, shift=1, previous=None, *, model="M3", nz=3, base=_base):
+    cfg, base_sha, passport, axes = base(tmp_path/"base", nz)
     card, root = tmp_path/f"card{shift}.toml", tmp_path/f"point{shift}"
     root.mkdir()
     request = dict(schema="qcl-modular-input/v1", base="base/equilibrium.toml", shift=shift, model=model)
     card.write_bytes(_toml(request))
     versions = dict(tree_verified=True, core_revision="1"*40, core_git_tree_sha1="2"*40, julia="1.13.4",
                     runner=dict(uuid="5a147728-d76f-4a23-a474-c91379216907", version="0.1.0"))
-    values, metrics = _matrices(axes, shift)
+    values, metrics = _matrices(axes, shift, passport)
     records = {}
     for name, value in values.items():
         raw = value.astype("<c16" if np.iscomplexobj(value) else "<f8").tobytes(order="F")
@@ -221,7 +222,7 @@ def test_model_ladder():
     assert last["covariance"] == "full" and last["groups"] == "all_rings"
     with pytest.raises(ValueError, match="model id"):
         _model("M11")
-    for basis in ("wannier_5", "wannier_8", "bdd_coordinates"):
+    for basis in ("wannier_5", "wannier_8", "wannier_11", "wannier_14", "wannier_17", "bdd_coordinates"):
         assert _model("E0", basis) == dict(_model("E0"), representation=basis)
         with pytest.raises(ValueError, match="control representation"):
             _model("M1", basis)

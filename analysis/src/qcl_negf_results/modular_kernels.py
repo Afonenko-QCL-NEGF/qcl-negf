@@ -9,7 +9,7 @@ import numpy as np
 from .equilibrium import _CHANNELS, _require, _same
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
-from .modular_models import S_IDS
+from .modular_models import PROFILE_IDS, group_count, model as profile
 from .modular_offgrid import offgrid_factor
 from .modular_resolved_la import resolved_la, resolved_shifts
 
@@ -29,14 +29,7 @@ class Kernel:
 
 
 def _groups(model, name, nk):
-    if name == "alloy":
-        count = 1
-    elif model["groups"] == "all_rings" or (name == "impurity" and model["groups"] == "impurity_rings"):
-        count = nk
-    elif name == "LO" and model["groups"] == "two_lo_one_elsewhere":
-        count = 2
-    else:
-        count = 1
+    count = group_count(model, name, nk)
     # Граница a-го блока в Solver равна floor(a*nk/count).
     return [(k*count+nk-1)//nk for k in range(1, nk+1)], count*(count+1)//2
 
@@ -103,10 +96,10 @@ def read_kernels(root, t, *, inherited=False):
             expected.add(name+"_probes.bin")
         dims = [nz, width] if probes is None else [1, 1]
         covariance = _file(directory, name+"_covariance", row["covariance"], [*dims, len(shifts), pairs])
-        if model.get("id") in S_IDS:
-            grouping = "impurity_rings" if model["id"] == "S3IIPairs" else "one_per_channel"
+        if model.get("id") in PROFILE_IDS:
+            grouping = profile(model["id"])["groups"]
             _require(model["groups"] == grouping and model["covariance"] == "D"
-                     and np.min(covariance) >= 0., "modular S diagonal covariance "+name)
+                     and np.min(covariance) >= 0., "modular "+model["id"][0]+" diagonal covariance "+name)
         expected.add(name+"_covariance.bin")
         kernels[name] = Kernel(group, shifts, row["emission"], row["absorption"], covariance, probes)
     _require(expected == {p.name for p in directory.iterdir()}, "modular kernel file set")

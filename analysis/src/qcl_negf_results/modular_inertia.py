@@ -9,6 +9,7 @@ import numpy as np
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .modular_green import _sigma
+from .modular_models import representation_modes
 from .modular_radial_green import _geometry
 
 _REASONS = {"ok", "ambiguous", "noncausal", "slope", "nonfinite", "rank"}
@@ -27,7 +28,7 @@ def _layout(t, files, rings):
              and 0. < a["step"] < math.inf and t["voltage"] == shift*a["step"]
              and len(a["en"]) == ne and op["periods"] == t["configuration"]["bdd_periods"],
              "modular inertia dimensions")
-    modes = {"bdd_coordinates": 0, "wannier_5": 5, "wannier_8": 8}[t["model"]["representation"]]
+    modes = representation_modes(t["model"]["representation"])
     d = abs(shift) or ne
     pad = (periods//2)*abs(shift) if op["dispersion"] == "causal" else 0
     _require(modes <= nz and (modes or identical(op["tails"], 0))

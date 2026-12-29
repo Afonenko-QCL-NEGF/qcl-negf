@@ -10,7 +10,7 @@ const S = EquilibriumModularSTests
         out = joinpath(root,"unused")
         # Один базовый паспорт по-разному используется в E, M и S.
         for id in ("E0", ("M"*string(i) for i in 1:10)..., S.IDS...,
-                   "S3IIAngle","S3IIArea","S3IIPairs")
+                   "S3IIAngle","S3IIArea","S3IIPairs","M6IIAngle","M6IIArea","M6IIPairs")
             req = R._modular_request(S.card(root,"input",id;seed_factor=.4))
             t = Dict{String,Any}("shift"=>0)
             R._modular_route!(t,req,nothing)
@@ -25,6 +25,34 @@ const S = EquilibriumModularSTests
         @test plan["configuration"]["acoustic_model"]=="inelastic"
         @test plan["execution_route"]["la"]=="elastic_cutoff"
         @test plan["execution_route"]["seed_meV"]==.2
+        layout = plan["discretization"]
+        @test layout["coordinates"]==layout["states_per_period"]==9
+        @test layout["wannier_modes"]==layout["bloch_phases"]==0
+        @test layout["acoustic"]["model"]=="elastic_cutoff"
+        @test layout["impurity"]["rule"]=="off"
+        @test layout["groups"]["LO"]==[1,1]
+        layers = layout["layers"]
+        @test layers["face_indices_zero_based"] == [0; cumsum(layout["cells"])]
+        @test layers["widths_nm"] == diff(layers["faces_nm"])
+        @test maximum(abs,layers["faces_nm"] .- plan["passport"]["required_faces_nm"]) <= layers["tolerance_nm"]
+        @test isnothing(R._modular_check_discretization(plan))
+        for edit in (x->x["discretization"]["wannier_modes"]=2,
+                     x->x["discretization"]["layers"]["widths_nm"][1]+=1e-5,
+                     x->x["passport"]["faces_nm"][1+layers["face_indices_zero_based"][2]]+=1e-5,
+                     x->x["discretization"]["groups"]["LO"][2]=2,
+                     x->x["execution_route"]["representation"]="wannier_5",
+                     x->x["execution_route"]["groups"]="all_rings",
+                     x->x["execution_route"]["free"]=2,
+                     x->x["execution_route"]["free"]=true,
+                     x->x["execution_route"]["phase_la"]="aligned",
+                     x->x["request"]["free"]=1.0,
+                     x->delete!(x["execution_route"],"free"),
+                     x->delete!(x,"discretization"),
+                     x->x["execution_route"]["discretization_version"]=true)
+            bad = deepcopy(plan)
+            edit(bad)
+            @test_throws ArgumentError R._modular_check_discretization(bad)
+        end
         req = R._modular_request(S.card(root,"next","M3";seed_factor=.7))
         child = Dict{String,Any}("restart_mode"=>"fresh","shift"=>0)
         @test_throws "seed_factor" R._modular_route!(child,req,plan)
@@ -45,11 +73,38 @@ const S = EquilibriumModularSTests
         a = R.run_modular_phases(direct,out;nodes,weights,degree=7,transfer=:mean,grouped_free_la=true,check=true)
         b = R.run_modular_phase_card(explicit,out;check=true)
         @test a["execution_route"]==b["execution_route"]
+        @test a["discretization"]==b["discretization"]
+        @test a["discretization"]["fixed_phase_nodes"]==2
+        @test a["discretization"]["acoustic"]["phase"]=="aligned"
         @test a["execution_route"]["free_transfer"]=="mean"
         @test a["execution_route"]["accelerator"]=="diagonal"
         @test a["execution_route"]["history"]==2
         @test a["execution_route"]["charge_method"]=="legacy"
         @test a["execution_route"]["steps"]==4 && a["execution_route"]["free"]==2
+        @test isnothing(R._modular_check_discretization(a))
+        @test isnothing(R._modular_check_discretization(b))
+        for edit in (x->x["execution_route"]["phase_la"]="overlap",
+                     x->x["request"]["phase_rule"]["phase_la"]="overlap",
+                     x->x["operator"]["rule"]["phase_la"]="overlap_v1",
+                     x->delete!(x["execution_route"],"phase_la"),
+                     x->delete!(x["request"],"phase_rule"),
+                     x->x["request"]["free"]=1,
+                     x->x["execution_route"]["free"]=1)
+            bad = deepcopy(b)
+            edit(bad)
+            @test_throws ArgumentError R._modular_check_discretization(bad)
+        end
+        ov = S.card(root,"overlap","S1";shift=1,save_free=true,offgrid=3,la_sampling="resolved")
+        c = R.run_modular_phases(ov,out;nodes,weights,phase_la=:overlap,transfer=:resolved,check=true)
+        @test isnothing(R._modular_check_discretization(c))
+        for edit in (x->x["execution_route"]["phase_la"]="aligned",
+                     x->x["operator"]["rule"]["phase_la"]="overlap_v2",
+                     x->x["operator"]["rule"]["phase_la_plan"]["count"]=1,
+                     x->delete!(x["operator"]["rule"],"variant_id"))
+            bad = deepcopy(c)
+            edit(bad)
+            @test_throws ArgumentError R._modular_check_discretization(bad)
+        end
         @test_throws ArgumentError R._modular_cli([direct,out,"--from","history","--check","true"])
         @test_throws ArgumentError R._modular_phases_cli([explicit,out,"--restart","absent",
             "--sha256","0"^64,"--from","history","--check","true"])

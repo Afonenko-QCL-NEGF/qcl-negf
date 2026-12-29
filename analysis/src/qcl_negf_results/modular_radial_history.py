@@ -6,6 +6,7 @@ import math
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .modular_cell_history import _agree
+from .modular_models import representation_modes
 
 _DEFAULTS = dict(radial_order=8, radial_nodes=256, radial_rank=256)
 _OPTIONS = {"radial_rule", "radial_inertia", *_DEFAULTS}
@@ -72,7 +73,7 @@ def _plan(t, opts):
     p, a = t["plan"], t["axes"]
     z, e, k = a["nz"], a["ne"], a["nk"]
     periods, shift = t["configuration"]["bdd_periods"], t["shift"]
-    modes = {"bdd_coordinates": 0, "wannier_5": 5, "wannier_8": 8}[t["model"]["representation"]]
+    modes = representation_modes(t["model"]["representation"])
     _require(all(_integer(n, 2) for n in (z, e, k)) and _integer(periods, 3) and periods % 2 == 1
              and _integer(shift, 1-e, e-1) and modes <= z and identical(t["operator"]["periods"], periods),
              "modular radial dimensions")

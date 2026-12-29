@@ -7,7 +7,7 @@ import math
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
-from .modular_models import kernel_scratch
+from .modular_models import kernel_pairs, kernel_scratch
 from .modular_resolved_la import resolved_cost
 
 EXTREMA = {"high_min", "high_max", "union_min", "union_max"}
@@ -95,11 +95,10 @@ def _base_cost(t):
         kernels = t["inherited_kernels"]
         expected = {"acoustic": 1}
         if t["model"]["lo"] != "off":
-            expected["LO"] = 3 if t["model"]["groups"] == "two_lo_one_elsewhere" else 1
+            expected["LO"] = kernel_pairs(t["model"], "LO", k)
         for channel in ("impurity", "alloy", "IFR"):
             if t["model"][channel.lower()]:
-                expected[channel] = k*(k+1)//2 if (
-                    channel == "impurity" and t["model"]["groups"] == "impurity_rings") else 1
+                expected[channel] = kernel_pairs(t["model"], channel, k)
         shells = t["passport"]["acoustic"]["shifts"]+1
         _require(kernels.keys() == t["kernel_witness"].keys() == expected.keys()
                  and all(identical(kernels[name]["covariance"]["shape"],

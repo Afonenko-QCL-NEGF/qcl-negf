@@ -13,11 +13,11 @@ from .equilibrium import _E, _HBAR, _KB, _measure, _require, _same
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_matsubara import _poisson
-from .modular import _base_inputs, _check_execution_route
+from .modular import _base_inputs, _check_discretization_sources, _check_execution_route
 from .modular_history import step_checks
 from .modular_phase_products import continuity, ring_rates, split_power, transferred_pair
 from .modular_kernels import Kernel, _groups
-from .modular_models import request_model
+from .modular_models import DIAGONAL_BDD_IDS, II_IDS, request_model
 from .modular_phase_continuous import continuous_sigma, degree_of
 from .modular_phase_balance import check_phase_audit, phase_collision, phase_transport
 from .modular_phase_charge import charge_parent, charge_report, charge_usage
@@ -163,7 +163,7 @@ def _rule(t):
              "phase subdivision")
     _same(a["step"], step/s, "phase spacing")
     _same(a["wk"], wk, "phase radial weights")
-    _same(a["faces_nm"], faces, "phase faces", atol=16*np.spacing(faces[-1]))
+    _same(a["faces_nm"], faces, "phase faces", rtol=0., atol=16*np.finfo(float).eps*faces[-1])
     p = t["passport"]
     en = np.asarray(p["energy_meV"])/(1.e3*p["E0_eV"])
     grid = (en[:, None] + (np.arange(s)-s//2)*step/s).ravel()
@@ -209,7 +209,8 @@ def _kernels(root, t):
     s = r.get("offgrid", 1)
     m = request_model(r)
     count = _overlap_count(t)
-    _require(m == t["model"] and m["covariance"] == "D" and m["representation"] == "bdd_coordinates",
+    _require(identical(m, t["model"]) and m["id"] in DIAGONAL_BDD_IDS
+             and m["covariance"] == "D" and m["representation"] == "bdd_coordinates",
              "phase model")
     active = {"LO": m["lo"] != "off", "acoustic": True, "impurity": m["impurity"], "IFR": m["ifr"], "alloy": m["alloy"]}
     _require(set(t["kernel_witness"]) == {k for k, v in active.items() if v}, "phase channels")
@@ -228,7 +229,7 @@ def _kernels(root, t):
         else:
             shifts, em, ab = [0], [.5], [.5]
         witness = shifts if name == "acoustic" else [count*j for j in shifts]
-        _require(row["group"] == group and row["shifts"] == witness, "phase shifts")
+        _require(identical(row["group"], group) and identical(row["shifts"], witness), "phase shifts")
         _same(row["emission"], em, "phase emission")
         _same(row["absorption"], ab, "phase absorption")
         c = _array(root/"kernels", name+"_covariance", row["covariance"], "little")
@@ -764,13 +765,14 @@ def _replay_source(t, i, ref):
              t["replay"][i-1] == dict(summary_sha256=digest, step=j) and
              _digest(summary) == digest, "phase replay digest")
     old = tomllib.loads(summary.read_text())
+    _check_discretization_sources(t, old)
     charge_parent(t, old, reference=True)
     _require(old["schema"] == "qcl-modular-phases/v1" and old["process"] == "completed"
              and old["diagnostic_only"] and old["physical_validation"] == "pending"
              and 1 <= j <= len(old["checks"]), "phase replay reference")
     for key in ("operator", "versions", "model", "configuration", "base_sha256", "measure",
                 "axes", "passport", "kernel_witness", "source_identity", "shift", "mu", "units"):
-        _require(old[key] == t[key], "phase replay "+key)
+        _require(identical(old[key], t[key]), "phase replay "+key)
     step = root/f"step_{j}"
     _require(step.is_dir() and not step.is_symlink() and old["checks"][j-1]["files"] ==
              t["checks"][i-1]["files"], "phase replay arrays")
@@ -811,6 +813,10 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
     _check_execution_route(t, old)
     _base_inputs(card, t, t["request"])
     rule, terms = _rule(t), _kernels(root, t)
+    if t["model"]["id"] in II_IDS:
+        from .modular_impurity import impurity_coefficients
+
+        impurity = impurity_coefficients(t, terms["impurity"])
     la = terms.get("acoustic")
     use_band = (convolve_la and la is not None and len(set(la.group)) == 1 and len(la.shifts) >= 3)
     a = t["axes"]
@@ -885,6 +891,8 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
                 "physical_validation": "pending", "full_mass_verified": False}
     if "charge_method" in t:
         report["charge"] = charge_report(t, measurements)
+    if t["model"]["id"] in II_IDS:
+        report["impurity_coefficients"] = impurity
     if "charge_origin" in t:
         report["charge_origin"] = t["charge_origin"]
     if series is not None:

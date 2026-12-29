@@ -113,7 +113,7 @@ end
         mv(small_card(root;settings=cfg),joinpath(root,"base.toml"))
         unused = joinpath(root,"unused")
         check(c,dir=nothing) = R.run_modular(c,unused;restart=dir,check=true)
-        for bad in (0,-1,true,false,4096.0,"8192",[4096])
+        for bad in (0,-1,true,false,4096.0,"8192",[4096],Int128(typemax(Int))+1)
             @test_throws ArgumentError check(card(root,"bad",bad))
         end
         for bad in ((;cell_rule="fejer2",cell_support=nothing),
@@ -187,6 +187,11 @@ end
         @test again["previous_sha256"]==digest(joinpath(d,"summary.toml"))
         @test again["mode_files"]==full["mode_files"] && again["cell_files"]==full["cell_files"]
         @test again["checks"]==full["checks"]
+        large_limit = card(root,"maxlimit",typemax(Int))
+        large_dir = joinpath(root,"max_output")
+        R.run_modular(large_limit,large_dir)
+        @test check(large_limit,large_dir)["process"]=="checked"
+        @test_throws ArgumentError check(large,large_dir)
         for key in ("request","iteration","operator")
             reject(confirm,d,full) do u
                 u[key][LIMIT] = 8193

@@ -5,6 +5,7 @@ import numpy as np
 
 from .equilibrium import _EPS, _require
 from .equilibrium_bdd_checkpoint import identical
+from .modular_models import representation_modes
 
 
 def _padding(ne, periods, stride):
@@ -146,7 +147,7 @@ def validate_field_input(t, files):
     hi = lo+ne*step
     _require(-math.inf < lo < en[0] < en[-1] < hi < math.inf, "modular field mass edges")
     p, phases, tails = op["periods"], op["phases"], op["tails"]
-    modes = {"bdd_coordinates": 0, "wannier_5": 5, "wannier_8": 8}.get(t["model"]["representation"])
+    modes = representation_modes(t["model"]["representation"])
     _require(type(modes) is int and modes <= nz and type(p) is int and p >= 3 and p % 2 == 1
              and identical(p, t["configuration"]["bdd_periods"]) and op["quadrature"] == "centres"
              and op["dispersion"] == req.get("dispersion", "causal") == "causal"

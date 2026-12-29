@@ -143,6 +143,23 @@ function _phase_admission(request,output,nodes,weights,transfer,degree;real_hist
     return admission,t
 end
 
+# У overlap шаг в ядре меньше шага оси сохранённых состояний. Контроль
+# родителя использует новый план, но допускает переход из нуля в поле.
+function _phase_check_kernels(record,t)
+    model = _modular_model(record["request"])
+    p = t["plan"]
+    _modular_pair_identical(record["model"],_equilibrium_plain(model)) &&
+        all(k->record["plan"][k]===p[k],("nz","nk","ne","modes","periods","step")) &&
+        get(record["request"],"offgrid",1)===get(t["operator"],"offgrid",1) ||
+        throw(ArgumentError("changed phase model or grid"))
+    overlap = get(t["operator"]["rule"],"phase_la_plan",nothing)
+    count = isnothing(overlap) ? 1 : overlap["count"]
+    shifts = !isnothing(overlap) ? overlap["shifts"] :
+        haskey(p,"la_sampling") ? p["la_sampling"]["fine_shifts"] : nothing
+    _modular_check_profile_kernels(record,record["kernel_witness"],model,p["nz"],p["nk"],p["ne"];
+        la_shifts=shifts,phase_count=count)
+end
+
 function _phase_parent(restart,t,from;reference=false)
     root,digest = restart
     summary = joinpath(root,"summary.toml")
@@ -160,6 +177,8 @@ function _phase_parent(restart,t,from;reference=false)
         old["mu"] isa Float64 && isfinite(old["mu"]) ||
         throw(ArgumentError("incompatible phase restart"))
     parent = (;root,summary,old,from,digest)
+    _phase_check_kernels(old,t)
+    _modular_check_discretization(old)
     _modular_check_usage(old)
     _phase_charge_parent!(t,old;reference)
     for key in ("n","p","U")
@@ -412,7 +431,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         isnothing(exchange) || (from===:used && !iszero(t["shift"]) &&
             exchange isa Float64 && 0<exchange<1 && !haskey(parent.old,"exchange")) ||
             throw(ArgumentError("exchange requires an unmodified field input"))
-        _modular_route!(t,request,isnothing(parent) ? nothing : parent.old;exchange)
+        _modular_route!(t,request,isnothing(parent) ? nothing : parent.old;exchange,phase_la)
         _modular_unchanged(request,t,parent)
         check && return t
         (;p,n,s,g,profiles) = point
@@ -433,6 +452,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
             nothing
         end
         t["kernel_witness"] = _modular_kernel_witness(output,isnothing(overlap) ? q.op : overlap.op)
+        _phase_check_kernels(t,t)
         state = if isnothing(parent)
             seed = LinkedCore.linked_modular_seed(q;width=request.width_meV/(1000s.E₀_eV))
             LinkedCore.linked_modular_phase_state(q,seed,nodes,weights;degree)

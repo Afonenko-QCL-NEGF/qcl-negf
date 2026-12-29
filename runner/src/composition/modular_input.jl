@@ -13,9 +13,8 @@ function _modular_model(r)
     orders = (;)
     for k in ("impurity_angular_order","impurity_pair_order")
         haskey(r,k) || continue
-        r[k] isa Int && (k=="impurity_angular_order" ? r["model"]=="S3IIAngle" :
-            r["model"] in ("S3IIArea","S3IIPairs")) ||
-            throw(ArgumentError("unexpected modular $k for $(r["model"])"))
+        # Допустимые сочетания имени модели, порядка и меры задаёт Solver.
+        r[k] isa Int || throw(ArgumentError("expected an integer for $k"))
         orders = (;orders...,Symbol(k)=>r[k])
     end
     return LinkedCore.linked_modular_model(r["model"];representation=rep,orders...)
@@ -37,6 +36,13 @@ function _modular_group_options(r,model,backend,dispersion,accelerator,prepare,q
         get(r,"offset",false)===false && get(r,"mass_order",0)===0 ||
         throw(ArgumentError("group_start requires the paired causal BDD field step of M3…M8 or S0…S5 on the original rings"))
     return (;a,b,sign,fraction=Float64(f))
+end
+
+# TOML в Julia может вернуть Int128 даже для typemax(Int).
+function _modular_candidate_limit(value)
+    value isa Signed && 0 < value <= typemax(Int) ||
+        throw(ArgumentError("cell_candidate_limit must be a positive machine integer"))
+    return Int(value)
 end
 
 function _modular_request(card;phase_card=false)
@@ -81,8 +87,8 @@ function _modular_request(card;phase_card=false)
     cell_level,guard_order = get(r,"cell_level",4),get(r,"guard_order",8)
     cell_rule = Symbol(get(r,"cell_rule","fejer2"))
     if haskey(r,"cell_candidate_limit")
-        limit = r["cell_candidate_limit"]
-        limit isa Int && limit>0 && quadrature===:adaptive && cell_rule===:resonance &&
+        r["cell_candidate_limit"] = _modular_candidate_limit(r["cell_candidate_limit"])
+        quadrature===:adaptive && cell_rule===:resonance &&
             get(r,"cell_moments",false)===true ||
             throw(ArgumentError("cell_candidate_limit requires a positive integer, adaptive resonance and cell moments"))
     end
@@ -194,7 +200,7 @@ end
 
 # Физический паспорт и настройки старого итератора сохраняются в configuration.
 # В execution_route видны выбор модульного Solver и происхождение старта.
-function _modular_route!(t,request,old;exchange=nothing)
+function _modular_route!(t,request,old;exchange=nothing,phase_la=nothing)
     (;r,model,options,iteration) = request
     phase = haskey(t,"phase_budget")
     factor = Float64(get(r,"seed_factor",1.))
@@ -215,13 +221,18 @@ function _modular_route!(t,request,old;exchange=nothing)
         accelerator=phase ? :diagonal : get(iteration,:accelerator,:none)))
     if phase
         rule = t["operator"]["rule"]
-        route["phase_la"] = haskey(rule,"phase_la") ? "overlap" : "aligned"
+        route["phase_la"] = String(phase_la)
         route["free_transfer"] = rule["transfer"]
         route["flux_steps"] = get(t,"flux_steps",0)
         iteration.prepare===:transfer && (route["charge_method"]=get(t,"charge_method","legacy"))
         isnothing(exchange) || (route["exchange_fraction"]=exchange)
     end
     t["execution_route"] = route
+    if haskey(t,"plan")
+        route["discretization_version"] = 1
+        _modular_route_matches(t,route) || throw(ArgumentError("inconsistent modular execution route"))
+        t["discretization"] = _modular_discretization(t,model)
+    end
     return nothing
 end
 

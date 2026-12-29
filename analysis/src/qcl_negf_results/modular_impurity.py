@@ -8,6 +8,7 @@ import numpy as np
 from .equilibrium import _E, _EPS, _EPS0, _require, _same
 from .equilibrium_annular import _overlap, annular_faces, annular_transfer
 from .equilibrium_matsubara_sources import _impurity_angles
+from .modular_models import PAIR_IDS
 
 
 def _pair_rule(faces, i, j, gauss):
@@ -108,20 +109,25 @@ def _exchange(t, files, kernel):
     return dict(pairs=rows, net_out_A_cm2=(-net).tolist(), sum_A_cm2=math.fsum(net))
 
 
-def impurity_report(t, files, kernel):
-    """Проверка каждой сохранённой вершины. Для одной группы проверяется свёртка пар."""
+def impurity_coefficients(t, kernel):
+    """Сверить каждую вершину или свёртку пар также на фазовом маршруте."""
     model = t["model"]
     c, weights, disk = _coefficients(t["passport"], model)
-    expected = c if model["id"] == "S3IIPairs" else (c @ weights)[:, None]
+    paired = model["id"] in PAIR_IDS
+    expected = c if paired else (c @ weights)[:, None]
     actual = kernel.covariance[:, 0, 0, :]
     # Знак и форма проверяются при чтении файлов. Допуск здесь относится
     # к двум вычислениям коэффициента с разными способами интегрирования хорд.
     _same(actual, expected, "modular II covariance", rtol=2.e-9)
-    grouped = actual @ weights if model["id"] == "S3IIPairs" else actual[:, 0]
+    grouped = actual @ weights if paired else actual[:, 0]
     tiny = np.finfo(float).tiny
     result = dict(status="checked", grouped=grouped.tolist(),
-                  coefficient_relative=float(np.max(abs(actual-expected)/np.maximum(expected, tiny))),
-                  **_exchange(t, files, kernel))
+                  coefficient_relative=float(np.max(abs(actual-expected)/np.maximum(expected, tiny))))
     if disk is not None:
         result.update(disk=disk.tolist(), disk_relative=float(np.max(abs(grouped-disk)/np.maximum(disk, tiny))))
     return result
+
+
+def impurity_report(t, files, kernel):
+    """На полной координатной записи дополнительно восстановить обмен по L и P."""
+    return dict(impurity_coefficients(t, kernel), **_exchange(t, files, kernel))

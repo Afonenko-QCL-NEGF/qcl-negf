@@ -3,6 +3,7 @@ include("modular_direct_newton.jl")
 include("modular_anderson.jl")
 include("modular_history_window.jl")
 include("modular_profile.jl")
+include("modular_discretization.jl")
 include("modular_usage.jl")
 include("modular_checkpoint.jl")
 include("modular_witness.jl")
@@ -189,8 +190,14 @@ end
 
 Проверить или выполнить диагностическую точку E0, M1…M10 либо S0…S5. Карточка
 задаёт путь к физическому входу, модель и целый сдвиг на решётке энергий.
-В S основное представление `bdd_coordinates`, у S0…S3 также доступны
-`wannier_5` и `wannier_8`. При одном радиальном блоке в каждом канале
+В S основное представление `bdd_coordinates`. В E0 и S0…S3 доступны
+`wannier_5`, `wannier_8`, `wannier_11`, `wannier_14` и `wannier_17`.
+Ранг проекции не может превышать число координатных ячеек периода.
+Для S3 и M6 суффикс `IIAngle` разрешает `impurity_angular_order`,
+а `IIArea` и `IIPairs` — `impurity_pair_order` для интеграла по площадям.
+В `IIPairs` сохраняются пары всех колец примеси. Во всех трёх вариантах
+у LO сохраняется одна группа в S3 и две в M6.
+При одном радиальном блоке в каждом канале
 электронная сетка сохраняется, обе свежие инжекции общие по выходному кольцу.
 Для повтора последнего свободного шага выберите его вход `from=:used`,
 для продолжения — пересобранную пару и потенциал `from=:fresh`.

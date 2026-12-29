@@ -64,7 +64,10 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la=not
     charge_method = option(c,"charge_method",charge_method,"legacy")
     balance_flux = option(c,"balance_flux",balance_flux,true)
     points = isnothing(points) ? c["points"] : collect(points)
-    allowed = preview === true ? ("S3","S4","S5","M6","M7","M8","S3IIArea","S3IIPairs") : ("S3","M6")
+    # Обе меры v1 используют координатную БДД. Ранги Ванье выбирают
+    # в обычной карточке modular. Для уточнённой меры есть два профиля.
+    allowed = preview === true ? ("S3","S4","S5","M6","M7","M8",
+        "S3IIAngle","S3IIArea","S3IIPairs","M6IIAngle","M6IIArea","M6IIPairs") : ("S3","M6")
     isnothing(preview_midpoints) || (preview===true && preview_midpoints isa Int &&
         preview_midpoints in (2,3,4)) || throw(ArgumentError("expected 2, 3 or 4 preview midpoints"))
     !isempty(models) && allunique(models) && all(id->id in allowed,models) &&

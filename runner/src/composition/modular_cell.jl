@@ -329,10 +329,10 @@ function _modular_check_cell_records(directory,t)
     support = haskey(op,"cell_support")
     policy = get(op,"cell_support","none")
     specified = haskey(op,"cell_candidate_limit")
-    limit = get(op,"cell_candidate_limit",4096)
-    limit isa Int && limit>0 && (!specified || rule=="resonance" && cell_moments) &&
+    limit = _modular_candidate_limit(get(op,"cell_candidate_limit",4096))
+    (!specified || rule=="resonance" && cell_moments) &&
         all(r->haskey(r,"cell_candidate_limit")==specified &&
-            get(r,"cell_candidate_limit",4096)===limit,(it,req)) ||
+            _modular_candidate_limit(get(r,"cell_candidate_limit",4096))===limit,(it,req)) ||
         throw(ArgumentError("inconsistent modular cell candidate limit"))
     all(r->haskey(r,"cell_support")==support &&
         (!support || r["cell_support"]==policy && policy in ("audit","refine")),(op,it,req)) &&

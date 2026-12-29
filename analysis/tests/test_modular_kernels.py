@@ -116,7 +116,7 @@ def _refresh(t, files):
     t["checks"][-1].update(metrics=m, failures=solver_failures(m, t["shift"]))
 
 
-def _sample(tmp_path, model="M10", shift=1, *, amplitude=False, check=True, previous=None, nz=None):
+def _sample(tmp_path, model="M10", shift=1, *, amplitude=False, check=True, previous=None, nz=None, kernel=_kernel):
     if nz is None:
         nz = 5 if model == "E0" else 3
     card, root = _point(tmp_path, shift, previous, model=model, nz=nz)
@@ -132,7 +132,7 @@ def _sample(tmp_path, model="M10", shift=1, *, amplitude=False, check=True, prev
     names = ["acoustic"] if t["model"]["lo"] == "off" else ["LO", "acoustic"]
     names += [k for k in ("impurity", "IFR", "alloy") if t["model"][k.lower()]]
     for name in names:
-        meta, C, probes = _kernel(root, t, name, amplitude)
+        meta, C, probes = kernel(root, t, name, amplitude)
         n, p, direct = _explicit(t, files["L"], files["P"], meta, C, probes)
         files["fresh_n"] += n
         files["fresh_p"] += p

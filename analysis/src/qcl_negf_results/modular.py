@@ -19,6 +19,7 @@ from .equilibrium_matsubara import _bdd
 from .modular_authors import author_chain
 from .modular_cell_panels import candidate_option
 from .modular_cells import verify_cells
+from .modular_discretization import verify_discretization
 from .modular_radial import verify_radial
 from .modular_offgrid import offgrid_axis, offgrid_factor
 from .modular_offgrid_replay import offgrid_replay
@@ -30,7 +31,9 @@ from .modular_phase_transfer import verify_phase_transfer
 from .modular_history import history
 from .modular_history_window import verify_history_window, verify_history_link
 from .modular_kernels import read_kernels
-from .modular_models import II_IDS, S_IDS, model as _model, request_model, verify_s_record
+from .modular_models import (
+    II_IDS, PAIR_IDS, PROFILE_IDS, S_IDS, model as _model, representation_modes, request_model, verify_profile_record,
+)
 from .modular_newton_score import verify_direct_input
 from .modular_observables import metric_header, projector, replay
 from .modular_scatter import scatter
@@ -53,9 +56,9 @@ def _summary(root):
     _require(t["schema"] == "qcl-modular/v1" and t["process"] == "completed" and t["diagnostic_only"] is True
              and t["physical_validation"] == "pending" and t.get("mode_endian", "little") == "little",
              "modular process or format")
-    if t["model"]["id"] in S_IDS:
-        verify_s_record(t)
-        _require(not resolved_la(t) or paired_la(t), "modular S LA pair version")
+    if t["model"]["id"] in PROFILE_IDS:
+        verify_profile_record(t)
+        _require(not resolved_la(t) or paired_la(t), "modular "+t["model"]["id"]+" LA pair version")
     elapsed, memory = t.get("elapsed_seconds", 0.), t.get("maxrss_bytes", 0)
     _require(type(elapsed) in (float, int) and math.isfinite(elapsed) and elapsed >= 0
              and type(memory) is int and memory >= 0, "modular resource counters")
@@ -107,30 +110,73 @@ def _inputs(card, t):
     return _base_inputs(card, t, request)
 
 
+def _check_discretization_sources(t, old):
+    """Сверить точку с родителем рестарта или с источником конкретного шага повтора."""
+    # Архивные карты без версии читаются на прежних условиях. Если хотя бы
+    # один конец перехода содержит новый паспорт, он обязателен на обоих.
+    records = (t,) if old is None else (t, old)
+    declared = any("discretization" in row or "discretization_version" in row.get("execution_route", {})
+                   for row in records)
+    if not declared:
+        for row in records:
+            req, spec = row.get("request", {}), row.get("model", {})
+            rep = req.get("representation", spec.get("representation", "bdd_coordinates"))
+            _require(req.get("model", spec.get("id")) not in II_IDS - S_IDS and representation_modes(rep) < 11,
+                     "missing modular discretization")
+    else:
+        for row in records:
+            verify_discretization(row)
+    if declared and old is not None:
+        # Источник шага может быть продолжением третьей точки. В этом
+        # случае известен унаследованный множитель, но не сводка её старта.
+        started = "restart_mode" in old
+        _require(started == ("previous_sha256" in old), "modular parent execution route")
+        factor = old["execution_route"].get("origin_seed_factor") if started else None
+        _check_route_fields(old, started, factor, declared, "modular parent execution route")
+    elif old is not None and "execution_route" in old:
+        req, route = old["request"], old["execution_route"]
+        model = request_model(req)
+        expected = dict(model=model["id"], representation=model["representation"], groups=model["groups"],
+                        periods=old["configuration"]["bdd_periods"], la=model["la"],
+                        shift=req["shift"]*req.get("offgrid", 1))
+        _require(identical(old.get("model", model), model)
+                 and all(identical(route.get(key), value) for key, value in expected.items()),
+                 "modular parent execution route")
+    return declared
+
+
 def _check_execution_route(t, old=None):
     """Отделить исходную карточку БДД от настроек фактического запуска."""
+    declared = _check_discretization_sources(t, old)
     if "execution_route" not in t:
         # У серий с подписанной ролью описание маршрута обязательно.
         _require("series_stage" not in t.get("request", {}), "missing modular execution route")
         return
+    inherited = None
+    if old is not None:
+        inherited = old.get("execution_route", {}).get("origin_seed_factor",
+                                                       float(old["request"].get("seed_factor", 1.)))
+    _check_route_fields(t, old is not None, inherited, declared, "modular execution route")
+
+
+def _check_route_fields(t, restarted, inherited, declared, label):
+    """Восстановить весь маршрут как для собственного расчёта, так и для внешнего источника."""
     r = t["request"]
     model = request_model(r)
     phase = t["operator"].get("quadrature") == "fixed_phases"
     factor = float(r.get("seed_factor", 1.))
-    if old is not None:
-        inherited = old.get("execution_route", {}).get("origin_seed_factor",
-                                                       float(old["request"].get("seed_factor", 1.)))
+    if restarted:
         _require("seed_factor" not in r or factor == inherited, "modular restart seed_factor")
         factor = inherited
     _require(type(factor) is float and math.isfinite(factor) and factor > 0, "modular seed factor")
-    route = dict(start=t["restart_mode"] if old is not None else "seed", origin_seed_factor=factor,
+    route = dict(start=t["restart_mode"] if restarted else "seed", origin_seed_factor=factor,
                  model=model["id"], representation=model["representation"], la=model["la"],
                  groups=model["groups"], periods=t["configuration"]["bdd_periods"],
                  shift=r["shift"]*r.get("offgrid", 1), prepare=r.get("prepare", "none"),
                  steps=r.get("steps", 0), free=r.get("free", 1), check_pairs=r.get("check_pairs", True),
                  history=r.get("history", 0) if r.get("steps", 0) else 0,
                  accelerator="diagonal" if phase else r.get("accelerator", "none"))
-    if old is None:
+    if not restarted:
         route["seed_meV"] = factor*t["configuration"]["seed_meV"]
     if phase:
         rule = t["operator"]["rule"]
@@ -140,7 +186,17 @@ def _check_execution_route(t, old=None):
             route["charge_method"] = t.get("charge_method", "legacy")
         if "exchange" in t:
             route["exchange_fraction"] = t["exchange"]["fraction"]
-    _require(identical(t["execution_route"], route), "modular execution route")
+    if declared:
+        route["discretization_version"] = 1
+        _require(type(r["shift"]) is int and identical(route["shift"], t.get("shift"))
+                 and identical(route["shift"], t["plan"].get("shift"))
+                 and identical(r.get("offgrid", 1), t["operator"].get("offgrid", 1))
+                 and identical(r.get("la_sampling"), t["operator"].get("la_sampling"))
+                 and all(identical(route[key], t.get("iteration", {}).get(key))
+                         for key in ("free", "steps", "prepare", "check_pairs"))
+                 and identical(route["free"], t["discretization"]["free_steps"])
+                 and (not phase or identical(route["free"], len(t["checks"]))), label)
+    _require(identical(t["execution_route"], route), label)
 
 
 def _base_inputs(card, t, request):
@@ -150,6 +206,8 @@ def _base_inputs(card, t, request):
     cfg = resolve_cells(cfg, t)
     _require(hashlib.sha256(data).hexdigest() == t["base_sha256"] and cfg["schema"] == "qcl-negf-equilibrium/v1"
              and identical(cfg, t["configuration"]), "modular base card or SHA-256")
+    _require(not {"bdd_kernel_groups", "bdd_kernel_reduced"}.intersection(cfg),
+             "modular kernel groups belong to the model profile")
     p = t["passport"]
     study = base.parent/cfg["study"]
     _digest(p["device_sha256"])
@@ -166,7 +224,7 @@ def _axes(t):
     nz, ne, nk = len(faces)-1, len(en), len(weights)
     _require(all(identical(a[k], n) for k, n in (("nz", nz), ("ne", ne), ("nk", nk)))
              and nz >= 3 and nk >= 2 and ne > 1, "modular dimensions")
-    modes = {"wannier_5": 5, "wannier_8": 8, "bdd_coordinates": nz}[t["model"]["representation"]]
+    modes = representation_modes(t["model"]["representation"])
     _require(modes <= nz, "modular Wannier rank")
     ev, length = p["E0_eV"], p["L0_m"]
     factors = dict(step=step, kT=_KB*p["lattice_K"]/(_E*ev), spin=p["spin"], energy_scale_eV=ev,
@@ -198,13 +256,19 @@ def _arrays(root, t):
         _require(identical(record["shape"], list(shape)) and record["element"] == element,
                  "modular binary shape or type "+key)
         files[key] = _array(root, key, record, "little")
-    if t.get("model", {}).get("id") in S_IDS - {"S3IIPairs"}:
-        # Один и тот же результат свёртки для всех выходных колец, даже
-        # если вход, G, L и P зависят от k. Сравнить и знаки нулей.
-        for key in ("fresh_n", "fresh_p"):
-            first, others = files[key][..., :1], files[key][..., 1:]
-            _require(_same_bits(others, np.broadcast_to(first, others.shape)), "modular S rings "+key)
+    _fresh_rings(t.get("model", {}).get("id"), files, k)
     return files
+
+
+def _fresh_rings(name, files, nk):
+    """Проверить и знаки нулей. Для M6II с общей примесью остаются два блока LO."""
+    if name not in PROFILE_IDS or name in PAIR_IDS:
+        return
+    bounds = (0, nk) if name in S_IDS else (0, nk//2, nk)
+    for lo, hi in zip(bounds, bounds[1:]):
+        for key in ("fresh_n", "fresh_p"):
+            first, others = files[key][..., lo:lo+1], files[key][..., lo+1:hi]
+            _require(_same_bits(others, np.broadcast_to(first, others.shape)), f"modular {name[0]} rings "+key)
 
 
 def _saved_free(root, t, *, parent=False, kernels=None, green=False):
@@ -331,11 +395,11 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     parent_cell = verify_cells(prior, old, parent_files, parent_history.get("free", 1), _arrays, parent=True)
     verify_radial(prior, old, parent_files, parent_history.get("free", 1), _arrays)
     parent_kernels = read_kernels(prior, old) if "kernel_witness" in old else None
-    if old["model"]["id"] in S_IDS:
+    if old["model"]["id"] in PROFILE_IDS:
         from .modular_groups import verify_groups
 
         _require(verify_groups(old, parent_files, parent_kernels)["status"] == "checked",
-                 "modular S restart groups")
+                 "modular "+old["model"]["id"]+" restart groups")
     if resolved_la(t):
         _require(identical(old["inherited_kernels"], t["inherited_kernels"]),
                  "modular restart LA kernels")
@@ -421,7 +485,7 @@ def _read(card, root, prior, *, green=False, offset=False):
     restart = _restart(root, prior, t, files=files, kernels=kernels)
     earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
-    if t["model"]["id"] in S_IDS - {"S3IIPairs"}:
+    if t["model"]["id"] in S_IDS - PAIR_IDS:
         result["fresh_identical_by_ring"] = True
     if t["model"]["id"] in II_IDS:
         from .modular_impurity import impurity_report

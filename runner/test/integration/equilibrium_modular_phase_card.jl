@@ -147,6 +147,15 @@ function exercise(root;chains_only=false)
     @test only(repeat["replay"])["step"]==2
     saved = joinpath(dir("Z"),"summary.toml")
     intact = read(saved)
+    # Новый хеш подтверждает только файл. Проверяем и маршрут родителя.
+    for (key,value) in ("free"=>1,"phase_la"=>"overlap")
+        altered = TOML.parsefile(saved)
+        altered["execution_route"][key] = value
+        open(io->TOML.print(io,altered),saved,"w")
+        @test_throws "inconsistent modular discretization" R.run_modular_phase_card(replay,bad;
+            restart=parent("Z"),from=:used,replay=:last,check=true)
+        write(saved,intact)
+    end
     altered = TOML.parsefile(saved)
     altered["method_usage"]["free_steps"] += 1
     open(io->TOML.print(io,altered),saved,"w")

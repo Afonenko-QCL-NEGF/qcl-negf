@@ -55,15 +55,31 @@
 | Вход | Источник настроек | Рестарт |
 |---|---|---|
 | `modular`, `run_modular` | 14 карточек формата `qcl-modular-input/v1`. База поставляет устройство и сетку. Модель Solver задаёт активные каналы, представление и группы. Сверить [execution_route](../runner/src/composition/modular_input.jl) и счётчики `method_usage` | fresh, used или history. Смена исходной ширины через `seed_factor` несовместима с рестартом |
-| `modular-phases`, `run_modular_phase_card` | [Генератор 13](../runner/examples/13_v843_phase_inputs.jl), профиль, индекс и явная `phase_rule`. В `phases` записана граница цепи. Внутреннюю меру задают nodes и weights | fresh или used с SHA сводки. Повтор из used проверяет файлы последнего шага. Квитанция повтора не является новым состоянием |
+| `modular-phases`, `run_modular_phase_card` | [Генератор 13](../runner/examples/13_v843_phase_inputs.jl), профиль, индекс и явная `phase_rule`. Внутреннюю меру задают `nodes` и `weights`. На координатной БДД фазы Блоха не используются | fresh или used с SHA сводки. Повтор из used проверяет файлы последнего шага. Квитанция повтора не является новым состоянием |
 | `run_modular_phases` в Julia | Обычная модульная карточка и явные nodes, weights. Параметры API заданы в [фазовом пути](../runner/src/composition/modular_phase_run.jl). Степень Γ по умолчанию 0. Для серии v1 степень 7 | Проверяет исходную сетку, родителя и ссылки повтора. Это прямой контроль без индекса генератора |
 
 Для E0 и M1–M4 даже при `acoustic_model = "inelastic"` базовой карточки
 оператор использует `elastic_cutoff`. Для следующих моделей проверяем
 `inelastic_paired`. Точный выбор сохраняется в `execution_route.la`.
 Параметр переноса свободного шага и метод подготовки различны.
-См. [проверки 20 вариантов](../runner/test/integration/modular_execution_route.jl)
+См. [проверки 23 профилей](../runner/test/integration/modular_execution_route.jl)
 и [независимое чтение](../analysis/src/qcl_negf_results/modular.py).
+
+В плане и сводке сверять [`discretization`](modular.md#что-показывает-план)
+и `execution_route.discretization_version = 1`. Для E0 и S0–S3 в обычном
+`modular --check true` можно проверить `wannier_5`, `wannier_8`, `wannier_11`,
+`wannier_14` и `wannier_17`. [План](../runner/test/integration/equilibrium_modular_rank.jl)
+отклоняет ранг выше числа координат и рестарт с изменённым рангом.
+Опорные `reference_window.modes` и `reference_window.periods` отличаются
+по назначению от `wannier_modes` и `bdd_periods`.
+
+В фазовой серии V843 v1 уточнённая мера 6912 узлов на LO доступна
+только S3 и M6. В `preview=true` генератор допускает S3–S5, M6–M8
+и [контроли примеси](modular.md#раздельные-проверки-примеси-s3-и-m6-на-бдд)
+`IIAngle`, `IIArea` и `IIPairs` для S3 и M6. Сохранять отдельные нули
+и [проверять родителя каждой модели](../runner/test/integration/modular_phase_series.jl).
+Обзорная мера и `--check true` независимы. В первом случае меняются
+узлы, во втором случае Runner останавливается после проверки плана.
 
 В фазовой серии хранить `profile.toml`, `index.toml`, `expanded.toml`,
 относительные источники и карточки. В `index.settings` записаны
@@ -80,6 +96,7 @@
 | series.py → check_series.jl → batch.py → dispatch.py → bootstrap.jl → task.jl | Без card действует iv50-default.toml, разрешены только field_stride и seed_meV. Общая серия сохраняет evidence. Имя v843-iv50 с другой карточкой отклоняется. У явного отдельного опыта зафиксировать собственный вход и evidence |
 | iv50_zero.jl, iv50_strips.jl, iv50_chain.jl, iv50_archive | Первый строит диагностический нуль в координатах с локальной IFR и исходными узлами либо GL2. Второй сравнивает память на синтетике. Цепочка проверяет малый пример **300 К**, ранг 7, четыре кольца. Архив только переносит подписанные данные |
 | shift28/run.jl, check_routes.jl, check_zero.jl | Явный preview. Постановка из индекса. Проверка ресурсов и проверка родителя имеют разные задачи. Удерживать уточнённую и обзорную меры раздельно |
+| [iv29/route.jl](../lab/next/iv29/route.jl), [zero.py](../lab/next/iv29/zero.py), [curves](../lab/next/iv29/curves/build.py) | Вход v1 при 140 К. У `pilot` 17 шагов подготовки поля, у `preview` и `fine` до 1040. Для отдельного возврата нуля нужны собственные Z, Zr, KMS и совпадение индекса. Карты по подписанным отчётам разделяют меры, LA и статус строгой приёмки |
 | drift29, field29 | Отдельный старт, обычная подготовка, разрез 960+80 и импорт старого used имеют разные цепочки. Импорт допускает только aligned, проверяет исходную версию, оси и ядра. Сокращённая подготовка ведёт собственный link.toml |
 | shift28/quad28, shift28/secant, drift29/replay, theory29 | Архивные снимки и диагностика на фиксированных входах. Проверять исходную версию, допуски и SHA. Не использовать как производитель новых полей |
 
