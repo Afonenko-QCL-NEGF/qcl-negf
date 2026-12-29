@@ -129,7 +129,8 @@ end
 моделью, определившей идентификатор `ResolvedRunConfiguration`, и моделью,
 записанной в `resolved_configuration.yaml`.
 """
-function _assert_runtime_configuration_consistency(configuration::ResolvedRunConfiguration)
+function _assert_runtime_configuration_consistency(configuration::ResolvedRunConfiguration;
+        admitted::Bool=false)
     reparsed = try
         _resolve_configuration(deepcopy(configuration.raw), configuration.provenance)
     catch error
@@ -143,6 +144,13 @@ function _assert_runtime_configuration_consistency(configuration::ResolvedRunCon
     end
     typed_identity = _runtime_complete_configuration_identity(configuration)
     raw_identity = _runtime_complete_configuration_identity(reparsed)
+    if admitted
+        # This runtime cap is assigned by resolve_execution_strategy and saved
+        # in execution_plan.yaml. The author YAML cannot express it.
+        for identity in (typed_identity,raw_identity)
+            delete!(identity["production"]["fields"],"memory_budget_bytes")
+        end
+    end
     canonical_bytes(typed_identity) == canonical_bytes(raw_identity) || throw(
         ArgumentError(
             "runtime typed/raw configuration mismatch: refusing to derive " *

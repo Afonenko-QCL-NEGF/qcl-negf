@@ -49,6 +49,35 @@ function _phase_series_plan(t)
     return nothing
 end
 
+function _phase_series_settings(plan,r,n)
+    s = get(plan,"settings",nothing)
+    counts = ("positive_flux_steps","transfer_steps","thermal_steps","thermal_history",
+              "field_history","lo_steps","midpoints")
+    s isa AbstractDict && length(s)==length(counts)+3 &&
+        all(k->get(s,k,nothing) isa Int && s[k]>0,counts) &&
+        get(s,"balance_flux",nothing) isa Bool && get(s,"phase_la",nothing) in ("aligned","overlap") &&
+        get(s,"charge_method",nothing) isa String &&
+        all(k->haskey(r,k),("history","steps","prepare","shift")) ||
+        throw(ArgumentError("invalid phase series settings"))
+    v = r["phase_rule"]
+    m = length(v["nodes"])
+    prep = r["prepare"]
+    field = prep=="transfer"
+    flux = field && s["balance_flux"] && 0<r["shift"]<=n ? s["positive_flux_steps"] : 0
+    expected = prep=="thermal" ? s["thermal_steps"] : field ? s["transfer_steps"] : 0
+    get(s,"lo_steps",nothing)===n && get(s,"midpoints",nothing)===m &&
+        r["steps"]===expected && r["history"]===(field ? s["field_history"] : s["thermal_history"]) &&
+        v["phase_la"]==s["phase_la"] && v["flux_steps"]===flux &&
+        v["gamma_degree"]===7 && v["transfer"]=="resolved" &&
+        get(r,"check_pairs",false)===true && get(r,"save_free",false)===true &&
+        get(r,"blend",nothing)===.5 && get(r,"la_sampling",nothing)=="resolved" &&
+        get(v,"charge_method",nothing)==(field ? s["charge_method"] : nothing) &&
+        get(v,"number_metric",false)===(field && s["charge_method"]=="metric") &&
+        v["nodes"]==[(j-.5)/m-.5 for j in 1:m] && v["weights"]==fill(1.0/m,m) ||
+        throw(ArgumentError("phase series preparation or measure differs from index"))
+    return nothing
+end
+
 function _phase_series(card,request)
     index = joinpath(dirname(card),"index.toml")
     marked = haskey(request.r,"series_stage")
@@ -71,8 +100,21 @@ function _phase_series(card,request)
     preview isa Bool && get(request.r,"offgrid",nothing)===3 &&
         (preview ? n==64 && m in (2,3,4) : n*3*m==6912 && plan["model"] in ("S3","M6")) ||
         throw(ArgumentError("phase series measure differs from the declared preview mode"))
+    _phase_series_settings(plan,request.r,n)
+    profile = joinpath(dirname(card),"profile.toml")
+    isfile(profile) && !islink(profile) && _linked_file_digest(profile)==get(plan,"profile_sha256",nothing) ||
+        throw(ArgumentError("changed phase series profile"))
+    source = TOML.parsefile(profile)
+    s = plan["settings"]
+    get(source,"schema",nothing)=="qcl-v843-phase-profile/v1" &&
+        all(k->isequal(get(source,k,nothing),s[k]),("positive_flux_steps","thermal_history","transfer_steps")) &&
+        all(k->!haskey(source,k) || isequal(source[k],s[k]),("phase_la","charge_method","balance_flux")) &&
+        (preview ? s["thermal_steps"]===224 && s["field_history"]===(startswith(plan["model"],"S") ? 16 : 20) :
+         all(k->isequal(get(get(source,plan["model"],Dict()),k,nothing),s[k]),
+             ("lo_steps","midpoints","thermal_steps","field_history"))) ||
+        throw(ArgumentError("phase series index differs from profile"))
     route = _phase_series_entry(cards,stage,request.r,request.digest,n)
-    return (;route...,cards,stage,n)
+    return (;route...,cards,stage,n,plan)
 end
 
 function _phase_series_restart(card,request,restart,from,replay)
@@ -96,6 +138,7 @@ function _phase_series_restart(card,request,restart,from,replay)
         get(r,"model",nothing)==request.r["model"] ||
         throw(ArgumentError("wrong phase series parent for $stage, expected $parent"))
     prior = _phase_series_entry(cards,parent,r,digest,n)
+    _phase_series_settings(spec.plan,r,n)
     get(old,"restart_mode",nothing)==(isempty(prior.parent) ? nothing : prior.from) &&
         get(get(old,"exchange",Dict()),"fraction",nothing)===get(r["phase_rule"],"exchange",nothing) &&
         length(get(old,"checks",()))==r["free"] &&

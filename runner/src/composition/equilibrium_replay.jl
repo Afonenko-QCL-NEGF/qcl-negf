@@ -58,6 +58,31 @@ function _bdd_replay_output!(report,root,state,result)
     end
 end
 
+function _bdd_replay_profile(path)
+    spec = TOML.parsefile(path)
+    length(spec)==1 && haskey(spec,"profile") ||
+        throw(ArgumentError("--profile expects exactly one profile array"))
+    return spec["profile"]
+end
+
+# Фиксируем внешний вход в плане проверки до вызова Solver. Режим и размер
+# сами по себе не позволяют отличить два профиля или две замены ядра.
+function _bdd_replay_external(mode,nz,profile,operator)
+    (mode===:poisson)==!isnothing(profile) && (isnothing(profile) ||
+        (profile isa AbstractVector{<:Real} && length(profile)==nz &&
+            all(x->!(x isa Bool) && isfinite(x),profile))) ||
+        throw(ArgumentError("expected one charge per cell in fractions of the donor sheet"))
+    isnothing(operator) || (mode===:step && operator isa NamedTuple && length(operator)==1 &&
+        only(keys(operator)) in (:alloy,:covariance,:probes,:interfaces)) ||
+        throw(ArgumentError("operator replacement requires a single operator and mode step"))
+    isnothing(profile) || return (;profile=collect(profile))
+    isnothing(operator) && return (;)
+    replacement = only(values(operator))
+    replacement isa Array{Float64} && all(isfinite,replacement) ||
+        throw(ArgumentError("expected finite real replacement matrix"))
+    return (;operator=only(keys(operator)),replacement_sha256=_field_digest(replacement))
+end
+
 function _bdd_replay_request!(report,mode,state,step,profile,operator,probes;compare_update=false)
     mode in (:step,:poisson,:dyson,:integrate,:feedback,:basis,:tails,:joint) ||
         throw(ArgumentError("unknown BDD replay operation"))
@@ -66,12 +91,9 @@ function _bdd_replay_request!(report,mode,state,step,profile,operator,probes;com
         throw(ArgumentError("invalid BDD state selector"))
     dim,env = report["dimensions"],report["environment"]
     nz,nk = dim["cells"],dim["rings"]
-    (mode===:poisson)==!isnothing(profile) && (isnothing(profile) ||
-        (profile isa AbstractVector{<:Real} && length(profile)==nz && all(isfinite,profile))) ||
-        throw(ArgumentError("expected one charge per cell in fractions of the donor sheet"))
-    isnothing(operator) || (mode===:step && operator isa NamedTuple && length(operator)==1 &&
-        only(keys(operator)) in (:alloy,:covariance,:probes,:interfaces)) ||
-        throw(ArgumentError("operator replacement requires a single operator and mode step"))
+    external = _bdd_replay_external(mode,nz,profile,operator)
+    get(external,:operator,nothing)===:probes && get(report["configuration"],"bdd_interface","amplitude")=="local_product" &&
+        throw(ArgumentError("amplitude probe replacement is incompatible with local IFR"))
     compare_update isa Bool && (!compare_update || !isempty(probes)) ||
         throw(ArgumentError("compare_update needs BDD cell probes"))
     isempty(probes) || mode===:step || throw(ArgumentError("probes need a full step"))
@@ -80,9 +102,7 @@ function _bdd_replay_request!(report,mode,state,step,profile,operator,probes;com
     # Для нуля сохраняются шесть наборов G,L,P,A и профили по кольцам.
     disk = mode===:feedback ? 6big(nz)*(nk*(40n+48)+24) : 14big(16)*prod(big,shape)+16nz
     if !isnothing(operator)
-        replacement = only(values(operator))
-        replacement isa Array{Float64} || throw(ArgumentError("expected real replacement matrix"))
-        disk += sizeof(replacement)
+        disk += sizeof(only(values(operator)))
     end
     node_bytes = 4096+128big(shape[1])^2+64big(nz)
     available = min(env["available_disk_bytes"]-disk,
@@ -100,7 +120,7 @@ function _bdd_replay_request!(report,mode,state,step,profile,operator,probes;com
     end
     disk += 2^20
     disk<=env["available_disk_bytes"] || throw(ArgumentError("insufficient disk for BDD replay"))
-    report["replay"] = _equilibrium_plain((;mode,state,step,controls,required_disk_bytes=Int(disk)))
+    report["replay"] = _equilibrium_plain((;mode,state,step,controls,external...,required_disk_bytes=Int(disk)))
     compare_update && (report["replay"]["compare_update"] = true)
     return controls
 end
@@ -250,6 +270,8 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
             if !isnothing(operator)
                 k = string(only(keys(operator)))
                 report["replacement"] = _equilibrium_binary(root,"replacement_"*k,only(values(operator)))
+                report["replacement"]["sha256"]==report["replay"]["replacement_sha256"] ||
+                    throw(ArgumentError("BDD replacement differs from the requested operator"))
             end
             measure = isempty(probes) ? nothing : _bdd_resonance_sink(report,point,root,controls;compare_update)
             if !isnothing(cache)
@@ -268,6 +290,10 @@ function replay_equilibrium_state(card::AbstractString,source::AbstractString,
                 observe,measure,callbacks...)
             end
             q = timed.value
+            isnothing(operator) || String(q.changed)==report["replay"]["operator"] ||
+                error("Solver changed BDD replacement operator")
+            isnothing(profile) || isequal(q.profile,report["replay"]["profile"]) ||
+                error("Solver changed BDD Poisson profile")
             report["timing"] = Dict("cpu_seconds"=>_bdd_cpu_seconds()-cpu,
                 "wall_seconds"=>timed.time,"gc_seconds"=>timed.gctime,"allocated_bytes"=>timed.bytes,
                 "process_peak_rss_bytes"=>Sys.maxrss())
@@ -315,7 +341,9 @@ function _equilibrium_replay_cli(args)
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     step = haskey(opts,"--step") ? parse(Int,opts["--step"]) : nothing
-    profile = haskey(opts,"--profile") ? TOML.parsefile(opts["--profile"])["profile"] : nothing
+    haskey(opts,"--profile") && mode!==:poisson &&
+        throw(ArgumentError("--profile requires --mode poisson"))
+    profile = haskey(opts,"--profile") ? _bdd_replay_profile(opts["--profile"]) : nothing
     spec = haskey(opts,"--probes") ? TOML.parsefile(opts["--probes"]) : Dict()
     all(k->k in ("probe","compare_update"),keys(spec)) &&
         (!haskey(opts,"--probes") || !isempty(get(spec,"probe",()))) ||

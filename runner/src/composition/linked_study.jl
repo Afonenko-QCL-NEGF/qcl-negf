@@ -81,6 +81,8 @@ function resolve_linked_study(definition::AbstractDict; base_directory::Abstract
     historical = recipe === nothing ? String[] : ["--historical-recipe",abspath(base_directory,recipe)]
     layer_passport = get(definition,"layer_passport",nothing)
     if !isnothing(layer_passport)
+        isnothing(cold) || throw(ArgumentError(
+            "linked cold input already declares its layers, layer_passport requires a saved input"))
         layer_passport isa AbstractString || throw(ArgumentError("linked layer_passport must be a TOML path"))
         append!(historical, ["--layer-passport",abspath(base_directory,layer_passport)])
     end
@@ -225,7 +227,28 @@ function _linked_named_assertion(assertion,event,observations)
         measurement=name,measurement.value,measurement.uncertainty,measurement.unit,maximum)
 end
 
-function _check_linked_observers(plan,observations)
+function _check_linked_study(plan,observations)
+    isempty(plan) && throw(ArgumentError("linked study requires at least one case"))
+    source = first(plan)
+    parents = Dict{String,Any}()
+    for case in plan
+        # Both the header check and execution prepare the common input once.
+        # Julia callers can also pass a vector assembled from multiple cards.
+        case.input == source.input && isequal(case.cold,source.cold) &&
+            case.options.historical_recipe == source.options.historical_recipe &&
+            case.options.layer_passport == source.options.layer_passport ||
+            throw(ArgumentError("all cases require the same shared linked input"))
+        haskey(parents,case.id) && throw(ArgumentError("duplicate linked study case"))
+        if isnothing(case.parent)
+            isnothing(case.options.resume) || throw(ArgumentError("unexpected linked restart"))
+        else
+            parent = get(parents,case.parent,nothing)
+            !isnothing(parent) && !isnothing(parent.checkpoint) &&
+                parent.checkpoint == case.options.resume && isequal(parent.recipe,case.options.recipe) ||
+                throw(ArgumentError("linked restart differs from its declared parent or recipe"))
+        end
+        parents[case.id] = case.options
+    end
     for case in plan
         assertion = get(case,:assertion,nothing)
         isnothing(assertion) && continue
@@ -249,7 +272,7 @@ function run_linked_study(plan::AbstractVector; observations=Dict{String,Functio
 end
 
 function _run_linked_study(plan,execute,observations)
-    _check_linked_observers(plan,observations)
+    _check_linked_study(plan,observations)
     paths = reduce(vcat, ([case.result,case.options.action,case.options.checkpoint] for case in plan))
     for path in filter(!isnothing, paths)
         (ispath(path) || islink(path)) && throw(ArgumentError("linked study output already exists: $path"))
@@ -292,7 +315,7 @@ end
 
 """Check headers, layer geometry, resource requirements and recipes without building a cold solver."""
 function preflight_linked_study(plan::AbstractVector;observations=Dict{String,Function}())
-    _check_linked_observers(plan,observations)
+    _check_linked_study(plan,observations)
     return _with_execution_threads() do
         _preflight_linked_study(plan)
     end

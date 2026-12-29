@@ -1,7 +1,7 @@
 """Independent comparison of a named central-cell spectrum on its declared measure."""
 from __future__ import annotations
 
-import argparse
+from .arguments import AuditParser
 import hashlib
 import json
 import math
@@ -119,7 +119,7 @@ def compare_cell_spectra(first: dict, second: dict, *, energy_atol_eV: float,
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AuditParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
     parser.add_argument("--energy-atol-ev", type=float, required=True)

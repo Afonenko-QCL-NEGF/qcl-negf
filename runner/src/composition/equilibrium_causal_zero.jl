@@ -39,8 +39,7 @@ function _zero_plan(card,root,history,budget,reclose_steps=0,zero_steps=1)
     methods = plan["method_usage"]["stages"] = Dict{String,Any}()
     for (;name,prior,options) in route
         a = options
-        causal = (a.subdivisions,a.interpolation,a.area_order,a.area_rule,a.area_stencil,
-            a.thermal_scattering,a.prepare_steps,a.prepare_history,a.packed_area,a.mode===:free)
+        causal = _bdd_causal_budget_request(a)
         step = _run_equilibrium(card,root;check=true,budget,causal)
         _bdd_match_plan(plan,step)
         resources = step["environment"]
@@ -134,7 +133,9 @@ function run_causal_zero(card::AbstractString,directory::AbstractString;
         out = joinpath(root,name)
         index["stage"] = name
         _equilibrium_publish(root,index)
-        row = _causal_step(card,seed,out;restart,mass=options.mode===:free,options...)
+        expected_origin = (;seed=index["summaries"]["seed"],
+            prior=isempty(prior) ? nothing : index["summaries"][prior])
+        row = _causal_step(card,seed,out;restart,expected_origin,mass=options.mode===:free,options...)
         _bdd_match_plan(plan,row)
         row["method_usage"]["causal"]==plan["method_usage"]["stages"][name] ||
             error("changed BDD causal interpolation or measure at $name")

@@ -86,6 +86,9 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la=not
                           "field_history"=>startswith(id,"S") ? 16 : 20) : c[id]
         target = joinpath(root,id,"examples","v843-spectrum")
         mkpath(target)
+        cp(profile_file,joinpath(target,"profile.toml");follow_symlinks=true)
+        digest(joinpath(target,"profile.toml"))==profile_sha ||
+            throw(ArgumentError("changed V843 profile during copy"))
         for k in ("zero-140K.yaml","devices.yaml","dupont-v843.yaml",
                   "../../runner/examples/config/reference-2019-70k.yaml")
             dest = normpath(joinpath(target,k))
@@ -142,7 +145,11 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la=not
             end
         end
         digest(profile_file)==profile_sha || throw(ArgumentError("changed V843 profile"))
-        record = Dict("schema"=>"qcl-v843-phase-cards/v1","model"=>id,"preview"=>preview,
+        settings = Dict("phase_la"=>phase_la,"charge_method"=>charge_method,"balance_flux"=>balance_flux,
+            "positive_flux_steps"=>c["positive_flux_steps"],"transfer_steps"=>c["transfer_steps"],
+            "thermal_history"=>c["thermal_history"],"thermal_steps"=>m["thermal_steps"],
+            "field_history"=>m["field_history"],"midpoints"=>a,"lo_steps"=>m["lo_steps"])
+        record = Dict("schema"=>"qcl-v843-phase-cards/v1","model"=>id,"preview"=>preview,"settings"=>settings,
             "profile_sha256"=>profile_sha,"base_sha256"=>background,"cards"=>index)
         publish(joinpath(target,"index.toml"),record)
     end

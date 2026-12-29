@@ -26,7 +26,9 @@ function archive(dir,files,key)
     return read!(file,Array{T}(undef,Tuple(meta["shape"])))
 end
 
-function run(id,arm,seed)
+function run(id,la,mode,arm,seed)
+    id in ("S3","M6") && la=="aligned" && mode=="bridge" && arm in ("H","C") ||
+        throw(ArgumentError("expected S3 or M6, aligned bridge, H or C and source"))
     work=mkdir(abspath("batch"))
     stage="warm"*arm
     link=TOML.parsefile("origin/link.toml")
@@ -44,7 +46,7 @@ function run(id,arm,seed)
         "diagnostic_only"=>true,"physical_validation"=>"pending")
     try
         root=V.V843PhaseInputs.inputs(abspath("examples/v843-spectrum/phases-140K.toml"),joinpath(work,"cards");
-            models=[id],points=[0,1],phase_la="aligned",balance_flux=false)
+            models=[id],points=[0,1],phase_la=la,balance_flux=false,charge_method="legacy")
         folder=joinpath(root,id,"examples","v843-spectrum")
         card=joinpath(folder,"p01-F.toml")
         spec=TOML.parsefile(joinpath(folder,"index.toml"))["cards"]["p01-F"]

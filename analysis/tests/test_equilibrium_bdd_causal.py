@@ -2,9 +2,25 @@
 import numpy as np
 import pytest
 
-from qcl_negf_results.equilibrium_bdd_causal import _rule
+from qcl_negf_results.equilibrium_bdd_causal import _causal_usage, _rule
 from qcl_negf_results.equilibrium_bdd_causal_direct import _change, _hat, _line_errors, _root_search
 from qcl_negf_results.equilibrium_bdd_storage import _causal_storage
+
+
+@pytest.mark.parametrize("origin", ["seed", "centres", "area"])
+def test_effective_causal_transfer(origin):
+    op = dict(interpolation="hermite5", limiter="continuous")
+    applied = dict(input=origin, charge="direct", radial_order=0, interpolation="linear", limiter="unused")
+    t = dict(causal=op, method_usage=dict(causal=applied))
+    if origin != "seed":
+        op.update(area_order=12, area_stencil=7)
+        t["radial"] = dict(order=2)
+        applied.update(radial_order=2, interpolation="hermite5", limiter="continuous",
+                       area_stencil=5 if origin == "centres" else 7)
+    _causal_usage(t, origin)
+    for key in applied:
+        with pytest.raises(ValueError, match="method usage"):
+            _causal_usage(t | dict(method_usage=dict(causal=applied | {key: "wrong"})), origin)
 
 
 @pytest.mark.parametrize("mode", ["free", "driven"])

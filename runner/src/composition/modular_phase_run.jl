@@ -159,7 +159,7 @@ function _phase_parent(restart,t,from;reference=false)
         length(old["checks"])==old["iteration"]["free"] &&
         old["mu"] isa Float64 && isfinite(old["mu"]) ||
         throw(ArgumentError("incompatible phase restart"))
-    parent = (;root,old,from,digest)
+    parent = (;root,summary,old,from,digest)
     _modular_check_usage(old)
     _phase_charge_parent!(t,old;reference)
     for key in ("n","p","U")
@@ -192,7 +192,11 @@ function _phase_resume(parent,t)
     rule = t["operator"]["rule"]
     function load(key)
         path,dims = _phase_source(parent,t,key)
-        return read!(path,Array{Float64}(undef,dims))
+        data = read!(path,Array{Float64}(undef,dims))
+        meta = last(old["checks"])["files"][string(parent.from,"_",key)]
+        bytes2hex(sha256(reinterpret(UInt8,vec(data))))==meta["sha256"] ||
+            throw(ArgumentError("changed phase array $key"))
+        return data
     end
     x = (;n=load("n"),p=load("p"),U=load("U"),mu=old["mu"],
         nodes=rule["nodes"],weights=rule["weights"],bounds=rule["bounds"],
@@ -408,6 +412,8 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         isnothing(exchange) || (from===:used && !iszero(t["shift"]) &&
             exchange isa Float64 && 0<exchange<1 && !haskey(parent.old,"exchange")) ||
             throw(ArgumentError("exchange requires an unmodified field input"))
+        _modular_route!(t,request,isnothing(parent) ? nothing : parent.old;exchange)
+        _modular_unchanged(request,t,parent)
         check && return t
         (;p,n,s,g,profiles) = point
         base = LinkedCore.linked_modular_problem(p,n,s,g,profiles,model;options...,history=0,max_bytes)
@@ -464,6 +470,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         end
         t["process"] = "completed"
         t["method_usage"] = _modular_method_usage(t)
+        _modular_unchanged(request,t,parent)
         _equilibrium_publish(output,t)
         return t
     end

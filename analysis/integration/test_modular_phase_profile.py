@@ -7,7 +7,7 @@ import tomllib
 
 import pytest
 
-from qcl_negf_results.modular_phase_run import _series_entry
+from qcl_negf_results.modular_phase_run import _series_entry, _series_settings
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,6 +75,7 @@ def test_v843_phase_profiles(prepared, model, n, a, depth):
         if entry["repeat"]:
             summary["replay"] = []
         assert _series_entry(manifest, key, summary, marked=True) == (entry["parent"], entry["repeat"])
+        _series_settings(index, summary)
         assert r["gamma_degree"] == 7 and r["transfer"] == "resolved" and r["phase_la"] == "aligned"
         assert r["nodes"] == [(j+.5)/a-.5 for j in range(a)] and r["weights"] == [1./a]*a
         assert n*v["offgrid"]*len(r["nodes"]) == 6912

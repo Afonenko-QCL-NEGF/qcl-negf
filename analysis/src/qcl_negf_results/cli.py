@@ -1,7 +1,7 @@
 """Command line access to immutable scientific result snapshots."""
 from __future__ import annotations
 
-import argparse
+from .arguments import AuditParser
 import json
 from pathlib import Path
 
@@ -10,7 +10,7 @@ from .export import export_snapshot, preview
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AuditParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("preview", "export"):
         command = commands.add_parser(name)

@@ -171,11 +171,7 @@ function _configured_resource_cases(configuration::ResolvedRunConfiguration, pro
     end
     for (index, metadata) in enumerate(study.methods)
         profile = load_run_configuration(_profile_directory(profile_root, metadata.profile))
-        overrides = get(
-            configuration.raw["study"]["methods"][index],
-            "overrides",
-            Dict{String,Any}(),
-        )
+        overrides = _study_method_overrides(configuration, metadata.profile)
         effective = _method_configuration(
             configuration,
             profile,
@@ -191,9 +187,7 @@ function _configured_resource_cases(configuration::ResolvedRunConfiguration, pro
             ),
         )
     end
-    reference =
-        load_run_configuration(_profile_directory(profile_root, study.reference_profile))
-    base = _method_configuration(configuration, reference, configuration.output.directory)
+    base = _configured_reference_method(configuration, profile_root, configuration.output.directory)
     for request in _convergence_grid_requests(configuration)
         request.reused && continue
         effective = _configuration_with_numerical(

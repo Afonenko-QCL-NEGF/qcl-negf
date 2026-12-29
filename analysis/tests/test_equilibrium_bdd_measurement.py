@@ -25,7 +25,8 @@ def test_native_shared_boundary(exported, tmp_path, monkeypatch, mode):
     t.update(schema="qcl-bdd-measurement/v1", physical_validation="pending", process="completed",
              restart_sha256=sample._sha((source/"summary.toml").read_bytes()),
              replay={"mode": mode, "state": "used", "drive_boundary": "shared_paired"},
-             method_usage={"replay": {"drive_boundary": "shared_paired"}},
+             method_usage={"replay": dict(drive_boundary="shared_paired", state_source="used",
+                                          radial_order=src["configuration"].get("bdd_radial_order", 0))},
              drive_boundary="shared_paired", versions={"tree_verified": True},
              mode_files={}, source_role="primary", diagnostic_source=False,
              shift=field["shift"], rule=field["rule"], mu=field["mu"])
@@ -67,7 +68,8 @@ def test_native_shared_boundary(exported, tmp_path, monkeypatch, mode):
     assert result["result"]["drive_boundary"] == "shared_paired" and calls == [True]
     with pytest.raises(ValueError, match="cell selector"):
         verify_measurement(*args, cell_restart=source)
-    summary.write_bytes(sample._toml(dict(t, method_usage={"replay": {"drive_boundary": "window_paired"}})))
+    wrong = dict(t["method_usage"]["replay"], drive_boundary="window_paired")
+    summary.write_bytes(sample._toml(dict(t, method_usage={"replay": wrong})))
     with pytest.raises(ValueError, match="boundary usage"):
         verify_measurement(*args)
     for bad in (dict(t, drive_boundary="window_paired"), dict(t, cache={}), dict(t, replacement={}),
@@ -100,6 +102,19 @@ def test_replay_poisson(exported, tmp_path, monkeypatch, capsys):
     result = _cli(monkeypatch, capsys, "verify-bdd-measurement", *args)
     assert result["checked_arrays"] == 5 and result["physical_validation"] == "pending"
     assert result["result"]["potential_error_E0"] <= 1e-10
+    assert result["result"]["external_input_matched"] is False
+    t["replay"]["profile"] = t["profile"]
+    t["method_usage"] = dict(replay=dict(radial_order=0, state_source="used"))
+    summary.write_bytes(sample._toml(t))
+    assert verify_measurement(*args)["result"]["external_input_matched"] is True
+    for field in (dict(radial_order=False), dict(state_source="prepared")):
+        summary.write_bytes(sample._toml(dict(t, method_usage=dict(replay=t["method_usage"]["replay"] | field))))
+        with pytest.raises(ValueError, match="state or radial measure"):
+            verify_measurement(*args)
+    bad = dict(t, replay=dict(t["replay"], profile=[x+.001 for x in t["profile"]]))
+    summary.write_bytes(sample._toml(bad))
+    with pytest.raises(ValueError, match="requested profile"):
+        verify_measurement(*args)
     for key, value, reason in (("restart_sha256", "a"*64, "origin"), ("mu", t["mu"]+.1, "field"),
                                ("U", np.array(t["U"])+.1, "fresh U"), ("process", "failed", "origin")):
         summary.write_bytes(sample._toml(dict(t, **{key: value})))
@@ -119,3 +134,13 @@ def test_cannot_exchange_audit_arrays():
     x = {"rows": [{"U": {"array": "joint_rows_2_U"}}]}
     with pytest.raises(ValueError, match="joint_rows_1_U"):
         _expand(x, {"joint_rows_2_U": np.ones(2)}, "joint")
+
+
+def test_external_operator_change():
+    from qcl_negf_results.equilibrium_bdd_measurement import _external_input
+    t = dict(replay=dict(mode="step", operator="alloy", replacement_sha256="b"*64),
+             changed="alloy", replacement=dict(sha256="b"*64))
+    assert _external_input(t) is True
+    for fields in (dict(changed="interfaces"), dict(replacement=dict(sha256="a"*64))):
+        with pytest.raises(ValueError, match="requested replacement"):
+            _external_input(t | fields)

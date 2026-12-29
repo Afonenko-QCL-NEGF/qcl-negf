@@ -1,7 +1,7 @@
 """Независимая проверка одной фазовой карточки от входа до каждого свободного шага."""
 from __future__ import annotations
 
-import argparse
+from .arguments import AuditParser
 import json
 from pathlib import Path
 import tomllib
@@ -74,7 +74,7 @@ def audit_modular_phases(card, directory, *, restart=None, digest=None, repeat=F
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AuditParser(description=__doc__)
     parser.add_argument("card", type=Path)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--restart", type=Path)
@@ -84,6 +84,10 @@ def main():
     parser.add_argument("--blocked-pair", action="store_true", help="интерполяция n,p блоками по 2048 сегментов")
     parser.add_argument("--reuse-pairs", action="store_true", help="одна дисперсия для тождественных n и p")
     args = parser.parse_args()
+    if (args.restart is None) != (args.sha256 is None):
+        parser.error("--restart and --sha256 must be supplied together")
+    if args.repeat and args.restart is None:
+        parser.error("--repeat requires --restart and --sha256")
     report = audit_modular_phases(args.card, args.directory, restart=args.restart,
                                   digest=args.sha256, repeat=args.repeat, convolve_la=args.convolve_la,
                                   blocked_pair=args.blocked_pair, reuse_pairs=args.reuse_pairs)

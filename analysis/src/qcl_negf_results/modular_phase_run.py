@@ -13,7 +13,7 @@ from .equilibrium import _E, _HBAR, _KB, _measure, _require, _same
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_matsubara import _poisson
-from .modular import _base_inputs
+from .modular import _base_inputs, _check_execution_route
 from .modular_history import step_checks
 from .modular_phase_products import continuity, ring_rates, split_power, transferred_pair
 from .modular_kernels import Kernel, _groups
@@ -66,6 +66,32 @@ def _series_entry(cards, stage, t, *, marked):
     return parent, repeat
 
 
+def _series_settings(plan, t):
+    s, req = plan.get("settings"), t["request"]
+    v = req["phase_rule"]
+    counts = {"positive_flux_steps", "transfer_steps", "thermal_steps", "thermal_history",
+              "field_history", "lo_steps", "midpoints"}
+    _require(isinstance(s, dict) and set(s) == counts | {"phase_la", "balance_flux", "charge_method"}
+             and all(type(s[k]) is int and s[k] > 0 for k in counts)
+             and type(s["balance_flux"]) is bool and s["phase_la"] in ("aligned", "overlap")
+             and isinstance(s["charge_method"], str), "phase series settings")
+    m, n = s["midpoints"], s["lo_steps"]
+    field = req["prepare"] == "transfer"
+    steps = s["transfer_steps"] if field else s["thermal_steps"] if req["prepare"] == "thermal" else 0
+    flux = s["positive_flux_steps"] if field and s["balance_flux"] and 0 < req["shift"] <= n else 0
+    _require(n == t["configuration"]["lo_steps"] and m == len(v["nodes"])
+             and identical(req.get("steps"), steps) and identical(req.get("blend"), .5)
+             and identical(req.get("history"), s["field_history" if field else "thermal_history"])
+             and req.get("check_pairs") is True and req.get("save_free") is True
+             and req.get("la_sampling") == "resolved" and v.get("transfer") == "resolved"
+             and v.get("gamma_degree") == 7 and v.get("phase_la") == s["phase_la"]
+             and identical(v.get("flux_steps"), flux)
+             and v.get("charge_method") == (s["charge_method"] if field else None)
+             and v.get("number_metric", False) is (field and s["charge_method"] == "metric")
+             and identical(v["nodes"], [(j+.5)/m-.5 for j in range(m)])
+             and identical(v["weights"], [1./m]*m), "phase series preparation")
+
+
 def _series_card(card, t, old):
     """У старых карточек роль определяется именем файла в соседнем индексе."""
     index = card.with_name("index.toml")
@@ -91,6 +117,23 @@ def _series_card(card, t, old):
         p = t["passport"]
         _require(p["lattice_K"] == p["lo_K"] == 140 and p["lo_meV"] == 36.7,
                  "phase series material")
+        _series_settings(plan, t)
+        profile = card.with_name("profile.toml")
+        _require(_digest(profile) == plan.get("profile_sha256"), "phase series profile")
+        src = tomllib.loads(profile.read_text())
+        settings = plan["settings"]
+        model = src.get(plan["model"], {}) if not preview else {
+            "lo_steps": 64, "midpoints": m, "thermal_steps": 224,
+            "field_history": 16 if plan["model"].startswith("S") else 20,
+        }
+        _require(src.get("schema") == "qcl-v843-phase-profile/v1"
+                 and all(identical(src.get(k), settings[k])
+                         for k in ("positive_flux_steps", "thermal_history", "transfer_steps"))
+                 and all(k not in src or identical(src[k], settings[k])
+                         for k in ("phase_la", "charge_method", "balance_flux"))
+                 and all(identical(model.get(k), settings[k])
+                         for k in ("lo_steps", "midpoints", "thermal_steps", "field_history")),
+                 "phase series profile settings")
     parent, repeat = _series_entry(cards, stage, t, marked=marked)
     _require(bool(parent) == (old is not None), "phase series restart")
     if parent:
@@ -98,6 +141,8 @@ def _series_card(card, t, old):
         _require(_digest(path) == old["input_sha256"] and identical(tomllib.loads(path.read_text()), old["request"])
                  and old["request"]["model"] == plan["model"], "phase series parent")
         _series_entry(cards, parent, old, marked=marked)
+        if marked:
+            _series_settings(plan, old)
         if repeat:
             _require(identical(t["replay"], [dict(summary_sha256=t["previous_sha256"], step=len(old["checks"]))]),
                      "phase series replay")
@@ -763,6 +808,7 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
         old = tomllib.loads(path.read_text())
         _require(old["schema"] == "qcl-modular-phases/v1", "phase restart parent")
     series = _series_card(card, t, old)
+    _check_execution_route(t, old)
     _base_inputs(card, t, t["request"])
     rule, terms = _rule(t), _kernels(root, t)
     la = terms.get("acoustic")

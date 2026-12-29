@@ -83,6 +83,8 @@ end
 function _resolve_linked_cold_configuration(path, settings;
         screening=:fixed, definition=_load_yaml_mapping(path))
     if !isempty(settings.numerical)
+        # A caller can reuse a parsed study to prepare independent cases.
+        definition = deepcopy(definition)
         configuration = definition["configuration"]
         overrides = get!(Dict{String,Any},configuration,"overrides")
         numerical = get!(Dict{String,Any},overrides,"numerical")
@@ -96,6 +98,10 @@ function _resolve_linked_cold_configuration(path, settings;
         throw(ArgumentError("linked cold input requires one stationary point with a cold initialization"))
     configuration = execution.configuration
     raw = QCLScientificWorkflow._point_resolved_raw(configuration,point)
+    for (key,value) in settings.numerical
+        isequal(get(raw["numerical"],key,nothing),value) ||
+            throw(ArgumentError("linked numerical override $key differs from the resolved study"))
+    end
     configuration = _resolve_configuration(raw,configuration.provenance)
     models = configuration.physical_models
     models.screening === screening && models.dispersion === :parabolic &&

@@ -26,7 +26,10 @@ function _bdd_probes(probes,shape;max_cells=typemax(Int))
         axis,method = Symbol(get(a,:axis,"k2")),Symbol(get(a,:method,"auto"))
         order,scan = get(a,:order,8),get(a,:scan,4)
         max_depth,max_evaluations = get(a,:max_depth,16),get(a,:max_evaluations,4096)
-        atol,rtol = Float64(get(a,:atol,1e-10)),Float64(get(a,:rtol,1e-8))
+        abs_tol,rel_tol = get(a,:atol,1e-10),get(a,:rtol,1e-8)
+        all(x->x isa Real && !(x isa Bool),(abs_tol,rel_tol)) ||
+            throw(ArgumentError("BDD cell probe tolerances must be numbers"))
+        atol,rtol = Float64(abs_tol),Float64(rel_tol)
         all(x->x isa Int,(order,scan,max_depth,max_evaluations)) && axis in (:energy,:k2) &&
             method in (:direct,:auto) && 2<=order<=32 && 1<=scan<=1024 &&
             0<=max_depth<=64 && max_evaluations>=0 && isfinite(atol) && atol>0 &&

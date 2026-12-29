@@ -288,9 +288,25 @@ def _arrays(root, t, *, field_probe=None):
     return used, fresh, data
 
 
+def _causal_usage(t, origin):
+    """Мера первого переноса зависит от реальной размерности предыдущего состояния."""
+    if "method_usage" not in t:
+        return
+    op = t["causal"]
+    interpolation = "linear" if origin == "seed" else op["interpolation"]
+    expected = dict(input=origin, interpolation=interpolation,
+                    limiter=op.get("limiter", "dyadic") if interpolation == "hermite5" else "unused",
+                    radial_order=t.get("radial", {}).get("order", 0),
+                    charge="contour" if op.get("contour_charge") else "direct")
+    if op.get("area_order", 0):
+        expected["area_stencil"] = 5 if origin == "centres" else op.get("area_stencil", 5)
+    _require(identical(t["method_usage"].get("causal"), expected), "BDD causal method usage")
+
+
 def _previous(root, t, src, digest):
     _require(("previous_sha256" in t) == (root is not None), "BDD causal previous step required")
     if root is None:
+        _causal_usage(t, "seed")
         return None
     earlier, sha = _document(root, "summary.toml")
     _require(t["previous_sha256"] == sha, "BDD causal previous SHA-256")
@@ -310,6 +326,7 @@ def _previous(root, t, src, digest):
                  and (old.get("contour_charge") is True or old["mode"] == new["mode"] == "neutral")
                  and old.get("area_order") == new["area_order"], "BDD changed contour measure")
     before, after = area_nodes(earlier), area_nodes(t)
+    _causal_usage(t, "area" if before else "centres")
     transition = not before and bool(after) and t["causal"]["mode"] == "neutral"
     if t["causal"].get("area_refine"):
         _require(before and len(after) == 2*len(before), "BDD causal expected doubled quadrature")

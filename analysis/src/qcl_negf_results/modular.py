@@ -107,6 +107,42 @@ def _inputs(card, t):
     return _base_inputs(card, t, request)
 
 
+def _check_execution_route(t, old=None):
+    """Отделить исходную карточку БДД от настроек фактического запуска."""
+    if "execution_route" not in t:
+        # У серий с подписанной ролью описание маршрута обязательно.
+        _require("series_stage" not in t.get("request", {}), "missing modular execution route")
+        return
+    r = t["request"]
+    model = request_model(r)
+    phase = t["operator"].get("quadrature") == "fixed_phases"
+    factor = float(r.get("seed_factor", 1.))
+    if old is not None:
+        inherited = old.get("execution_route", {}).get("origin_seed_factor",
+                                                       float(old["request"].get("seed_factor", 1.)))
+        _require("seed_factor" not in r or factor == inherited, "modular restart seed_factor")
+        factor = inherited
+    _require(type(factor) is float and math.isfinite(factor) and factor > 0, "modular seed factor")
+    route = dict(start=t["restart_mode"] if old is not None else "seed", origin_seed_factor=factor,
+                 model=model["id"], representation=model["representation"], la=model["la"],
+                 groups=model["groups"], periods=t["configuration"]["bdd_periods"],
+                 shift=r["shift"]*r.get("offgrid", 1), prepare=r.get("prepare", "none"),
+                 steps=r.get("steps", 0), free=r.get("free", 1), check_pairs=r.get("check_pairs", True),
+                 history=r.get("history", 0) if r.get("steps", 0) else 0,
+                 accelerator="diagonal" if phase else r.get("accelerator", "none"))
+    if old is None:
+        route["seed_meV"] = factor*t["configuration"]["seed_meV"]
+    if phase:
+        rule = t["operator"]["rule"]
+        route.update(phase_la="overlap" if "phase_la" in rule else "aligned",
+                     free_transfer=rule["transfer"], flux_steps=t.get("flux_steps", 0))
+        if route["prepare"] == "transfer":
+            route["charge_method"] = t.get("charge_method", "legacy")
+        if "exchange" in t:
+            route["exchange_fraction"] = t["exchange"]["fraction"]
+    _require(identical(t["execution_route"], route), "modular execution route")
+
+
 def _base_inputs(card, t, request):
     base = card.parent/request["base"]
     data, _, cfg = _card(base)
@@ -263,6 +299,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     if kernels is None and "phase_power" in t and "kernel_witness" in t:
         kernels = read_kernels(root, t)
     if prior is None:
+        _check_execution_route(t)
         verify_exchange_start(root, t)
         verify_fill_start(root, t)
         verify_group_start(root, t, kernels, saved=files)
@@ -271,6 +308,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     _require(root.resolve() != prior.resolve(), "modular restart directory")
     old, digest = _summary(prior)
     _require(digest == t["previous_sha256"], "modular restart SHA-256")
+    _check_execution_route(t, old)
     _require(old["input_sha256"] != t["input_sha256"] or old["shift"] == t["shift"],
              "modular restart inconsistent shift")
     for key in ("base_sha256", "configuration", "versions", "model", "axes", "source_identity", "operator"):

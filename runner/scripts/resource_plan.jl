@@ -20,8 +20,11 @@ function parse_arguments(arguments)
     maximum_seconds = 5.0
     repetitions = 3
     index = 1
+    seen = Set{String}()
     while index <= length(arguments)
         argument = arguments[index]
+        argument in seen && throw(ArgumentError("duplicate resource option $argument"))
+        push!(seen,argument)
         if argument == "--configuration"
             configuration = argument_value(arguments, index, argument)
             index += 2
@@ -46,6 +49,10 @@ function parse_arguments(arguments)
     end
     configuration === nothing && error("--configuration is required")
     output === nothing && error("--output is required")
+    isfinite(maximum_seconds) && maximum_seconds>0 && repetitions>0 ||
+        throw(ArgumentError("expected finite positive time and positive repetition count"))
+    benchmark || isempty(intersect(seen,("--maximum-seconds","--repetitions"))) ||
+        throw(ArgumentError("benchmark options require --benchmark"))
     return (;
         configuration = String(configuration),
         output = String(output),
@@ -98,11 +105,13 @@ function main(arguments)
     return nothing
 end
 
-try
-    main(ARGS)
-catch error
-    usage(stderr)
-    showerror(stderr, error)
-    println(stderr)
-    exit(2)
+if abspath(PROGRAM_FILE)==abspath(@__FILE__)
+    try
+        main(ARGS)
+    catch error
+        usage(stderr)
+        showerror(stderr, error)
+        println(stderr)
+        exit(2)
+    end
 end

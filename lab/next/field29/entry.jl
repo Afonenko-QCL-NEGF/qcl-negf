@@ -21,10 +21,11 @@ if length(spec29)==1
     end
     write("batch/passed",test*"\n")
     V843Shift.seal(abspath("batch"),Dict("stages"=>Dict()))
-elseif spec29[3]=="bridge"
+elseif length(spec29)==5 && spec29[3]=="bridge"
+    spec29[2]=="aligned" || throw(ArgumentError("warm bridge requires aligned LA"))
     include("bridge.jl")
     R._with_execution_threads() do
-        WarmBridge.run(spec29[1],spec29[4],spec29[5])
+        WarmBridge.run(spec29...)
     end
 else
     include("field.jl")

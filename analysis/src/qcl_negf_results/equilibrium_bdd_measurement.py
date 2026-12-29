@@ -221,6 +221,27 @@ def _field(t, src, source, root, data, state, *, shared):
     return result
 
 
+def _external_input(t):
+    """Сверить запрос с фактическим входом. Старые измерения не имели копии запроса."""
+    op = t["replay"]
+    mode = op["mode"]
+    if "profile" in op:
+        _require(mode == "poisson" and identical(op["profile"], t["profile"])
+                 and isinstance(op["profile"], list) and len(op["profile"]) == t["dimensions"]["cells"]
+                 and all(type(x) in (float, int) and math.isfinite(x) for x in op["profile"]),
+                 "BDD measurement requested profile")
+    if "operator" in op or "replacement_sha256" in op:
+        _require(mode == "step" and op.get("operator") in ("alloy", "interfaces", "probes", "covariance")
+                 and op["operator"] == t.get("changed") and "replacement" in t
+                 and op.get("replacement_sha256") == t["replacement"]["sha256"],
+                 "BDD measurement requested replacement")
+    if mode == "poisson":
+        return "profile" in op
+    if "replacement" in t:
+        return "replacement_sha256" in op
+    return None
+
+
 def _verify(card, source, root, *, cell_restart=None):
     src, digest = _document(source, "summary.toml")
     t, signature = _document(root, "summary.toml")
@@ -244,14 +265,21 @@ def _verify(card, source, root, *, cell_restart=None):
         _require(cell_restart is None and not {"cell", "cell_seal_sha256"} & t.keys()
                  and "cell_continuation" not in op, "BDD cell selector")
     shared = not cell and _native_shared(t)
-    usage = t.get("method_usage", {}).get("replay", {})
-    if "drive_boundary" in usage:
-        _require(mode in ("dyson", "integrate", "step")
-                 and usage["drive_boundary"] == op.get("drive_boundary", "window_paired"),
-                 "BDD replay boundary usage")
+    if "method_usage" in t:
+        usage = t["method_usage"]["replay"]
+        source_kind = ("thermal" if mode in ("feedback", "basis", "tails") else
+                       "cell_restart" if cell_restart is not None else op["state"])
+        transported = mode in ("dyson", "integrate", "step")
+        order = t["configuration"].get("bdd_radial_order", 0) if transported else 0
+        _require(usage.get("state_source") == source_kind and identical(usage.get("radial_order"), order),
+                 "BDD replay state or radial measure")
+        if "drive_boundary" in usage:
+            _require(transported and usage["drive_boundary"] == op.get("drive_boundary", "window_paired"),
+                     "BDD replay boundary usage")
     _require(mode in (*_FIELD, "joint", "basis", "tails", "feedback"), "BDD measurement mode")
     _require(mode == "step" or not {"changed", "replacement", "resonances", "cache"} & t.keys(),
              "BDD measurement step fields")
+    external = _external_input(t)
     _require(bool(op.get("controls", [])) == ("resonances" in t),
              "BDD measurement probe list")
     if "compare_update" in op:
@@ -289,6 +317,8 @@ def _verify(card, source, root, *, cell_restart=None):
                      for k in ("bdd_frame", "bdd_diagonal", "bdd_links")}
             result = verify_cutoffs(t, dict(src, _chain_files=chain), audit)
     _require(not data, "BDD unused measurement arrays")
+    if external is not None:
+        result["external_input_matched"] = external
     _require(_document(source, "summary.toml")[1] == digest and _document(root, "summary.toml")[1] == signature,
              "BDD measurement changed during verification")
     return dict(kind="bdd_measurement", mode=mode, state=op["state"], step=op.get("step"),

@@ -147,20 +147,29 @@ function _method_configuration(
     for axis in ("spatial_nodes", "energy_nodes", "momentum_nodes", "angular_nodes")
         raw["study"]["convergence"][axis] = Any[]
     end
-    function merge_case!(destination, patch)
-        for (key, value) in patch
-            if value isa AbstractDict && get(destination, key, nothing) isa AbstractDict
-                merge_case!(destination[key], value)
-            else
-                destination[key] = deepcopy(value)
-            end
+    provenance = _combined_provenance(study, method)
+    if !isempty(overrides)
+        origin = something(configuration_source(study, "study.methods"), _configured_study_source())
+        _deep_merge!(raw, _string_keyed_yaml(overrides, "study.methods.overrides"),
+            provenance.sources, origin * "#study.methods.overrides")
+        if haskey(overrides, "physical") || haskey(overrides, "scattering")
+            raw["run"]["classification"] = "physics_changing"
+            _append_generated_source!(provenance.sources, "run.classification")
         end
     end
-    merge_case!(raw, overrides)
-    physical_change = haskey(overrides, "physical") || haskey(overrides, "scattering")
-    physical_change && (raw["run"]["classification"]="physics_changing")
-    provenance = _combined_provenance(study, method)
     return _resolve_configuration(raw, provenance)
+end
+
+function _study_method_overrides(study, profile)
+    entry = only(m for m in study.raw["study"]["methods"] if m["profile"] == profile)
+    return get(entry, "overrides", Dict{String,Any}())
+end
+
+function _configured_reference_method(study, profile_root, output)
+    profile = study.study.reference_profile
+    reference = load_run_configuration(_profile_directory(profile_root, profile))
+    return _method_configuration(study, reference, output;
+        overrides = _study_method_overrides(study, profile))
 end
 
 function _find_profile_root(configuration_source::AbstractString)
@@ -804,7 +813,7 @@ function run_comparison_study(
     output = configuration_output_directory(study)
     summaries = Dict{String,String}()
     effective_configurations = Dict{String,ResolvedRunConfiguration}()
-    for (method_index, method_metadata) in enumerate(study.study.methods)
+    for method_metadata in study.study.methods
         profile = load_run_configuration(
             _profile_directory(profile_root, method_metadata.profile),
         )
@@ -812,11 +821,7 @@ function run_comparison_study(
         method_root = joinpath(output, "methods", method_metadata.profile)
         for repetition = 1:study.study.repetitions
             repetition_output = joinpath(method_root, "repetition_$repetition")
-            overrides = get(
-                study.raw["study"]["methods"][method_index],
-                "overrides",
-                Dict{String,Any}(),
-            )
+            overrides = _study_method_overrides(study, method_metadata.profile)
             configured = _method_configuration(study, profile, repetition_output; overrides)
             _validate_method_metadata(method_metadata, configured)
             effective_configurations[method_metadata.profile] = configured
@@ -896,15 +901,19 @@ end
 function _convergence_grid_requests(configuration::ResolvedRunConfiguration)
     owners = Dict{NTuple{4,Int},Tuple{Symbol,Int}}()
     requests = NamedTuple[]
+    # Счётчик запусков доступен до открытия профиля. Численная сетка метода
+    # задаётся исследованием и его overrides, как в _method_configuration.
+    raw = deepcopy(configuration.raw["numerical"])
+    overrides = _study_method_overrides(configuration, configuration.study.reference_profile)
+    if haskey(overrides, "numerical")
+        _deep_merge!(raw, _string_keyed_yaml(overrides["numerical"], "numerical"),
+            Dict{String,Vector{String}}(), _configured_study_source())
+    end
+    numerical_base = _parse_numerical(raw)
     for axis in _CONVERGENCE_AXES
         values = sort!(unique(getproperty(configuration.study.convergence, axis)))
         for value in values
-            original = configuration.numerical
-            if axis === :spatial_nodes && !haskey(configuration.raw["numerical"], "spatial_layer_cells") &&
-                    !isnothing(original.spatial_layer_cells)
-                original = _with_spatial_layer_cells(original, nothing)
-            end
-            numerical = _numerical_with_axis(original, axis, value)
+            numerical = _numerical_with_axis(numerical_base, axis, value)
             numerical = _fitted_spatial_numerical(configuration.physical, numerical, configuration.scales)
             key = _numerical_grid_key(numerical)
             owner = get(owners, key, nothing)
@@ -1148,12 +1157,9 @@ function run_convergence_study(
             study.study.methods,
         ),
     )
-    reference_profile = load_run_configuration(
-        _profile_directory(profile_root, study.study.reference_profile),
-    )
-    _validate_method_metadata(reference_metadata, reference_profile)
     output = joinpath(configuration_output_directory(study), "convergence")
-    base = _method_configuration(study, reference_profile, joinpath(output, "points"))
+    base = _configured_reference_method(study, profile_root, joinpath(output, "points"))
+    _validate_method_metadata(reference_metadata, base)
     requests = _convergence_grid_requests(study)
     plan = _write_convergence_plan(output, requests)
     runs = Dict{NTuple{4,Int},MethodRun}()

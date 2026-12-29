@@ -14,6 +14,10 @@ include("../iv50_zero.jl")
             p = iv50_zero_plan(joinpath(d,string(order)); cpus=4,
                 memory_bytes=2^46, disk_bytes=2^46, radial_order=order)
             stages=p["method_usage"]["stages"]
+            origin=TOML.parsefile(joinpath(d,string(order),"origin.toml"))
+            @test origin["input_sha256"]==p["input_sha256"]
+            @test origin["radial_order"]==order && origin["prepare_history"]==0
+            @test origin["lattice_K"]==50 && origin["voltage_per_period_V"]==0
             @test stages["centre"]["interpolation"]=="linear"
             @test stages["centre"]["radial_order"]==0
             @test stages["base"]["area_stencil"]==5

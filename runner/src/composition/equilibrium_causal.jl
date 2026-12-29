@@ -15,6 +15,27 @@ function _bdd_causal_radial(cfg,area_order)
     return (;radial_order=cfg["bdd_radial_order"])
 end
 
+# Задаём один порядок аргументов для оценки автономного шага и этапов нуля.
+# Усечённый список в плане незаметно заменял метрику :root на :width.
+function _bdd_causal_budget_request(a)
+    verify_transfer = a.area_order!=0 && a.mode in (:free,:driven)
+    source_steps = get(a,:source_steps,0)
+    return (a.subdivisions,a.interpolation,a.area_order,a.area_rule,a.area_stencil,
+        a.thermal_scattering,a.prepare_steps,a.prepare_history,a.packed_area,verify_transfer,
+        a.mode===:driven,get(a,:prepare_charge,false),get(a,:drive_boundary,:window),
+        get(a,:prepare_kinetic,false),get(a,:prepare_constrained,false),source_steps,
+        get(a,:source_history,0),get(a,:source_budget,source_steps),get(a,:contour_charge,false),
+        !isnothing(get(a,:observable,nothing)),get(a,:prepare_metric,:width))
+end
+
+# Проверяем фактические подписи сразу после чтения, до следующей подстановки.
+function _bdd_causal_origin(report,expected)
+    isnothing(expected) && return
+    report["restart_sha256"]==expected.seed &&
+        get(report,"previous_sha256",nothing)==expected.prior ||
+        throw(ArgumentError("changed causal zero seed or previous stage"))
+end
+
 # Нулевая проверка заменяет полевую подготовку. Тепловой резерв, оси,
 # LA и место под сводки проверяются общим допуском до построения операторов.
 function _bdd_causal_storage(input,grid,threads,la,m,interpolation=:linear,area_order=0,
@@ -666,7 +687,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
         prepare_steps,prepare_history,prepare_metric=:width,prepare_charge=false,contour_charge=false,drive_boundary=:window,
         prepare_kinetic=false,prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps,
         packed_area,restart,transport_sha256=nothing,probe_role=nothing,probe_zero=nothing,
-        check=false,mass=false,observable=nothing)
+        check=false,mass=false,observable=nothing,expected_origin=nothing)
     probe = _bdd_probe_control(probe_role,probe_zero,restart,mode,drive_boundary,
         isnothing(transport_sha256) && !mass && isnothing(observable) &&
         prepare_charge===false && prepare_kinetic===false && prepare_constrained===false &&
@@ -740,11 +761,11 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
     end
     verify_transfer = area_order!=0 && mode in (:free,:driven)
     root = abspath(directory)
-    report = _run_equilibrium(card,root;check=true,
-        causal=(subdivisions,interpolation,area_order,area_rule,area_stencil,thermal_scattering,
-            prepare_steps,prepare_history,packed_area,verify_transfer,mode===:driven,prepare_charge,drive_boundary,
-            prepare_kinetic,prepare_constrained,source_steps,source_history,source_budget,
-            contour_charge,!isnothing(observable),prepare_metric))
+    causal = _bdd_causal_budget_request((;subdivisions,interpolation,area_order,area_rule,
+        area_stencil,thermal_scattering,prepare_steps,prepare_history,packed_area,mode,
+        prepare_charge,drive_boundary,prepare_kinetic,prepare_constrained,source_steps,
+        source_history,source_budget,contour_charge,observable,prepare_metric))
+    report = _run_equilibrium(card,root;check=true,causal)
     original = _bdd_checkpoint(source,report;measurement=true)
     report["schema"] = _BDD_CAUSAL_SCHEMA
     report["versions"] = _bdd_versions()
@@ -830,6 +851,7 @@ function _causal_step(card,source,directory;subdivisions,mode,interpolation,area
             pad=rule.pad*m,step=rule.step/m,y=rule.y*m))
         mode===:driven && _bdd_drive!(report,initial,m)
         state = _bdd_causal_restart(restart,report;transport_sha256)
+        _bdd_causal_origin(report,expected_origin)
         if probe
             state = _bdd_probe_state(report,probe_zero,restart,probe_role,state)
         end

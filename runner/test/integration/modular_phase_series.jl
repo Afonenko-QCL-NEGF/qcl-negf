@@ -50,6 +50,13 @@ const profile = normpath(joinpath(@__DIR__,"../../../examples/v843-spectrum/phas
             @test index["preview"]===false
             open(io->TOML.print(io,merge(index,Dict("preview"=>true))),path("index"),"w")
             @test_throws ArgumentError guard(stage,c,:used)
+            for (key,value) in (("transfer_steps",77),("phase_la","overlap"),("balance_flux",false),
+                                ("field_history",2),("charge_method","metric"),("thermal_history",true))
+                changed = deepcopy(index)
+                changed["settings"][key] = value
+                open(io->TOML.print(io,changed),path("index"),"w")
+                @test_throws ArgumentError guard(stage,c,:used)
+            end
             for (key,value) in (("index",-1),("mV",1.0),("shift",0),("repeat",true),
                                 ("parent","p01-F"),("from","fresh"),("sha256","bad"))
                 broken = deepcopy(index)
@@ -58,6 +65,10 @@ const profile = normpath(joinpath(@__DIR__,"../../../examples/v843-spectrum/phas
                 @test_throws ArgumentError guard(stage,c,:used)
             end
             write(path("index"),orig)
+            saved = read(path("profile"))
+            write(path("profile"),"")
+            @test_throws ArgumentError guard(stage,c,:used)
+            write(path("profile"),saved)
             cp(path(stage),path("unlisted"))
             @test_throws ArgumentError guard("unlisted",c,:used)
             no_role = TOML.parsefile(path(stage))

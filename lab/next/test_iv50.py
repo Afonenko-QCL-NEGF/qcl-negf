@@ -73,6 +73,25 @@ class DefaultSeries(unittest.TestCase):
                 self.assertFalse(self.target.exists())
                 call.assert_not_called()
 
+    def test_common_label_cannot_select_another_card(self):
+        alt = series.DEVICE / "field-p27-50K.toml"
+        path = self.root / "other.toml"
+        path.write_text(f'card = "{alt}"\n' + SPEC.read_text())
+        with patch.object(series.subprocess, "run") as call, self.assertRaisesRegex(ValueError, "IV50"):
+            self.freeze(path)
+        call.assert_not_called()
+        self.assertFalse(self.target.exists())
+
+    def test_staging_rejects_conflicting_device_catalog(self):
+        for filename in ("dupont-v843.yaml", "devices.yaml", "zero-50K.yaml"):
+            tree = self.root / filename
+            tree.mkdir()
+            local = tree / iv50.CARD.name
+            local.write_bytes(iv50.CARD.read_bytes())
+            (tree / filename).write_text("different: true\n")
+            with self.subTest(filename=filename), self.assertRaisesRegex(ValueError, "catalog"):
+                series.stage(tree / "job", local, series.read(local))
+
     def test_old_pin_or_dirty_checkout(self):
         gates = json.dumps({"tree_verified": True, "pin": {"revision": "old"}})
         with (

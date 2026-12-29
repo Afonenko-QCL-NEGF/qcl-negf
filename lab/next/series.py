@@ -75,10 +75,11 @@ def stage(source, card, config):
     device = source / "inputs/v843"
     copy_input(card, device / "case.toml")
     study = dispatch.safe(config["study"])
-    local = card.parent / study
-    if local.is_file() and dispatch.digest(local) != dispatch.digest(DEVICE / study):
-        raise ValueError(f"{study} differs from the V843 study catalog")
     for name in (study, "devices.yaml", "dupont-v843.yaml"):
+        local = card.parent / name
+        if local.is_symlink() or (local.exists() and
+                (not local.is_file() or dispatch.digest(local) != dispatch.digest(DEVICE / name))):
+            raise ValueError(f"{name} differs from the V843 study catalog")
         copy_input(DEVICE / name, device / name)
     reference = Path("runner/examples/config/reference-2019-70k.yaml")
     copy_input(PROJECT / reference, source / reference)
@@ -186,6 +187,12 @@ def prepare(specification, root, *, start_before, max_runs):
     }
     card = specification.parent / spec["card"] if "card" in spec else iv50.CARD
     common = card.resolve() == iv50.CARD.resolve()
+    if spec["family"] == "v843-iv50" and not common:
+        raise ValueError("IV50: v843-iv50 requires the standard iv50-default.toml card")
+    if "evidence" in spec and type(spec["evidence"]) is not bool:
+        raise ValueError("Expected boolean evidence")
+    if common and spec.get("evidence", True) is not True:
+        raise ValueError("IV50: evidence is required for the common series")
     base = read(card)
     jobs = {}
     for variant in variants:
@@ -202,7 +209,10 @@ def prepare(specification, root, *, start_before, max_runs):
         evidence = variant.get("evidence", spec.get("evidence", common))
         if common:
             iv50.validate_variant(variant, evidence)
-        config = base | variant.get("set", {})
+        changes = variant.get("set", {})
+        if not isinstance(changes, dict):
+            raise ValueError("Expected a table of card overrides")
+        config = base | changes
         job = resources(spec["resources"], variant, config)
         job.update(
             name=name,

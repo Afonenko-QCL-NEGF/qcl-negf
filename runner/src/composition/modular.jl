@@ -72,8 +72,8 @@ function _modular_axes!(report,q,plan)
     return axes
 end
 
-function _modular_produce!(card,directory,request,admission,report,parent,observe)
-    (;input,model,options,iteration) = request
+function _modular_produce!(directory,request,admission,report,parent,observe)
+    (;model,options,iteration) = request
     (;point,plan,max_bytes) = admission
     (;p,n,s,g,profiles) = point
     t = time()
@@ -175,11 +175,7 @@ function _modular_produce!(card,directory,request,admission,report,parent,observ
     end
     report["iteration_resources"] = _equilibrium_plain((;seconds=stats.time,bytes=stats.bytes,
         gc_seconds=stats.gctime,compile_seconds=stats.compile_time))
-    isfile(card) && _linked_file_digest(card)==request.digest &&
-        _linked_file_digest(request.base)==input.digest &&
-        _linked_file_digest(input.study)==point.witness["study_sha256"] &&
-        (isnothing(parent) || _linked_file_digest(parent.summary)==parent.digest) ||
-        throw(ArgumentError("modular input changed during execution"))
+    _modular_unchanged(request,report,parent)
     prefix = isnothing(resume_history) ? nothing : parent.t["preparation"]
     _modular_save!(directory,report,stats.value,plan;prefix,admission.la_input)
     report["elapsed_seconds"] = time()-t
@@ -298,8 +294,10 @@ function run_modular(card::AbstractString,directory::AbstractString;check::Bool=
                 throw(ArgumentError("phase_start requires fresh offgrid data at the same bias"))
         end
         _modular_exchange_parent(request,parent,admission.plan)
+        _modular_route!(report,request,isnothing(parent) ? nothing : parent.t)
+        _modular_unchanged(request,report,parent)
         check && return report
-        return _modular_produce!(abspath(card),output,request,admission,report,parent,observe)
+        return _modular_produce!(output,request,admission,report,parent,observe)
     end
 end
 

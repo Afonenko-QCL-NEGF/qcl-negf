@@ -7,7 +7,7 @@ the first archive which contains the shared object index.
 """
 from __future__ import annotations
 
-import argparse
+from .arguments import AuditParser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 import hashlib
@@ -575,7 +575,7 @@ def receive(paths: Sequence[Path], destination: Path | None = None,
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AuditParser(description=__doc__)
     parser.add_argument("action", choices=("verify", "reassemble"))
     parser.add_argument("parts", nargs="+", type=Path)
     parser.add_argument("--destination", type=Path)

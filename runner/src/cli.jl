@@ -176,7 +176,7 @@ usage: qcl-negf COMMAND
     $_LINKED_USAGE
     linked-study CARD OUTPUT [--case ID] [--input PATH] [--historical-recipe TOML] [--check true]
     linked-freeze CARD OUTPUT
-    modular CARD OUTPUT [--check true] [--restart PREVIOUS] [--from used|fresh]
+    modular CARD OUTPUT [--check true] [--restart PREVIOUS [--from used|fresh|history]]
     modular-phases CARD OUTPUT [--check true] [--restart PREVIOUS --sha256 HASH --from used|fresh] [--repeat true]
     equilibrium CARD OUTPUT [--check true] [--restart RESULT]
     equilibrium-replay CARD RESULT OUTPUT [--mode step|dyson|integrate|poisson|feedback|basis|tails|joint]

@@ -24,6 +24,9 @@ def _series(root, marked=True):
                    prepare="transfer" if role in ("H", "C") else "none", steps=int(role in ("H", "C")))
         if marked:
             req["series_stage"] = name
+            req.update(history=10, blend=.5, check_pairs=True, la_sampling="resolved")
+            if role in ("H", "C"):
+                rule["charge_method"] = "legacy"
         raw = _toml(req)
         (root/(name+".toml")).write_bytes(raw)
         cards[name] = dict(index=1, shift=3, mV=.5734375, parent=parent, repeat=role == "Cr",
@@ -38,6 +41,14 @@ def _series(root, marked=True):
                  profile_sha256="a"*64, cards=cards)
     if marked:
         index["preview"] = False
+        index["settings"] = dict(phase_la="aligned", charge_method="legacy", balance_flux=False,
+                                 positive_flux_steps=16, transfer_steps=1, thermal_steps=224,
+                                 thermal_history=10, field_history=10, midpoints=12, lo_steps=192)
+        profile = _toml(dict(schema="qcl-v843-phase-profile/v1", positive_flux_steps=16, transfer_steps=1,
+                             thermal_history=10, S3=dict(thermal_steps=224, field_history=10,
+                                                         midpoints=12, lo_steps=192)))
+        (root/"profile.toml").write_bytes(profile)
+        index["profile_sha256"] = _sha(profile)
     (root/"index.toml").write_bytes(_toml(index))
     return rows, index
 
@@ -92,8 +103,18 @@ def test_index_binds_name_measure_and_base(tmp_path):
         (tmp_path/"index.toml").write_bytes(_toml(dict(plan, cards=cards)))
         with pytest.raises(ValueError, match="phase series"):
             _series_card(f, row, t["C0"])
+    for key, value in (("transfer_steps", 17), ("phase_la", "overlap"), ("charge_method", "metric"),
+                       ("balance_flux", True), ("field_history", 20)):
+        settings = plan["settings"] | {key: value}
+        (tmp_path/"index.toml").write_bytes(_toml(dict(plan, settings=settings)))
+        with pytest.raises(ValueError, match="phase series preparation"):
+            _series_card(f, row, t["C0"])
     (tmp_path/"index.toml").write_bytes(_toml(dict(plan, preview=True)))
     with pytest.raises(ValueError, match="phase series measure"):
+        _series_card(f, row, t["C0"])
+    (tmp_path/"index.toml").write_bytes(_toml(plan))
+    (tmp_path/"profile.toml").write_bytes(b"")
+    with pytest.raises(ValueError, match="phase series profile"):
         _series_card(f, row, t["C0"])
     (tmp_path/"index.toml").unlink()
     with pytest.raises(ValueError, match="phase file"):
@@ -110,7 +131,7 @@ def test_public_reader_rejects_seed_in_place_of_c_before_arrays(tmp_path):
              physical_validation="pending", full_mass_verified=False, diagnostic_only=True, mode_endian="little",
              operator=dict(quadrature="fixed_phases", grouped_free_la=True,
                            rule={k: rule[k] for k in ("nodes", "weights", "gamma_degree", "transfer")}),
-             phase_budget=dict(history=0), iteration=dict(prepare="transfer", steps=1, check_pairs=True, blend=.5))
+             phase_budget=dict(history=10), iteration=dict(prepare="transfer", steps=1, check_pairs=True, blend=.5))
     (tmp_path/"summary.toml").write_bytes(_toml(t))
     with pytest.raises(ValueError, match="phase series operation"):
         verify_modular_phases(tmp_path/"p01-C.toml", tmp_path)

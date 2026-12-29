@@ -166,7 +166,7 @@ function _modular_request(card;phase_card=false)
         throw(ArgumentError("expected a full BDD material card and a shift inside the energy window"))
     # Старт задаёт только ширину начальной пары. Опции итератора и поля
     # старой карточки относятся к сопоставлению с исходным путём.
-    width_meV = cfg["seed_meV"]*factor
+    width_meV = Float64(cfg["seed_meV"])*Float64(factor)
     isfinite(width_meV) && width_meV>0 || throw(ArgumentError("invalid starting width"))
     a = input.acoustic
     la_options = (;cutoff=a.cutoff_meV*u"meV",vertex=Symbol(a.vertex),a.nangle,a.order,a.phase_limit)
@@ -189,7 +189,49 @@ function _modular_request(card;phase_card=false)
         haskey(r,"cell_candidate_limit") && (iteration = (;iteration...,cell_candidate_limit=r["cell_candidate_limit"]))
     end
     isnothing(radial) || (iteration = (;iteration...,radial...))
-    return (;r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order,group_start)
+    return (;card,r,digest,base,input,model,width_meV,options,iteration,save_free,offset,mass_order,group_start)
+end
+
+# Физический паспорт и настройки старого итератора сохраняются в configuration.
+# В execution_route видны выбор модульного Solver и происхождение старта.
+function _modular_route!(t,request,old;exchange=nothing)
+    (;r,model,options,iteration) = request
+    phase = haskey(t,"phase_budget")
+    factor = Float64(get(r,"seed_factor",1.))
+    if !isnothing(old)
+        previous = get(old,"execution_route",nothing)
+        inherited = isnothing(previous) ? Float64(get(old["request"],"seed_factor",1.)) :
+            previous["origin_seed_factor"]
+        inherited isa Float64 && isfinite(inherited) && inherited>0 &&
+            (!haskey(r,"seed_factor") || factor==inherited) ||
+            throw(ArgumentError("seed_factor cannot change a restart, use a new seed"))
+        factor = inherited
+    end
+    route = _equilibrium_plain((;start=isnothing(old) ? "seed" : t["restart_mode"],
+        origin_seed_factor=factor,seed_meV=isnothing(old) ? Float64(request.width_meV) : nothing,
+        model=model.id,model.representation,model.la,model.groups,options.periods,
+        shift=t["shift"],iteration.prepare,iteration.steps,iteration.free,iteration.check_pairs,
+        history=iszero(iteration.steps) ? 0 : options.history,
+        accelerator=phase ? :diagonal : get(iteration,:accelerator,:none)))
+    if phase
+        rule = t["operator"]["rule"]
+        route["phase_la"] = haskey(rule,"phase_la") ? "overlap" : "aligned"
+        route["free_transfer"] = rule["transfer"]
+        route["flux_steps"] = get(t,"flux_steps",0)
+        iteration.prepare===:transfer && (route["charge_method"]=get(t,"charge_method","legacy"))
+        isnothing(exchange) || (route["exchange_fraction"]=exchange)
+    end
+    t["execution_route"] = route
+    return nothing
+end
+
+function _modular_unchanged(request,t,parent)
+    isfile(request.card) && !islink(request.card) && _linked_file_digest(request.card)==request.digest &&
+        !islink(request.base) && _linked_file_digest(request.base)==request.input.digest &&
+        _linked_file_digest(request.input.study)==t["passport"]["study_sha256"] &&
+        (isnothing(parent) || _linked_file_digest(parent.summary)==parent.digest) ||
+        throw(ArgumentError("modular input changed during execution"))
+    return nothing
 end
 
 # Один расчёт объёма для плана точки и рестарта из сохранённого TOML.

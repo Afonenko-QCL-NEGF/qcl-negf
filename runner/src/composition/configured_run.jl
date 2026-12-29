@@ -179,6 +179,7 @@ end
 и [микроскопические ядра](https://github.com/Afonenko-QCL-NEGF/QCLNEGF.jl/blob/main/docs/src/theory/08_kernels.md).
 """
 function build_configured_problem(configuration::ResolvedRunConfiguration)
+    _assert_runtime_configuration_consistency(configuration;admitted=true)
     algorithms = configuration.algorithms
     algorithms == configuration.production.algorithms &&
         algorithms.solver_backend === configuration.execution.solver_backend ||
@@ -691,7 +692,24 @@ function run_from_configuration(
     end
 end
 
+# The caller can select restart after a checkpoint has been validated.
+# Save that decision in the same resolved inputs the sweep receives.
+function _configured_resume(configuration, resume_from_checkpoint)
+    isnothing(resume_from_checkpoint) && return configuration
+    configuration.execution.solver_backend === :production ||
+        throw(ArgumentError("resume_from_checkpoint is only valid for the production backend"))
+    resume_from_checkpoint === configuration.output.resume && return configuration
+    raw = deepcopy(configuration.raw)
+    provenance = deepcopy(configuration.provenance)
+    raw["output"]["resume"] = resume_from_checkpoint
+    push!(get!(provenance.sources,"output.resume",String[]),
+        _package_path("src","composition","configured_run.jl") * "#resume_from_checkpoint")
+    return _resolve_configuration(raw, provenance)
+end
+
 function _run_configured_sweep(configuration, solver_event_observer, resume_from_checkpoint)
+    _assert_runtime_configuration_consistency(configuration)
+    configuration = _configured_resume(configuration, resume_from_checkpoint)
     study = configuration.study
     study.mode in (:single, :sweep) || throw(
         ArgumentError(
@@ -719,14 +737,6 @@ function _run_configured_sweep(configuration, solver_event_observer, resume_from
     )
     all(isempty, convergence_axes) ||
         throw(ArgumentError("convergence axes require run_production_study"))
-    if configuration.execution.solver_backend === :educational &&
-       resume_from_checkpoint !== nothing
-        throw(
-            ArgumentError(
-                "resume_from_checkpoint is only valid for the production backend",
-            ),
-        )
-    end
     configuration, execution_plan = resolve_execution_strategy(configuration)
     configure_execution!(configuration)
     output_directory = configuration_output_directory(configuration)
@@ -801,9 +811,6 @@ function _run_configured_sweep(configuration, solver_event_observer, resume_from
             )
             sweep = _run_educational_sweep(configured, output_directory, reporter)
         else
-            selected_resume =
-                resume_from_checkpoint === nothing ? configuration.output.resume :
-                resume_from_checkpoint
             runtime_options = _production_options_with_reporter(
                 with_production_options(
                     configuration.production;
@@ -821,7 +828,7 @@ function _run_configured_sweep(configuration, solver_event_observer, resume_from
                 output_directory,
                 options = configuration.solver,
                 production_options = runtime_options,
-                resume_from_checkpoints = selected_resume,
+                resume_from_checkpoints = configuration.output.resume,
                 checkpoint_prefix = configuration.output.checkpoint_prefix,
                 save_full_state = configuration.output.save_full_state,
                 save_csv = configuration.output.save_csv,

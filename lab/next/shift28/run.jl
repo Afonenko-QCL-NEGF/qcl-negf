@@ -78,7 +78,8 @@ function inherit(work,seed,meta,cards)
     meta["seed_receipt"]=suite["receipt"]
 end
 
-function run(id,points;preview::Bool,la="aligned",seed=nothing,balance_flux=true,preview_midpoints=nothing)
+function run(id,points;preview::Bool,la=nothing,seed=nothing,balance_flux=nothing,
+             charge_method=nothing,preview_midpoints=nothing)
     work = abspath("batch")
     mkdir(work)
     cap = parse(Int,ENV["QCL_SLOT_MEMORY_BYTES"])
@@ -86,13 +87,17 @@ function run(id,points;preview::Bool,la="aligned",seed=nothing,balance_flux=true
     @assert versions["tree_verified"] && versions["core_revision"]==readchomp("core.rev")
     @assert Threads.nthreads()==parse(Int,ENV["QCL_SLOT_CPUS"]) && BLAS.get_num_threads()==1
     base = V843PhaseInputs.inputs(abspath("examples/v843-spectrum/phases-140K.toml"),
-        joinpath(work,"cards");models=[id],points=[0;points],phase_la=la,preview,balance_flux,preview_midpoints)
+        joinpath(work,"cards");models=[id],points=[0;points],phase_la=la,preview,balance_flux,
+        charge_method,preview_midpoints)
     cards = joinpath(base,id,"examples","v843-spectrum")
     idx = TOML.parsefile(joinpath(cards,"index.toml"))
     @assert idx["preview"]===preview
+    settings = idx["settings"]
+    la,balance_flux,charge_method = settings["phase_la"],settings["balance_flux"],settings["charge_method"]
     meta = Dict{String,Any}("schema"=>"qcl-v843-shift/v1","versions"=>versions,
         "app"=>readchomp("app.rev"),"phase_la"=>la,"preview"=>preview,"indices"=>points,
-        "balance_flux"=>balance_flux,"model"=>id,"process"=>"started","diagnostic_only"=>true,"physical_validation"=>"pending",
+        "balance_flux"=>balance_flux,"charge_method"=>charge_method,"model"=>id,
+        "process"=>"started","diagnostic_only"=>true,"physical_validation"=>"pending",
         "script_sha256"=>sha(@__FILE__),"stages"=>Dict{String,Any}())
     nodes = TOML.parsefile(joinpath(cards,"Z.toml"))["phase_rule"]["nodes"]
     meta["midpoints"] = length(nodes)
@@ -110,7 +115,8 @@ function run(id,points;preview::Bool,la="aligned",seed=nothing,balance_flux=true
         check(pl,id,la,spec,versions,cap)
         @assert pl["operator"]["rule"]["nodes"]==nodes
         flux = balance_flux && pl["request"]["prepare"]=="transfer" && 0<spec["index"]<=64
-        @assert get(pl,"flux_steps",0)==(flux ? 16 : 0)
+        @assert get(pl,"flux_steps",0)==(flux ? settings["positive_flux_steps"] : 0)
+        @assert get(pl,"charge_method","legacy")==(pl["request"]["prepare"]=="transfer" ? charge_method : "legacy")
         meta["current"]=k
         save()
         println("QCL_STAGE ",k," ",time()," ",pl["environment"]["required_memory_bytes"])

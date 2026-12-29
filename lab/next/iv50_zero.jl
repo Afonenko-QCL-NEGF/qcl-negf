@@ -55,9 +55,11 @@ function iv50_zero_plan(root;cpus,memory_bytes,disk_bytes,prepare_history=0,
     open(io->TOML.print(io,plan;sorted=true),joinpath(root,"check.toml"),"w")
     origin = Dict{String,Any}("profile"=>"v843-iv50-zero","scope"=>"diagnostic",
         "projection"=>projection,"interface"=>interface,"measure"=>measure,
+        "prepare_history"=>prepare_history,"radial_order"=>radial_order,
+        "lattice_K"=>plan["passport"]["lattice_K"],"voltage_per_period_V"=>plan["passport"]["voltage_per_period_V"],
+        "input_sha256"=>plan["input_sha256"],
         "default_sha256"=>bytes2hex(open(sha256,joinpath(IV50_SOURCE,"iv50-default.toml"))),
         "check_sha256"=>bytes2hex(open(sha256,joinpath(root,"check.toml"))))
-    iszero(radial_order) || (origin["radial_order"] = radial_order)
     open(io->TOML.print(io,origin;sorted=true),joinpath(root,"origin.toml"),"w")
     return plan
 end
