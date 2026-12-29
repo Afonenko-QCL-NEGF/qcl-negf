@@ -1,6 +1,7 @@
 """Сводка малых квитанций QC. Никаких матриц или автоматической приёмки."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import tomllib
@@ -62,6 +63,38 @@ def compact(data):
                 charge={k:charge[k] for k in ("method","applied","attempts","exhausted","reason")} if charge else None)
 
 
+def start_memory(pair):
+    """Разности C−H по фазам и граница для однознаковой поправки на том же входе."""
+    tol = 1.e-10
+    arms = pair["arms"]
+    need(set(arms)=={"H","C"}, "paired H and C")
+    rows = []
+    initial = None
+    for i, (h,c,delta) in enumerate(zip(arms["H"]["steps"], arms["C"]["steps"],
+                                        pair["comparison"], strict=True), 1):
+        need(h["i"]==c["i"]==i and all(not row["independent"]["disagreements"]
+                                       for row in (h,c)), "inconsistent independent step")
+        center = delta["number"]
+        phases = [v-center for v in delta["phases"]]
+        rms = delta["phase_number_rms"]
+        gap = delta["profile_L1"]
+        need(len(phases)>1 and all(map(math.isfinite, phases)) and
+             abs(c["N"]-h["N"]-center)<1.e-11 and abs(center)<=gap+1.e-14 and
+             gap<=delta["occupied_L1"]+1.e-14 and 0<=rms<=max(map(abs,phases))+1.e-14,
+             "inconsistent pair measures")
+        if initial is None:
+            initial = phases
+        change = max(abs(a-b) for a,b in zip(phases,initial,strict=True))
+        lower = gap-abs(c["N"]-1)-abs(h["N"]-1)-2*tol
+        rows.append(dict(i=i, phase_rms=rms, max_phase_change=change,
+                         profile=gap, lower=lower))
+    need(len(rows)==8, "eight paired steps")
+    return dict(first=rows[0], last=rows[-1],
+                max_phase_change=max(row["max_phase_change"] for row in rows),
+                min_lower=min(row["lower"] for row in rows),
+                excluded_steps=sum(row["lower"]>tol for row in rows))
+
+
 def summarize(records):
     out = {}
     for name,p in records.items():
@@ -70,6 +103,7 @@ def summarize(records):
         if "pair" in p or "arms" in p:
             pair = p.get("pair",p)
             need(pair["verified"] and not pair["accepted"] and len(pair["comparison"])==8, "pair")
+            out["memory"] = start_memory(pair)
             if name=="point.json":
                 out["arms"] = {k:compact(v) for k,v in pair["arms"].items()}
             out["differences"] = [{k:r[k] for k in ("number","profile_L1","face_max","potential_max")}

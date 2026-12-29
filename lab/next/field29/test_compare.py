@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from compare import compact, read, same_trial
+from compare import compact, read, same_trial, start_memory
 
 
 class Comparison(unittest.TestCase):
@@ -27,6 +27,24 @@ class Comparison(unittest.TestCase):
     def test_incomplete(self):
         with self.assertRaisesRegex(ValueError,"eight free"):
             compact(dict(steps=[{}]*7))
+
+    def test_centered_phase_difference(self):
+        steps = [dict(i=i, N=1., independent=dict(disagreements={})) for i in range(1,9)]
+        pair = dict(arms={s:dict(steps=copy.deepcopy(steps)) for s in "HC"}, comparison=[])
+        for i,row in enumerate(pair["arms"]["C"]["steps"]):
+            number = i*1.e-9
+            row["N"] += number
+            pair["comparison"].append(dict(number=number, phases=[number-1.e-6,number+1.e-6],
+                                           phase_number_rms=1.e-6, profile_L1=2.e-7, occupied_L1=1.e-6))
+        view = start_memory(pair)
+        self.assertLess(view["max_phase_change"],1.e-20)
+        self.assertEqual(view["excluded_steps"],8)
+        self.assertAlmostEqual(view["min_lower"],2.e-7-7.e-9-2.e-10,15)
+        pair["comparison"][-1]["phases"].reverse()
+        self.assertEqual(start_memory(pair)["max_phase_change"],2.e-6)
+        pair["comparison"][2]["number"] = 1.
+        with self.assertRaisesRegex(ValueError,"pair measures"):
+            start_memory(pair)
 
     def test_windows_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
