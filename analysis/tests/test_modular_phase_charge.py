@@ -105,3 +105,135 @@ def test_constrained_history_uses_raw_charges_and_reports_real_failure():
     d["numbers"] = [0.]
     with pytest.raises(ValueError, match="constrained charge history"):
         charge_usage(t)
+
+
+def _drift(start=.09375, mode="band", target=1.e-11):
+    """H=(1,0)ᵀ, b=(1/8,0)ᵀ, d=1/2, дополнительный столбец Q=(1/4,0,0)ᵀ."""
+    t = _sample()
+    del t["number_metric"]
+    method = "drift_krylov"
+    t["request"]["phase_rule"]["charge_method"] = t["charge_method"] = method
+    t["phase_budget"]["drift_plan"] = dict(max_columns=3, raw_calls=2, tangent_calls=10,
+                                             tolerance=1.e-11, reserve=.05)
+    c = t["preparation"][0]["charge"]
+    for stats in (c, t["method_usage"]["phase"]["charge"]):
+        stats.update(method=method, raw_calls=2, tangent_calls=6)
+    for k in ("prediction", "prediction_error"):
+        del c[k]
+    del t["preparation"][0]["mixing"]["number_prediction"]
+    norms = {k: c[k] for k in ("wn", "wp", "width", "rP", "dU")}
+    limit = .09375
+    center = start-.0625
+    low, high = center-.5*limit, center+.5*limit
+    res = 2.*abs(center-target)
+    c.update(Q=0., D=target, residual=res)
+    c["detail"] = dict(accepted=True, reason="accepted", raw_calls=2, tangent_calls=6,
+        initial_Q=-.125, initial_D=start, initial_residual=limit, initial_norms=norms.copy(), gauge=0.,
+        DIu=.5, DDu=0., alpha=.25, base=.01, fraction=1., free=.25*(.125+res),
+        step_max_gamma=.001, step_max_U=.001, basis_rank=1, basis_R=[.25],
+        basis_singular_values=[.25], basis_limit=2.**-26,
+        columns=1, rank=1, beta=.125, hessenberg=[1., 0.], slack_column=[.25, 0., 0.],
+        column_seconds=[.1, .2], drift_columns=[.5], smin=1., smax=1., rank_limit=2.**-26,
+        singular_values=[1.], linear_minimum=0., minimum_D=center, drift_offset=start, drift_gain=.5,
+        drift_lost=0., drift_floor=2.**-44, drift_radius=.5*limit, drift_low=low, drift_high=high,
+        drift_slack_feasible=True, drift_slack_low=low-1.25e-12, drift_slack_high=high+1.25e-12,
+        drift_mode=mode, drift_target=target, drift_residual=res,
+        DI=.125, DD=target-start, predicted_Q=0., predicted_D=start+(target-start), predicted_residual=res,
+        trial_Q=0., trial_D=target, trial_residual=res, trial_norms=norms.copy(), trial_frozen=res,
+        branch_inverse=.5, vector_error=0., mask_input=0, mask_output=0, mask_changed=0)
+    return t
+
+
+@pytest.mark.parametrize("start, mode, target", [
+    (.0625, "minimum", 0.), (.09375, "band", 1.e-11), (.15625, "reserve", .09375-.95*.046875)])
+def test_drift_krylov_projection_and_repeat(start, mode, target):
+    t = _drift(start, mode, target)
+    _phase_card(t)
+    _preparation(t)
+    rows = [dict(number=1., phase_audit=dict(residual=t["preparation"][0]["charge"]["residual"])),
+            dict(number=1.+target)]
+    result = charge_report(t, rows)
+    trial, = result["trials"]
+    assert trial["drift_mode"] == mode and trial["error_Q"] == 0. and abs(trial["error_D"]) < 1.e-15
+    tail = dict(charge_origin="drift_krylov", iteration=dict(prepare="none"))
+    charge_parent(tail, t)
+    with pytest.raises(ValueError, match="charge origin"):
+        charge_parent(dict(tail, charge_origin="krylov"), t)
+    t["phase_budget"]["drift_plan"]["max_columns"] += 1
+    with pytest.raises(ValueError, match="drift Krylov plan"):
+        charge_parent(tail, t)
+
+
+@pytest.mark.parametrize("key, value", [
+    ("drift_low", -.2), ("drift_slack_low", -.015625), ("drift_slack_feasible", False),
+    ("hessenberg", [1., -.01]), ("beta", .5), ("basis_rank", 0), ("basis_R", [0.]),
+    ("rank", 0), ("singular_values", [.5]), ("minimum_D", 0.), ("column_seconds", [-.01, .1]),
+    ("drift_gain", .25), ("drift_mode", "reserve"), ("drift_target", 0.), ("drift_residual", .5),
+    ("mask_input", 1), ("mask_changed", 1), ("drift_columns", [-.5]), ("trial_Q", .5)])
+def test_drift_krylov_detects_damaged_projection_and_response(key, value):
+    t = _drift()
+    t["preparation"][0]["charge"]["detail"][key] = value
+    with pytest.raises(ValueError):
+        charge_usage(t)
+
+
+def _refusal(t, reason):
+    c = t["preparation"][0]["charge"]
+    d = c["detail"]
+    for stats in (c, t["method_usage"]["phase"]["charge"]):
+        stats.update(applied=0, rejected=1)
+    c.update(accepted=False, reason=reason, Q=d["initial_Q"], D=d["initial_D"], residual=d["initial_residual"])
+    d.update(accepted=False, reason=reason)
+    return d
+
+
+@pytest.mark.parametrize("reason", ["mask_change", "prediction_mismatch", "lost_tolerance"])
+def test_drift_krylov_nonlinear_refusals_restore_initial_candidate(reason):
+    t = _drift()
+    d = _refusal(t, reason)
+    if reason == "mask_change":
+        d.update(mask_output=1, mask_changed=1)
+    elif reason == "prediction_mismatch":
+        d.update(trial_D=.1)
+    else:
+        d["initial_norms"]["wn"] = t["preparation"][0]["charge"]["wn"] = 0.
+        d["trial_norms"]["wn"] = .01
+    charge_usage(t)
+    t["preparation"][0]["charge"]["Q"] = d["trial_Q"]
+    with pytest.raises(ValueError, match="fallback"):
+        charge_usage(t)
+
+
+@pytest.mark.parametrize("reason", ["residual_infeasible", "basis_rank", "rank_deficient", "drift_rank"])
+def test_drift_krylov_rejects_bad_rank_or_empty_reachable_interval(reason):
+    t = _drift()
+    c = t["preparation"][0]["charge"]
+    d = _refusal(t, reason)
+    for stats in (d, c, t["method_usage"]["phase"]["charge"]):
+        stats.update(raw_calls=1, tangent_calls=4)
+    for key in ("free", "fraction", "trial_Q", "trial_D", "trial_residual",
+                "trial_frozen", "vector_error", "predicted_D", "predicted_Q", "predicted_residual", "DI", "DD",
+                "mask_input", "mask_output", "mask_changed", "initial_norms", "trial_norms", "branch_inverse",
+                "step_max_gamma", "step_max_U"):
+        del d[key]
+    if reason != "basis_rank":
+        for key in ("drift_mode", "drift_target", "drift_residual"):
+            del d[key]
+    if reason in ("residual_infeasible", "rank_deficient"):
+        for key in ("drift_low", "drift_high", "drift_radius", "drift_slack_low", "drift_slack_high"):
+            del d[key]
+    if reason == "residual_infeasible":
+        d.update(hessenberg=[0., 1.], minimum_D=d["initial_D"], linear_minimum=.125, drift_slack_feasible=False)
+    elif reason == "basis_rank":
+        d.update(basis_R=[0.], basis_singular_values=[0.], basis_rank=0)
+    elif reason == "rank_deficient":
+        d.update(hessenberg=[0., 0.], rank=0, smin=0., smax=0., singular_values=[0.], drift_lost=.5)
+        for key in ("minimum_D", "linear_minimum", "drift_slack_feasible", "drift_gain", "drift_floor"):
+            del d[key]
+    else:
+        d.update(drift_columns=[0.], drift_gain=0., drift_radius=0., minimum_D=.09375,
+                 drift_low=.09375, drift_high=.09375, drift_slack_low=.09375, drift_slack_high=.09375)
+    charge_usage(t)
+    d["reason"] = c["reason"] = "step_limit"
+    with pytest.raises(ValueError, match="phase drift"):
+        charge_usage(t)

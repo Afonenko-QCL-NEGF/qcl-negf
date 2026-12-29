@@ -1,4 +1,24 @@
-const _PHASE_CHARGE_METHODS = (:anderson,:metric,:constrained,:krylov,:filling)
+const _PHASE_DERIVATIVES = (:krylov,:drift_krylov,:filling)
+const _PHASE_CHARGE_METHODS = (:anderson,:metric,:constrained,_PHASE_DERIVATIVES...)
+
+# Проверяем происхождение и фактическую пробу до записи сводки и на
+# рестарте. Интервал достижимости по малой матрице пересчитывает Analysis.
+function _phase_drift_trial(c,plan)
+    d = c["detail"]
+    c["checked"] && c["accepted"]==d["accepted"]==(d["reason"]=="accepted") &&
+        d["reason"]==c["reason"] && 1<=d["raw_calls"]==c["raw_calls"]<=plan["raw_calls"] &&
+        0<=d["tangent_calls"]==c["tangent_calls"]<=plan["tangent_calls"] ||
+        throw(ArgumentError("invalid drift Krylov usage"))
+    prefix = c["accepted"] ? "trial_" : "initial_"
+    all(k->c[k]==d[prefix*k],("Q","D","residual")) ||
+        throw(ArgumentError("inconsistent drift Krylov response"))
+    if c["accepted"]
+        1<=d["rank"]==d["basis_rank"]==d["columns"]<=plan["max_columns"] && d["mask_changed"]==0 &&
+            d["drift_mode"] in ("minimum","band","reserve") &&
+            d["drift_low"]<=d["drift_target"]<=d["drift_high"] ||
+            throw(ArgumentError("invalid accepted drift Krylov step"))
+    end
+end
 
 # В сводке отличаем контроль сырой пары от применения коррекции.
 # Счётчики составляем по журналу заново, в том числе при рестарте.
@@ -7,6 +27,14 @@ function _phase_charge_usage(t,rows)
     method isa String && Symbol(method) in _PHASE_CHARGE_METHODS &&
         !isempty(rows) && (method=="metric")==haskey(t,"number_metric") ||
         throw(ArgumentError("invalid phase charge method"))
+    plan = get(t["phase_budget"],"drift_plan",nothing)
+    if method=="drift_krylov"
+        api = LinkedCore.linked_modular_phase_capabilities()
+        hasproperty(api,:drift_plan) && isequal(plan,_equilibrium_plain(api.drift_plan)) ||
+            throw(ArgumentError("inconsistent drift Krylov plan"))
+    elseif !isnothing(plan)
+        throw(ArgumentError("unexpected drift Krylov plan"))
+    end
     attempts = applied = checked = raw_calls = tangent_calls = 0
     for (j,r) in enumerate(rows)
         c = r["charge"]
@@ -25,6 +53,11 @@ function _phase_charge_usage(t,rows)
         if c["checked"]
             all(k->c[k] isa Float64 && isfinite(c[k]),("Q","D","wn","wp","width","dU","rP","residual")) ||
                 throw(ArgumentError("missing phase charge response"))
+        end
+        if method=="drift_krylov"
+            c["attempted"]==(j>get(t,"flux_steps",0) && j>=t["iteration"]["steps"]-1) ||
+                throw(ArgumentError("invalid drift Krylov schedule"))
+            c["attempted"] && _phase_drift_trial(c,plan)
         end
         c["exhausted"]==(j==t["iteration"]["steps"] && !c["ready"]) ||
             throw(ArgumentError("invalid phase charge budget status"))

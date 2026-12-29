@@ -49,7 +49,10 @@ function produce(folder)
         "C"=>stage("C",-1,"C0","transfer",2,4),
         "V"=>stage("V",-1,"C","none",1,0;repeat=true))
     if hasmethod(R.LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:charge_method,))
-        for method in ("anderson","metric","constrained","krylov","filling")
+        methods = ["anderson","metric","constrained","krylov","filling"]
+        get(R.LinkedCore.linked_modular_phase_capabilities(),:drift_krylov,false) &&
+            push!(methods,"drift_krylov")
+        for method in methods
             name = "X"*method
             receipts[name] = stage(name,-1,"F","transfer",2,4;method)
             receipts[name*"r"] = stage(name*"r",-1,name,"none",1,0;repeat=true)

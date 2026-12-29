@@ -7,7 +7,7 @@ const cards = V.V843PhaseInputs
 
 function run(id,la,mode,arm,seed)
     @assert arm in ("H","C","both") && id in ("S3","M6") && la in ("aligned","overlap")
-    @assert mode in ("starts","baseline","warm","anderson","metric","constrained","krylov","filling")
+    @assert mode in ("starts","baseline","warm","anderson","metric","constrained","krylov","drift_krylov","filling")
     method = mode in ("starts","baseline","warm") ? "legacy" : mode
     @assert (mode=="starts") == (arm=="both")
     @assert la=="aligned" || mode in ("starts","baseline")

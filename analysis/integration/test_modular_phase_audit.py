@@ -41,7 +41,10 @@ def check_phase_series(dest):
 
     field, swapped, h, c = map(source, ("F", "C0", "H", "C"))
     if (dest/"Xanderson").is_dir():
-        for method in ("anderson", "metric", "constrained", "krylov", "filling"):
+        methods = ["anderson", "metric", "constrained", "krylov", "filling"]
+        if (dest/"Xdrift_krylov").is_dir():
+            methods.append("drift_krylov")
+        for method in methods:
             name = "X"+method
             report = verify_modular_phases(dest/(name+".toml"), dest/name, restart=field[0], digest=field[1])
             charge = report["charge"]
@@ -49,6 +52,9 @@ def check_phase_series(dest):
             assert len(charge["Q"]) == 2 and len(charge["D"]) == 1
             assert charge["attempts"] == charge["rejected"]+charge["applied"] > 0
             assert charge["exhausted"] or charge["ready"] or charge["legacy_stop"]
+            if method == "drift_krylov":
+                assert 1 <= len(charge["trials"]) == charge["attempts"] <= 2
+                assert charge["trials"][-1]["reason"] == charge["reason"]
             repeated = audit_modular_phases(dest/(name+"r.toml"), dest/(name+"r"), restart=dest/name,
                                             digest=report["summary_sha256"], repeat=True)["verification"]
             assert repeated["charge_origin"] == method and "charge" not in repeated

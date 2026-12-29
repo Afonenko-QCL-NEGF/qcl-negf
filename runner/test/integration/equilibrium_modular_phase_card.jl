@@ -209,6 +209,8 @@ function exercise(root;chains_only=false)
         for (method,other) in (("bad",settings),("metric",merge(settings,Dict("number_metric"=>false))),
                 ("constrained",numbered),("anderson",merge(settings,Dict("transfer"=>"mean"))),
                 ("krylov",merge(settings,Dict("phase_la"=>"overlap"))),
+                ("drift_krylov",merge(settings,Dict("phase_la"=>"overlap"))),
+                ("drift_krylov",numbered),
                 ("filling",merge(settings,Dict("real_history"=>false))))
             @test_throws ArgumentError R.run_modular_phase_card(methodcard(method;rule_settings=other),bad;check=true)
         end
@@ -216,7 +218,14 @@ function exercise(root;chains_only=false)
         if !hasmethod(R.LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:charge_method,))
             @test_throws "requires a Solver" R.run_modular_phase_card(methodcard("metric"),bad;check=true)
         else
-            for method in ("anderson","metric","constrained","krylov","filling")
+            api = R.LinkedCore.linked_modular_phase_capabilities()
+            methods = ["anderson","metric","constrained","krylov","filling"]
+            if get(api,:drift_krylov,false)
+                push!(methods,"drift_krylov")
+            else
+                @test_throws "requires a Solver" R.run_modular_phase_card(methodcard("drift_krylov"),bad;check=true)
+            end
+            for method in methods
                 input = methodcard(method)
                 opts = (;restart=parent("F"),from=:used)
                 plan = R.run_modular_phase_card(input,bad;opts...,check=true)
@@ -246,6 +255,23 @@ function exercise(root;chains_only=false)
                 corrupt = deepcopy(result)
                 corrupt["method_usage"]["phase"]["charge"]["attempts"] += 1
                 @test_throws "inconsistent modular method usage" R._modular_check_usage(corrupt)
+                if method=="drift_krylov"
+                    p = plan["phase_budget"]
+                    @test p["drift_plan"]==R._equilibrium_plain(api.drift_plan)
+                    @test p["drift_plan"]["max_columns"]==3
+                    baseline = R.run_modular_phase_card(methodcard("krylov"),bad;opts...,check=true)
+                    @test p["extra_bytes"]==baseline["phase_budget"]["extra_bytes"]+2p["state_bytes"]
+                    @test 1<=u["attempts"]<=2 && c["tangent_calls"]<=10
+                    @test c["detail"]["accepted"]==c["accepted"]
+                    @test_throws "changed phase restart charge method" R.run_modular_phase_card(
+                        input,bad;restart=parent("krylov"),check=true)
+                    broken = deepcopy(result)
+                    broken["phase_budget"]["drift_plan"]["max_columns"] = 4
+                    @test_throws "drift Krylov plan" R._modular_check_usage(broken)
+                    broken = deepcopy(result)
+                    last(broken["preparation"])["charge"]["detail"]["raw_calls"] = 0
+                    @test_throws "drift Krylov usage" R._modular_check_usage(broken)
+                end
             end
             @test_throws "changed phase restart charge method" R.run_modular_phase_card(
                 methodcard("metric"),bad;restart=parent("anderson"),check=true)

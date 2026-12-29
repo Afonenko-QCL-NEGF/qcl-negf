@@ -121,6 +121,9 @@ function _phase_admission(request,output,nodes,weights,transfer,degree;real_hist
     t["phase_budget"] = _equilibrium_plain((;cost...,history,
         preparation_bytes=Int(preparation),free_bytes=Int(free)))
     charge_method===:legacy || (t["charge_method"]=String(charge_method))
+    if charge_method===:drift_krylov
+        t["phase_budget"]["drift_plan"] = _equilibrium_plain(LinkedCore.linked_modular_phase_capabilities().drift_plan)
+    end
     blocked_la && (t["phase_budget"]["la_block_bytes"]=block_bytes)
     if !isnothing(extended)
         rule = t["operator"]["rule"]
@@ -290,7 +293,9 @@ end
 Опция `charge_method` выбирает подготовку на полной паре `:resolved`.
 У `:anderson` сохраняется прежняя остановка. Метрика `:metric` включает
 невязку числа, `:constrained` задаёт ограничение на коэффициенты истории.
-Отдельные пробы `:krylov` и `:filling` требуют `phase_la=:aligned`.
+Отдельные пробы `:krylov`, `:drift_krylov` и `:filling` требуют `phase_la=:aligned`.
+`:drift_krylov` ограничивает дрейф при выборе шага на тех же столбцах,
+что и `:krylov`. В журнале сохраняются оба линейных прогноза и прямой ответ.
 По умолчанию действует `:legacy`. Восстановление свободной цепочки
 наследует только происхождение метода, без новых поправок.
 
@@ -343,11 +348,16 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
             charge_method in _PHASE_CHARGE_METHODS && transfer===:resolved &&
                 iteration.prepare===:transfer && iteration.steps>flux_steps && !iszero(options.shift) &&
                 real_history && options.history>=2 && number_metric==(charge_method===:metric) &&
-                (phase_la===:aligned || !(charge_method in (:krylov,:filling))) ||
+                (phase_la===:aligned || !(charge_method in _PHASE_DERIVATIVES)) ||
                 throw(ArgumentError("incompatible charge_method, phase rule or preparation"))
             hasmethod(LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:charge_method,)) &&
                 hasmethod(LinkedCore.linked_modular_phase_budget,NTuple{6,Int},(:charge_method,)) ||
                 throw(ArgumentError("charge_method requires a Solver with phase charge preparation and budget"))
+            if charge_method===:drift_krylov
+                api = LinkedCore.linked_modular_phase_capabilities()
+                get(api,:drift_krylov,false)===true && hasproperty(api,:drift_plan) ||
+                    throw(ArgumentError("drift_krylov requires a Solver with drift-constrained preparation"))
+            end
         end
         iszero(flux_steps) || (model.lo!==:off && iteration.prepare===:transfer &&
             0<options.shift<=request.input.cfg["lo_steps"] &&

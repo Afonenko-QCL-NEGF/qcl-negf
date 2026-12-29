@@ -5,9 +5,11 @@ import math
 
 from .equilibrium import _require, _same
 from .equilibrium_bdd_checkpoint import identical
+from .modular_phase_krylov import DRIFT_PLAN, check_drift_trial, drift_report
 
 
-_METHODS = ("anderson", "metric", "constrained", "krylov", "filling")
+_DERIVATIVES = ("krylov", "drift_krylov", "filling")
+_METHODS = ("anderson", "metric", "constrained", *_DERIVATIVES)
 _NORMS = ("wn", "wp", "width", "dU", "rP")
 
 
@@ -70,7 +72,7 @@ def _derivative(c):
              and d["trial_frozen"] <= max(1.e-11, d["initial_residual"])
              and d["vector_error"] <= 1.e-12+.1*max(d["initial_residual"], d["predicted_residual"]),
              "phase charge derivative response")
-    if c["method"] == "krylov":
+    if c["method"] in ("krylov", "drift_krylov"):
         _require(0 < d["rank"] == d["columns"] and 0. < d["fraction"] <= 1.
                  and d["smin"] > math.sqrt(math.ulp(1.))*max(1., d["smax"])
                  and d["base"] + d["fraction"]*d["free"] <= .1 + 1.e-14,
@@ -95,6 +97,11 @@ def _trial(c):
 def charge_usage(t):
     rows = t.get("preparation", [])
     usage = t.get("method_usage", {}).get("phase", {})
+    budget = t.get("phase_budget", {})
+    if t.get("charge_method") == "drift_krylov":
+        _require(identical(budget.get("drift_plan"), DRIFT_PLAN), "phase drift Krylov plan")
+    else:
+        _require("drift_plan" not in budget, "unexpected phase drift plan")
     if "charge_method" not in t:
         _require("charge" not in usage and not any("charge" in row for row in rows),
                  "unlabelled phase charge preparation")
@@ -105,7 +112,7 @@ def charge_usage(t):
     _require(method in _METHODS and len(rows) > flux and t["shift"] and
              t["iteration"]["prepare"] == "transfer" and t.get("history_storage") == "real_diagonal" and
              rule["transfer"] == "resolved" and (method == "metric") == ("number_metric" in t)
-             and ("phase_la" not in rule or method not in ("krylov", "filling"))
+             and ("phase_la" not in rule or method not in _DERIVATIVES)
              and "charge_origin" not in t and "charge" in usage, "phase charge settings")
     depth, steps = t["request"]["history"], t["iteration"]["steps"]
     attempts = applied = checked = raw_calls = tangent_calls = 0
@@ -131,7 +138,7 @@ def charge_usage(t):
             abs(m["I"]-1.), *(m[k] for k in _NORMS)) <= 1.e-11
         _require(c["ready"] == ready and c["exhausted"] == (j == steps and not ready) and
                  c.get("legacy_stop", False) is legacy_stop, "phase charge stopping rule")
-        derivative = method in ("krylov", "filling")
+        derivative = method in _DERIVATIVES
         _require(c["attempted"] == (j > flux and (not derivative or j >= steps-1))
                  and (c["checked"] == (c["raw_calls"] > 0)) and (derivative or c["tangent_calls"] == 0),
                  "phase charge trial schedule")
@@ -145,6 +152,8 @@ def charge_usage(t):
             if c["checked"]:
                 _same(c["prediction"], row["mixing"]["number_prediction"], "phase raw forecast")
                 _same(c["prediction_error"], c["Q"]-c["prediction"], "phase raw response")
+        if method == "drift_krylov":
+            check_drift_trial(c)
         if (derivative or method == "constrained") and c["attempted"]:
             _trial(c)
             if derivative:
@@ -176,4 +185,6 @@ def charge_report(t, measured):
                   response_Q=c["Q"], response_D=c["D"], reason=c["reason"])
     if t["charge_method"] == "metric":
         report.update(prediction=c["prediction"], direct_prediction_error=q[0]-c["prediction"])
+    if t["charge_method"] == "drift_krylov":
+        report["trials"] = [drift_report(row) for row in t["preparation"] if row["charge"]["attempted"]]
     return report

@@ -40,8 +40,8 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
     !isempty(models) && allunique(models) && all(id->id in allowed,models) &&
         allunique(points) && 0 in points && all(i->i isa Int && -1<=i<=136, points) &&
         phase_la in ("aligned","overlap") && preview isa Bool && balance_flux isa Bool &&
-        charge_method in ("legacy","anderson","metric","constrained","krylov","filling") &&
-        (phase_la=="aligned" || !(charge_method in ("krylov","filling"))) ||
+        charge_method in ("legacy","anderson","metric","constrained","krylov","drift_krylov","filling") &&
+        (phase_la=="aligned" || !(charge_method in ("krylov","drift_krylov","filling"))) ||
         throw(ArgumentError("invalid V843 series"))
     src = dirname(profile_file)
     root = abspath(directory)
