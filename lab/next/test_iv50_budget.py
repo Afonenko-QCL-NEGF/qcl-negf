@@ -21,6 +21,24 @@ RETURNS = os.environ.get("QCL_IV50_RETURNS")
 
 
 class StageBudget(unittest.TestCase):
+    def test_explicit_moment_order_and_actual_zero_input(self):
+        cfg = {}
+        plan = dict(configuration=cfg, input_sha256="b"*64, zero=dict(prepare_history=3),
+                    passport=dict(lattice_K=50., voltage_per_period_V=0.))
+        origin = dict(radial_order=0, input_sha256="b"*64, prepare_history=3,
+                      lattice_K=50., voltage_per_period_V=0.)
+        ib.check_origin({}, plan)
+        ib.check_origin(origin, plan)
+        for key, value in (("prepare_history", 0), ("input_sha256", "a"*64), ("lattice_K", 140.),
+                           ("voltage_per_period_V", 0.01), ("radial_order", 2), ("radial_order", False)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                ib.check_origin(origin | {key:value}, plan)
+        cfg["bdd_radial_order"] = 2
+        ib.check_origin(dict(radial_order=2), plan)
+        ib.check_origin(origin | {"radial_order":2}, plan)
+        with self.assertRaises(ValueError):
+            ib.check_origin(origin, plan)
+
     def test_fresh_gl2_packet_with_root_and_free(self):
         def step(prev, mode, **kwargs):
             options = dict(mode=mode, packed_area=True, area_order=4, area_rule="midpoint",

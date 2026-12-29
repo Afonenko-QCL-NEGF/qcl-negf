@@ -63,6 +63,20 @@ end
 module Resources
 include("../../scripts/resource_plan.jl")
 end
+module GeneratedProfiles
+include("../../../lab/next/shift28/test_inputs.jl")
+end
+@testset "Явные точки входа примеров и сценариев" begin
+    scripts = joinpath(root,"runner","scripts")
+    examples = joinpath(root,"runner","examples")
+    julia_files(dir) = Set(filter(f->endswith(f,".jl"),readdir(dir)))
+    @test julia_files(scripts)==Set(["resource_plan.jl","calibrate_production_kernels.jl",
+        "linked_archive_replay.jl","scientific_workflow.jl","validate_configuration.jl"])
+    @test julia_files(examples)==Set(["04_closed_tutorial.jl","05_visualization.jl",
+        "06_reference2019_production.jl","07_run_from_yaml.jl","08_reference2019_expert_report.jl",
+        "09_reference2019_production_study.jl","11_scientific_plan.jl","12_saved_series_analysis.jl",
+        "13_v843_phase_inputs.jl"])
+end
 @testset "Параметры оценки ресурсов" begin
     base = ["--configuration","source","--output","report"]
     @test Resources.parse_arguments(base).benchmark===false

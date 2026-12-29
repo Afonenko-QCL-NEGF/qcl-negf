@@ -22,6 +22,22 @@ def require(ok, label):
         raise ValueError(f"iv50 budget: {label}")
 
 
+def check_origin(origin, plan):
+    """В первых планах нулевой порядок обозначался отсутствием ключа."""
+    cfg = plan["configuration"]
+    radial = origin.get("radial_order", 0)
+    require(type(radial) is int and radial == cfg.get("bdd_radial_order", 0), "радиальная мера")
+    keys = {"input_sha256", "prepare_history", "lattice_K", "voltage_per_period_V"}
+    if keys.intersection(origin):
+        require(keys <= origin.keys() and "radial_order" in origin
+                and origin["input_sha256"] == plan["input_sha256"]
+                and type(origin["prepare_history"]) is int
+                and origin["prepare_history"] == plan["zero"]["prepare_history"]
+                and origin["lattice_K"] == plan["passport"]["lattice_K"] == 50
+                and origin["voltage_per_period_V"] == plan["passport"]["voltage_per_period_V"] == 0,
+                "вход и подготовка нуля")
+
+
 def checked_plan(path):
     """Проверить сам план через Analysis и привязку к роли из iv50_zero.jl."""
     from qcl_negf_results.equilibrium_bdd_layout import verify_bdd_plan
@@ -36,6 +52,7 @@ def checked_plan(path):
     verified = verify_bdd_plan(card, path)
     require(path.read_bytes() == raw, "план изменился при чтении")
     cfg = plan["configuration"]
+    check_origin(origin, plan)
     require(
         "zero" in verified["storage"] and "mass_storage" in plan["zero"],
         "требуется план equilibrium-causal-zero с измерением массы",
@@ -50,7 +67,6 @@ def checked_plan(path):
     require(
         origin["interface"] == cfg["bdd_interface"]
         and origin["projection"] == ("coordinates" if cfg["bdd_coordinates"] else "Q23")
-        and origin.get("radial_order") == cfg.get("bdd_radial_order")
         and (cfg["bdd_coordinates"] or cfg["rank"] == 23)
         and {"M": 23, "F": 26}.get(origin["measure"]) == cfg["rings"]
         and cfg["gauss_orders"] == [1] * cfg["rings"],
