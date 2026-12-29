@@ -60,9 +60,12 @@ def run():
     out = work/"result"
     need(platform.node().upper()=="QC" and str(work).lower().startswith("r:\\execute\\")
          and sys.version_info[:2]==(3,14), "QC slot expected")
-    need(digest(work/"numpy.whl")==Path("numpy.lock").read_text().split()[1], "numpy package")
-    with zipfile.ZipFile("numpy.whl") as wheel:
-        wheel.extractall("deps")
+    for key in ("numpy", "h5py"):
+        path = work/(key+".whl")
+        if digest(path) != (work/(key+".lock")).read_text().split()[1]:
+            raise ValueError("unverified wheel "+key)
+        with zipfile.ZipFile(path) as wheel:
+            wheel.extractall("deps")
     sys.path[:0] = [str(work/p) for p in ("deps",".","analysis/src","lab/next/shift28","analysis/integration","testlib")]
     import numpy as np
     import audit

@@ -33,8 +33,12 @@ def run():
             or time.time() >= spec["stop"] or sys.version_info[:2] != (3, 14)):
         raise ValueError("outside admitted QC slot")
     verify(work, "check.sha256")
-    with zipfile.ZipFile("numpy.whl") as wheel:
-        wheel.extractall("deps")
+    for key in ("numpy", "h5py"):
+        path = work/(key+".whl")
+        if digest(path) != (work/(key+".lock")).read_text().split()[1]:
+            raise ValueError("unverified wheel "+key)
+        with zipfile.ZipFile(path) as wheel:
+            wheel.extractall("deps")
     code = work/"source"
     sys.path[:0] = [str(work/"deps"), str(code), str(code/"analysis/src"), str(code/"lab/next/shift28")]
     import numpy as np
