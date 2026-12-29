@@ -16,7 +16,19 @@ function plans(model, count, h)
         cap = parse(Int,ENV["QCL_SLOT_MEMORY_BYTES"])
         for label in ("Z", (h < 0 ? "m" : "p")*lpad(string(abs(h)),2,'0')*"-H")
             out = joinpath(root,label)
-            t = V.R.run_modular_phase_card(joinpath(cards,label*".toml"),out;check=true)
+            card = joinpath(cards,label*".toml")
+            # Для оценки памяти до получения Z нет массивов родителя.
+            # Отдельно проверяем, что такой неполный вызов CLI запрещён.
+            t = if label=="Z"
+                V.R.run_modular_phase_card(card,out;check=true)
+            else
+                @test_throws ArgumentError V.R.run_modular_phase_card(card,out;check=true)
+                request = V.R._modular_request(card;phase_card=true)
+                route = V.R._phase_series(card,request)
+                @test route.parent==index[label]["parent"] && route.from=="used"
+                rule = V.R._modular_phase_settings(request.r)
+                V.R._run_modular_phases(request,out;rule...,check=true)
+            end
             V.check(t,model,"aligned",index[label],versions,cap)
             @test !ispath(out)
             @test length(t["operator"]["rule"]["nodes"])==count

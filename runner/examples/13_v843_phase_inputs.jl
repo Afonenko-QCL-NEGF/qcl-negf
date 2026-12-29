@@ -11,28 +11,58 @@ function publish(path,card)
     return digest(path)
 end
 
+function profile_keys(c,section,required,optional=())
+    c isa AbstractDict || throw(ArgumentError("expected a table for $section"))
+    for k in keys(c)
+        k in required || k in optional || throw(ArgumentError("unknown $section key: $k"))
+    end
+    for k in required
+        haskey(c,k) || throw(ArgumentError("missing $section key: $k"))
+    end
+end
+
 function profile(path)
     c = TOML.parsefile(path)
-    c["schema"]=="qcl-v843-phase-profile/v1" && c["base"]=="modular-140K.toml" &&
+    counts = ("energy_lo_min","energy_lo_max","offgrid","gamma_degree","thermal_history",
+              "thermal_free","transfer_steps","field_free","positive_flux_steps")
+    profile_keys(c,"profile",("schema","base","points","unit_mV","exchange","S3","M6",counts...),
+                 ("phase_la","charge_method","balance_flux"))
+    all(k->c[k] isa Int,counts) && c["thermal_history"] in 2:24 &&
+        c["schema"]=="qcl-v843-phase-profile/v1" && c["base"]=="modular-140K.toml" &&
         c["points"]==[0,-1,1,27,35] && all(x->x isa Int,c["points"]) &&
         c["unit_mV"]==0.5734375 && (c["energy_lo_min"],c["energy_lo_max"])==(-8,36) &&
         c["offgrid"]==3 && c["gamma_degree"]==7 && c["exchange"]==.01 &&
         c["thermal_free"]==5 && c["field_free"]==8 &&
         0<c["positive_flux_steps"]<c["transfer_steps"]<=1050-c["field_free"]-2 ||
         throw(ArgumentError("inconsistent diagnostic profile"))
+    get(c,"phase_la","") isa String && get(c,"charge_method","") isa String &&
+        get(c,"balance_flux",true) isa Bool || throw(ArgumentError("invalid profile options"))
     for id in ("S3","M6")
         m = c[id]
-        m["lo_steps"]*c["offgrid"]*m["midpoints"]==6912 && m["lo_steps"]%64==0 &&
-            m["thermal_steps"] in 1:1045 && c["thermal_history"] in 2:24 &&
+        profile_keys(m,id,("lo_steps","midpoints","thermal_steps","field_history"))
+        all(x->x isa Int && x>0,values(m)) &&
+            big(m["lo_steps"])*c["offgrid"]*m["midpoints"]==6912 && m["lo_steps"]%64==0 &&
+            m["thermal_steps"] in 1:1045 &&
             m["field_history"] in 2:24 || throw(ArgumentError("invalid measure or budget for $id"))
     end
     return c
 end
 
-function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="aligned",
-                preview=false, balance_flux=true, preview_midpoints=nothing, charge_method="legacy")
+# Умолчание применимо только при отсутствии выбора в обоих источниках.
+function option(c,key,arg,default)
+    isnothing(arg) && return get(c,key,default)
+    haskey(c,key) && c[key]!=arg && throw(ArgumentError("conflicting profile and argument: $key"))
+    return arg
+end
+
+function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la=nothing,
+                preview=false, balance_flux=nothing, preview_midpoints=nothing, charge_method=nothing)
     profile_file = abspath(path)
+    profile_sha = digest(profile_file)
     c = profile(profile_file)
+    phase_la = option(c,"phase_la",phase_la,"aligned")
+    charge_method = option(c,"charge_method",charge_method,"legacy")
+    balance_flux = option(c,"balance_flux",balance_flux,true)
     points = isnothing(points) ? c["points"] : collect(points)
     allowed = preview === true ? ("S3","S4","S5","M6","M7","M8","S3IIArea","S3IIPairs") : ("S3","M6")
     isnothing(preview_midpoints) || (preview===true && preview_midpoints isa Int &&
@@ -77,12 +107,12 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
                 "real_history"=>steps>0,"regularize"=>transfer,"flux_steps"=>flux,
                 "reduce_la"=>steps>0,"grouped_free_la"=>true)
             swap && (rule["exchange"]=c["exchange"])
-            if transfer && charge_method!="legacy"
+            if transfer
                 rule["charge_method"] = charge_method
                 charge_method=="metric" && (rule["number_metric"]=true)
             end
             r = Dict{String,Any}("schema"=>"qcl-modular-phase-input/v1","base"=>"expanded.toml",
-                "phase_rule"=>rule,"model"=>id,"backend"=>"band","dispersion"=>"causal",
+                "series_stage"=>name,"phase_rule"=>rule,"model"=>id,"backend"=>"band","dispersion"=>"causal",
                 "phases"=>17,"tails"=>0,"accelerator"=>"diagonal","la_sampling"=>"resolved",
                 "offgrid"=>c["offgrid"],"shift"=>shift,"check_pairs"=>true,"prepare"=>mode,
                 "steps"=>steps,"blend"=>.5,"history"=>(transfer ? m["field_history"] : c["thermal_history"]),
@@ -111,8 +141,9 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
                 card(k*"r",i,"none",0,1;parent=k,from="used",repeat=true)
             end
         end
-        record = Dict("schema"=>"qcl-v843-phase-cards/v1","model"=>id,
-            "profile_sha256"=>digest(profile_file),"base_sha256"=>background,"cards"=>index)
+        digest(profile_file)==profile_sha || throw(ArgumentError("changed V843 profile"))
+        record = Dict("schema"=>"qcl-v843-phase-cards/v1","model"=>id,"preview"=>preview,
+            "profile_sha256"=>profile_sha,"base_sha256"=>background,"cards"=>index)
         publish(joinpath(target,"index.toml"),record)
     end
     return root

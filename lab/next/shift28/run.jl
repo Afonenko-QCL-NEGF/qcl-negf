@@ -78,7 +78,7 @@ function inherit(work,seed,meta,cards)
     meta["seed_receipt"]=suite["receipt"]
 end
 
-function run(id,points;la="aligned",preview=true,seed=nothing,balance_flux=true,preview_midpoints=nothing)
+function run(id,points;preview::Bool,la="aligned",seed=nothing,balance_flux=true,preview_midpoints=nothing)
     work = abspath("batch")
     mkdir(work)
     cap = parse(Int,ENV["QCL_SLOT_MEMORY_BYTES"])
@@ -89,6 +89,7 @@ function run(id,points;la="aligned",preview=true,seed=nothing,balance_flux=true,
         joinpath(work,"cards");models=[id],points=[0;points],phase_la=la,preview,balance_flux,preview_midpoints)
     cards = joinpath(base,id,"examples","v843-spectrum")
     idx = TOML.parsefile(joinpath(cards,"index.toml"))
+    @assert idx["preview"]===preview
     meta = Dict{String,Any}("schema"=>"qcl-v843-shift/v1","versions"=>versions,
         "app"=>readchomp("app.rev"),"phase_la"=>la,"preview"=>preview,"indices"=>points,
         "balance_flux"=>balance_flux,"model"=>id,"process"=>"started","diagnostic_only"=>true,"physical_validation"=>"pending",

@@ -29,6 +29,81 @@ def _digest(p):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _series_entry(cards, stage, t, *, marked):
+    """Восстановить маршрут V843 по номеру поля независимо от записанного родителя."""
+    spec, req = cards.get(stage), t["request"]
+    _require(isinstance(spec, dict) and req.get("series_stage") == (stage if marked else None)
+             and req.get("schema") == "qcl-modular-phase-input/v1" and req.get("base") == "expanded.toml"
+             and spec.get("sha256") == t["input_sha256"], "phase series card")
+    h, n = spec.get("index"), t["configuration"]["lo_steps"]
+    _require(type(h) is int and -1 <= h <= 136 and type(n) is int and n > 0 and n % 64 == 0,
+             "phase series axis")
+    prefix = ("m" if h < 0 else "p") + f"{abs(h):02d}-" if h else ""
+    # У H и C одна физическая точка. C получает F.used после обмена в C0.
+    parents = {"Z": "", "Zr": "Z"} if not h else {
+        "F": "Z", "Fr": prefix+"F", "D2": prefix+"F", "C0": prefix+"F",
+        "H": prefix+"F", "C": prefix+"C0", "Hr": prefix+"H", "Cr": prefix+"C",
+    }
+    role = stage.removeprefix(prefix)
+    _require(stage.startswith(prefix) and role in parents, "phase series stage")
+    parent = parents[role]
+    mode = "fresh" if role in ("Z", "F", "D2") else "used"
+    repeat = role.endswith("r")
+    shift, mv = h*(n//64), h*0.5734375
+    expected = {"index": h, "shift": shift, "mV": mv, "parent": parent,
+                "from": mode, "repeat": repeat, "sha256": t["input_sha256"]}
+    _require(identical(spec, expected) and identical(req.get("shift"), shift)
+             and identical(t["shift"], shift*req.get("offgrid", 1)), "phase series index")
+    _same(t["voltage"]*t["axes"]["energy_scale_eV"]*1.e3, mv, "phase series voltage", rtol=1.e-12)
+    prepare = "thermal" if role == "Z" else "transfer" if role in ("H", "C") else "none"
+    free = {"Z": 5, "H": 8, "C": 8, "D2": 2}.get(role, 1)
+    _require(req.get("prepare") == prepare and (req.get("steps", 0) > 0) == (prepare != "none")
+             and identical(req.get("free"), free) and len(t["checks"]) == free
+             and ("exchange" in req["phase_rule"]) == ("exchange" in t) == (role == "C0")
+             and (role != "C0" or req["phase_rule"]["exchange"] == t["exchange"]["fraction"] == .01)
+             and t.get("restart_mode") == (mode if parent else None)
+             and ("replay" in t) == repeat, "phase series operation")
+    return parent, repeat
+
+
+def _series_card(card, t, old):
+    """У старых карточек роль определяется именем файла в соседнем индексе."""
+    index = card.with_name("index.toml")
+    marked = "series_stage" in t["request"]
+    if not marked and not index.exists() and not index.is_symlink():
+        return None
+    signature = _digest(index)
+    plan = tomllib.loads(index.read_text())
+    cards, stage = plan.get("cards", {}), card.stem
+    if not marked and isinstance(cards, dict) and stage not in cards:
+        return None
+    _require(isinstance(cards, dict) and card.name == stage+".toml"
+             and plan.get("schema") == "qcl-v843-phase-cards/v1"
+             and plan.get("model") == t["request"]["model"] == t["model"]["id"]
+             and plan.get("base_sha256") == t["base_sha256"], "phase series manifest")
+    if marked:
+        preview = plan.get("preview")
+        n = t["configuration"]["lo_steps"]
+        m = len(t["request"]["phase_rule"]["nodes"])
+        _require(type(preview) is bool and identical(t["request"].get("offgrid"), 3)
+                 and ((n == 64 and m in (2, 3, 4)) if preview else
+                      (n*3*m == 6912 and plan["model"] in ("S3", "M6"))), "phase series measure")
+        p = t["passport"]
+        _require(p["lattice_K"] == p["lo_K"] == 140 and p["lo_meV"] == 36.7,
+                 "phase series material")
+    parent, repeat = _series_entry(cards, stage, t, marked=marked)
+    _require(bool(parent) == (old is not None), "phase series restart")
+    if parent:
+        path = card.with_name(parent+".toml")
+        _require(_digest(path) == old["input_sha256"] and identical(tomllib.loads(path.read_text()), old["request"])
+                 and old["request"]["model"] == plan["model"], "phase series parent")
+        _series_entry(cards, parent, old, marked=marked)
+        if repeat:
+            _require(identical(t["replay"], [dict(summary_sha256=t["previous_sha256"], step=len(old["checks"]))]),
+                     "phase series replay")
+    return signature
+
+
 def _rule(t):
     a, r = t["axes"], t["operator"]["rule"]
     x, w = np.asarray(r["nodes"]), np.asarray(r["weights"])
@@ -679,6 +754,15 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
              and identical(t["request"], tomllib.loads(card.read_text())) and t["input_sha256"] == _digest(card)
              and t["base_sha256"] == _digest(card.parent/t["request"]["base"]), "phase input")
     _phase_card(t)
+    _require(("previous_sha256" in t) == ("restart_mode" in t) == (restart is not None) == (digest is not None),
+             "phase parent")
+    old = None
+    if restart is not None:
+        path = Path(restart)/"summary.toml"
+        _require(_digest(path) == t["previous_sha256"] == digest, "phase restart signature")
+        old = tomllib.loads(path.read_text())
+        _require(old["schema"] == "qcl-modular-phases/v1", "phase restart parent")
+    series = _series_card(card, t, old)
     _base_inputs(card, t, t["request"])
     rule, terms = _rule(t), _kernels(root, t)
     la = terms.get("acoustic")
@@ -693,18 +777,12 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
         _require(restart is not None and t["restart_mode"] == "used" and "exchange" not in t
                  and not t.get("preparation") and t["iteration"]["prepare"] == "none"
                  and len(t["checks"]) == len(replay) == len(t["replay"]), "phase replay schedule")
-    _require(("previous_sha256" in t) == ("restart_mode" in t) == (restart is not None) == (digest is not None),
-             "phase parent")
     _require("charge_origin" not in t or (restart is not None and t["iteration"]["prepare"] == "none"),
              "unexpected phase charge origin")
     _require("exchange" not in t or (restart is not None and t["restart_mode"] == "used" and t["shift"] != 0),
              "phase exchange parent")
     previous, mode = None, "fresh"
     if restart is not None:
-        path = Path(restart)/"summary.toml"
-        _require(_digest(path) == t["previous_sha256"] == digest, "phase restart signature")
-        old = tomllib.loads(path.read_text())
-        _require(old["schema"] == "qcl-modular-phases/v1", "phase restart parent")
         charge_parent(t, old)
         for key in ("operator", "versions", "model", "configuration", "base_sha256", "measure", "units",
                     "axes", "passport", "kernel_witness", "source_identity", "mode_endian"):
@@ -763,4 +841,8 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
         report["charge"] = charge_report(t, measurements)
     if "charge_origin" in t:
         report["charge_origin"] = t["charge_origin"]
+    if series is not None:
+        _require(series == _digest(card.with_name("index.toml")) and _digest(card) == t["input_sha256"],
+                 "changed phase series")
+        report.update(series_stage=card.stem, series_index_sha256=series)
     return report

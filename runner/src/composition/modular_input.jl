@@ -50,7 +50,7 @@ function _modular_request(card;phase_card=false)
         throw(ArgumentError("invalid modular TOML"))
     end
     schema = phase_card ? "qcl-modular-phase-input/v1" : "qcl-modular-input/v1"
-    allowed = phase_card ? (_MODULAR_KEYS...,"phase_rule") : _MODULAR_KEYS
+    allowed = phase_card ? (_MODULAR_KEYS...,"phase_rule","series_stage") : _MODULAR_KEYS
     get(r,"schema",nothing)==schema && all(in(allowed),keys(r)) &&
         (!phase_card || get(r,"phase_rule",nothing) isa AbstractDict) &&
         get(r,"base",nothing) isa String && !isempty(r["base"]) && !isabspath(r["base"]) &&

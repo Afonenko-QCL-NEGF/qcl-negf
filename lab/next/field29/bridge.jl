@@ -49,6 +49,11 @@ function run(id,arm,seed)
         card=joinpath(folder,"p01-F.toml")
         spec=TOML.parsefile(joinpath(folder,"index.toml"))["cards"]["p01-F"]
         @assert sha(card)==spec["sha256"]
+        # Отдельный импорт архивного used. Обычный F требует рестарт Z.fresh.
+        imported=TOML.parsefile(card)
+        @assert pop!(imported,"series_stage")=="p01-F"
+        card=joinpath(folder,"import-"*stage*".toml")
+        spec["sha256"]=V.V843PhaseInputs.publish(card,imported)
         req=R._modular_request(card;phase_card=true)
         rule=R._modular_phase_settings(req.r)
         @assert rule.degree==7 && rule.grouped_free_la && rule.transfer===:resolved

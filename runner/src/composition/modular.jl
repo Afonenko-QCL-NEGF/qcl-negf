@@ -21,6 +21,7 @@ include("modular_group_start.jl")
 include("modular_phase.jl")
 include("modular_phase_charge.jl")
 include("modular_phase_run.jl")
+include("modular_phase_series.jl")
 include("modular_phase_card.jl")
 
 export run_modular

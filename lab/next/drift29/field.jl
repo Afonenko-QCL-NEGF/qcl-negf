@@ -36,10 +36,16 @@ function run(id,la,mode,arm,seed)
         src = joinpath(folder,"p01-"*key*".toml")
         @assert cards.digest(src)==spec["sha256"]
         input = TOML.parsefile(src)
-        if input["prepare"]=="transfer" && mode!="baseline"
-            @assert input["steps"]==1040 && input["free"]==8
-            input["steps"] = mode=="warm" ? 960 : 80
-            input["free"] = mode=="warm" ? 1 : 8
+        if !(mode in ("starts","baseline"))
+            # Разрез 960+80 и его повтор имеют собственную цепочку origin/link.toml.
+            # Не выдавать их за этапы стандартного индекса с 1040 шагами.
+            @assert pop!(input,"series_stage")=="p01-"*key
+            @assert (key==arm && !repeat) || (key==arm*"r" && repeat && previous==arm)
+            if !repeat
+                @assert input["prepare"]=="transfer" && input["steps"]==1040 && input["free"]==8
+                input["steps"] = mode=="warm" ? 960 : 80
+                input["free"] = mode=="warm" ? 1 : 8
+            end
             src = joinpath(folder,name*".toml")
             spec["sha256"] = cards.publish(src,input)
         end

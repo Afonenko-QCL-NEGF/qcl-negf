@@ -6,6 +6,7 @@ import tomllib
 
 import numpy as np
 
+from .equilibrium_bdd_checkpoint import identical
 from .modular_phase_response import phase_response
 from .modular_phase_run import _arrays, _digest, _exchange_witness, _rule
 
@@ -175,6 +176,26 @@ def phase_start_report(field, exchange, first, second):
     if ("exchange" in f or "exchange" not in c or any(len(t["checks"]) != 1
             or t["iteration"]["prepare"] != "none" or t.get("preparation") for t in (f, c))):
         raise ValueError("expected one initial exchange and no preparation")
+    # В индексированной серии один и тот же план подготовки подписан
+    # разными ролями. Перед сравнением проверяем каждую вместе с полем.
+    prefix = None
+    if "series_stage" in f["request"]:
+        n = f["configuration"]["lo_steps"]
+        if type(n) is not int or n <= 0 or n % 64:
+            raise ValueError("invalid phase comparison axis")
+        h, rem = divmod(f["request"]["shift"], n//64)
+        if rem or not h or not -1 <= h <= 136:
+            raise ValueError("invalid phase comparison field")
+        prefix = ("m" if h < 0 else "p") + f"{abs(h):02d}-"
+
+    def request(t, role):
+        req = t["request"].copy()
+        if req.pop("series_stage", None) != (prefix+role if prefix else None):
+            raise ValueError("different phase comparison stage")
+        return req
+
+    request(f, "F")
+    request(c, "C0")
     rule = _rule(f)
     axes = f["axes"]
     shape = (axes["nz"], axes["ne"], axes["nk"], len(rule[0]))
@@ -185,7 +206,7 @@ def phase_start_report(field, exchange, first, second):
               "flux_steps", "number_transfer", "number_metric", "preparation_sigma", "history_spacing",
               "charge_method", "charge_origin")
 
-    def chain(trajectory, parent):
+    def chain(trajectory, parent, role):
         steps, plans = [], []
         previous = None
         for ref in trajectory:
@@ -193,7 +214,8 @@ def phase_start_report(field, exchange, first, second):
             link(t, parent, "used" if not steps else "fresh")
             if ("exchange" in t or (steps and (t.get("preparation") or t["iteration"]["prepare"] != "none"))):
                 raise ValueError("extra correction in phase start trajectory")
-            plans.append((t["request"], t["iteration"], tuple(t.get(k) for k in policy)))
+            plans.append(dict(request=request(t, role), iteration=t["iteration"],
+                              policy={k: t[k] for k in policy if k in t}))
             for j, row in enumerate(t["checks"], 1):
                 if row["i"] != j or (previous is not None and any(
                         row["files"]["used_"+k] != previous["fresh_"+k] for k in ("n", "p", "U"))):
@@ -203,9 +225,9 @@ def phase_start_report(field, exchange, first, second):
             parent = ref[1]
         return steps, plans
 
-    h_steps, h_plan = chain(first, field[1])
-    c_steps, c_plan = chain(second, exchange[1])
-    if not h_steps or h_plan != c_plan:
+    h_steps, h_plan = chain(first, field[1], "H")
+    c_steps, c_plan = chain(second, exchange[1], "C")
+    if not h_steps or not identical(h_plan, c_plan):
         raise ValueError("different phase preparation or step counts")
 
     def compare(i, left, right):

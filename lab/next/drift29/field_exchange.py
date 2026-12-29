@@ -103,10 +103,16 @@ def _load(batch, name, report):
                           "source_identity", "versions", "base_sha256", "measure", "units", "mu", "shift", "voltage"):
                 require(identical(t[field], records["F"][field]), name+" "+key+" changed "+field)
     f, fr, c = records.values()
+    def stage_request(key):
+        req = dict(f["request"])
+        if "series_stage" in req:
+            require(req["series_stage"] == "p01-F", "wrong field stage")
+            req["series_stage"] = "p01-"+key
+        return req
     require(fr["replay"] == [dict(summary_sha256=hashes["F"], step=1)]
-            and identical(fr["checks"], f["checks"]) and identical(fr["request"], f["request"])
+            and identical(fr["checks"], f["checks"]) and identical(fr["request"], stage_request("Fr"))
             and c["exchange"]["fraction"] == .01
-            and identical(c["request"], dict(f["request"], phase_rule=dict(f["request"]["phase_rule"], exchange=.01)))
+            and identical(c["request"], dict(stage_request("C0"), phase_rule=dict(f["request"]["phase_rule"], exchange=.01)))
             and c["checks"][0]["files"]["used_U"] == f["checks"][0]["files"]["used_U"], name+" Fr or C0")
     rule = _rule(f)
     axes, p = f["axes"], f["passport"]

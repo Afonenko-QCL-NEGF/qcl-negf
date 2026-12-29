@@ -30,6 +30,13 @@ function _require_phase_solver(core::Module)
     return nothing
 end
 
+# Не полагаемся на умолчание Solver при явном выборе legacy в карточке.
+# Для автономных карточек без ключа сохраняем совместимость с прежним API.
+function _phase_charge_options(r,charge_method)
+    explicit = haskey(r,"phase_rule") && haskey(r["phase_rule"],"charge_method")
+    return explicit || charge_method!==:legacy ? (;charge_method) : NamedTuple()
+end
+
 # Точки с n,p на каждом узле имеют собственную схему.
 function _phase_admission(request,output,nodes,weights,transfer,degree;real_history=false,
         repeating=false,phase_la=:aligned,blocked_la=false,charge_method=:legacy)
@@ -59,7 +66,7 @@ function _phase_admission(request,output,nodes,weights,transfer,degree;real_hist
     (;nz,ne,nk,pad) = plan
     LinkedCore._modular_continuous_axes(ne,nodes,weights,degree)
     history = iszero(iteration.steps) ? 0 : options.history
-    charge = charge_method===:legacy ? NamedTuple() : (;charge_method)
+    charge = _phase_charge_options(r,charge_method)
     cost = LinkedCore.linked_modular_phase_budget(nz,ne,nk,pad,options.workers,length(nodes);
         history,degree,real_history,charge...)
     phase_la in (:aligned,:overlap) || throw(ArgumentError("unknown LA phase rule"))
@@ -132,6 +139,7 @@ function _phase_admission(request,output,nodes,weights,transfer,degree;real_hist
         rule["phase_la_plan"] = _equilibrium_plain(extended)
     end
     t["full_mass_verified"] = false
+    _phase_series_plan(t)
     return admission,t
 end
 
@@ -433,7 +441,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         if iteration.steps>0
             track = hasmethod(LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:report_usage,)) ?
                 (;report_usage=true) : NamedTuple()
-            charge_method===:legacy || (track=(;track...,charge_method))
+            track = merge(track,_phase_charge_options(request.r,charge_method))
             prep = LinkedCore.linked_modular_phase_prepare(q,state;iteration.prepare,
                 iteration.steps,iteration.blend,regularize,depth=options.history,reduce_la,blocked_la,flux_steps,
                 real_history,overlap,number_transfer,number_metric,reuse_pairs,spaced_history,observe,track...)

@@ -44,6 +44,7 @@ function run_modular_phase_card(card,output;restart=nothing,from=:fresh,replay=n
     _require_phase_solver(LinkedCore)
     request = _modular_request(abspath(card);phase_card=true)
     options = _modular_phase_settings(request.r)
+    _phase_series_restart(abspath(card),request,restart,from,replay)
     if replay===:last
         !isnothing(restart) && from===:used && request.iteration.free==1 ||
             throw(ArgumentError("repeating the last step requires one step from used"))

@@ -377,6 +377,7 @@ def test_phase_card_binds_settings_and_rejects_lookalikes():
              phase_budget=dict(history=3), history_policy="retry_peak",
              history_storage="real_diagonal", preparation_scatter="sum_common_la")
     _phase_card(t)
+    _phase_card(dict(t, request=dict(req, phase_rule=dict(v, charge_method="legacy"))))
     for key, value in (("blend", .75), ("check_pairs", False)):
         with pytest.raises(ValueError, match=key):
             _phase_card(dict(t, iteration=dict(t["iteration"], **{key: value})))

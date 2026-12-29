@@ -7,6 +7,8 @@ import tomllib
 
 import pytest
 
+from qcl_negf_results.modular_phase_run import _series_entry
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -41,6 +43,7 @@ def test_v843_phase_profiles(prepared, model, n, a, depth):
     directory = dest/model/"examples/v843-spectrum"
     index, base = (_load(directory/name) for name in ("index.toml", "expanded.toml"))
     assert index["model"] == model and index["profile_sha256"] == _digest(source)
+    assert index["preview"] is False
     assert index["base_sha256"] == _digest(directory/"expanded.toml")
     old = _load(source.parent/profile["base"])
     assert base == dict(old, energy_lo_max=36, lo_steps=n)
@@ -51,14 +54,27 @@ def test_v843_phase_profiles(prepared, model, n, a, depth):
     manifest = index["cards"]
     assert len(manifest) == 34
     assert {v["index"] for v in manifest.values()} == set(spec["first"])
+    assert manifest["p01-H"]["sha256"] != manifest["p01-C"]["sha256"]
     for key, entry in manifest.items():
         path = directory/(key+".toml")
         assert entry["sha256"] == _digest(path)
         v = _load(path)
+        assert v["series_stage"] == key
         assert v["model"] == model and v["schema"] == "qcl-modular-phase-input/v1" and v["check_pairs"]
         assert v["shift"] == entry["shift"] == entry["index"]*(n//64)
         assert entry["mV"] == pytest.approx(v["shift"]*spec["lo_meV"]/n)
         r = v["phase_rule"]
+        # Обход всех этапов генератора без решения уравнений.
+        summary = dict(request=v, input_sha256=entry["sha256"], configuration=base, checks=[{}]*v["free"],
+                       shift=v["shift"]*v["offgrid"], axes=dict(energy_scale_eV=1.),
+                       voltage=v["shift"]*spec["lo_meV"]/n*1.e-3)
+        if entry["parent"]:
+            summary["restart_mode"] = entry["from"]
+        if "exchange" in r:
+            summary["exchange"] = dict(fraction=r["exchange"])
+        if entry["repeat"]:
+            summary["replay"] = []
+        assert _series_entry(manifest, key, summary, marked=True) == (entry["parent"], entry["repeat"])
         assert r["gamma_degree"] == 7 and r["transfer"] == "resolved" and r["phase_la"] == "aligned"
         assert r["nodes"] == [(j+.5)/a-.5 for j in range(a)] and r["weights"] == [1./a]*a
         assert n*v["offgrid"]*len(r["nodes"]) == 6912
