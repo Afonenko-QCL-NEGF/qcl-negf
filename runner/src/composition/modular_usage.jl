@@ -38,6 +38,11 @@ function _modular_phase_usage(t,rows)
         number_predictions=count(r->haskey(mix(r),"number_prediction"),rows),
         odds_steps=count(r->haskey(r["metrics"],"odds_iterations"),rows),
         odds_corrections=count(r->get(r["metrics"],"odds_iterations",0)>0,rows)))
+    if haskey(t,"charge_method")
+        m["charge"] = _phase_charge_usage(t,rows)
+    elseif any(r->haskey(r,"charge"),rows)
+        throw(ArgumentError("phase preparation missing charge_method"))
+    end
     # Старый Solver мог записать выбранный режим без счётчика срабатываний.
     reported = count(r->haskey(r,"usage"),rows)
     reported in (0,length(rows)) || throw(ArgumentError("incomplete phase usage"))

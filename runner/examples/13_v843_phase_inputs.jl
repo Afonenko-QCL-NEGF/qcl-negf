@@ -30,7 +30,7 @@ function profile(path)
 end
 
 function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="aligned",
-                preview=false, balance_flux=true, preview_midpoints=nothing)
+                preview=false, balance_flux=true, preview_midpoints=nothing, charge_method="legacy")
     profile_file = abspath(path)
     c = profile(profile_file)
     points = isnothing(points) ? c["points"] : collect(points)
@@ -39,7 +39,9 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
         preview_midpoints in (2,3,4)) || throw(ArgumentError("expected 2, 3 or 4 preview midpoints"))
     !isempty(models) && allunique(models) && all(id->id in allowed,models) &&
         allunique(points) && 0 in points && all(i->i isa Int && -1<=i<=136, points) &&
-        phase_la in ("aligned","overlap") && preview isa Bool && balance_flux isa Bool ||
+        phase_la in ("aligned","overlap") && preview isa Bool && balance_flux isa Bool &&
+        charge_method in ("legacy","anderson","metric","constrained","krylov","filling") &&
+        (phase_la=="aligned" || !(charge_method in ("krylov","filling"))) ||
         throw(ArgumentError("invalid V843 series"))
     src = dirname(profile_file)
     root = abspath(directory)
@@ -75,6 +77,10 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la="al
                 "real_history"=>steps>0,"regularize"=>transfer,"flux_steps"=>flux,
                 "reduce_la"=>steps>0,"grouped_free_la"=>true)
             swap && (rule["exchange"]=c["exchange"])
+            if transfer && charge_method!="legacy"
+                rule["charge_method"] = charge_method
+                charge_method=="metric" && (rule["number_metric"]=true)
+            end
             r = Dict{String,Any}("schema"=>"qcl-modular-phase-input/v1","base"=>"expanded.toml",
                 "phase_rule"=>rule,"model"=>id,"backend"=>"band","dispersion"=>"causal",
                 "phases"=>17,"tails"=>0,"accelerator"=>"diagonal","la_sampling"=>"resolved",

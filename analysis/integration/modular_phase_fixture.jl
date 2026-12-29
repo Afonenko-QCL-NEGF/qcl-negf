@@ -11,14 +11,16 @@ function produce(folder)
     S.fixture(root)
     path(k) = joinpath(root,k)
     signature(k) = S.digest(joinpath(path(k),"summary.toml"))
-    function stage(name,h,parent,mode,n,steps;repeat=false,swap=false)
+    function stage(name,h,parent,mode,n,steps;repeat=false,swap=false,method=nothing)
         v = Dict("nodes"=>[-.25,.25],"weights"=>[.5,.5],"gamma_degree"=>7,"transfer"=>"resolved",
             "phase_la"=>"aligned","regularize"=>mode=="transfer","reduce_la"=>steps>0,
             "flux_steps"=>0,"real_history"=>steps>0,"grouped_free_la"=>true)
         swap && (v["exchange"]=.01)
         steps>0 && (v["blocked_la"]=true)
         steps>0 && (v["reuse_pairs"]=true)
-        if mode=="transfer"
+        if !isnothing(method)
+            v["charge_method"] = method
+        elseif mode=="transfer"
             v["number_transfer"] = "odds"
             v["number_metric"] = true
         end
@@ -38,7 +40,7 @@ function produce(folder)
         R.main(args)==0 || error("producer failed for $name")
         return signature(name)
     end
-    return Dict("Z"=>stage("Z",0,nothing,"thermal",2,3),
+    receipts = Dict("Z"=>stage("Z",0,nothing,"thermal",2,3),
         "R"=>stage("R",0,"Z","none",1,0;repeat=true),
         "F"=>stage("F",-1,"Z","none",1,0),
         "H"=>stage("H",-1,"F","transfer",2,4),
@@ -46,6 +48,14 @@ function produce(folder)
         "C0"=>stage("C0",-1,"F","none",1,0;swap=true),
         "C"=>stage("C",-1,"C0","transfer",2,4),
         "V"=>stage("V",-1,"C","none",1,0;repeat=true))
+    if hasmethod(R.LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:charge_method,))
+        for method in ("anderson","metric","constrained","krylov","filling")
+            name = "X"*method
+            receipts[name] = stage(name,-1,"F","transfer",2,4;method)
+            receipts[name*"r"] = stage(name*"r",-1,name,"none",1,0;repeat=true)
+        end
+    end
+    return receipts
 end
 
 if abspath(PROGRAM_FILE)==@__FILE__

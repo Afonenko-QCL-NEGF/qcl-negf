@@ -182,7 +182,8 @@ def phase_start_report(field, exchange, first, second):
     # Классические задания задают часть параметров вне карточки.
     # Сверяем также фактический способ подготовки из заголовка.
     policy = ("history_policy", "history_storage", "preparation_scatter",
-              "flux_steps", "number_transfer", "number_metric", "preparation_sigma", "history_spacing")
+              "flux_steps", "number_transfer", "number_metric", "preparation_sigma", "history_spacing",
+              "charge_method", "charge_origin")
 
     def chain(trajectory, parent):
         steps, plans = [], []

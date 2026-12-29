@@ -161,6 +161,8 @@ def point(cards, root, h):
                               la_check=checked["la_check"], transfers=3*(len(steps)-1),
                               first_failure=next(([s["i"], s["failures"][0]]
                                                   for s in steps if s["failures"]), None))
+        if "charge" in checked:
+            results[stage]["charge"] = checked["charge"]
         if stage == "H":
             identity["field_rule"] = request["phase_rule"]
 

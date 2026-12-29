@@ -6,7 +6,9 @@ function _modular_phase_settings(r)
     v = r["phase_rule"]
     flags = ("regularize","reduce_la","real_history","grouped_free_la")
     required = ("nodes","weights","gamma_degree","transfer","phase_la","flux_steps",flags...)
-    all(k->haskey(v,k),required) && all(k->k in required || k in ("exchange","blocked_la","number_transfer","number_metric","reuse_pairs","spaced_history"),keys(v)) &&
+    optional = ("exchange","blocked_la","number_transfer","number_metric","reuse_pairs","spaced_history","charge_method")
+    all(k->haskey(v,k),required) && all(k->k in required || k in optional,keys(v)) &&
+        get(v,"charge_method","legacy") isa String &&
         get(v,"spaced_history",false) isa Bool &&
         get(v,"number_metric",false) isa Bool && get(v,"reuse_pairs",false) isa Bool &&
         get(v,"blocked_la",false) isa Bool && get(v,"number_transfer","original") in ("original","odds") &&
@@ -17,12 +19,13 @@ function _modular_phase_settings(r)
     exchange = get(v,"exchange",nothing)
     isnothing(exchange) || (exchange isa Float64 && 0<exchange<1) ||
         throw(ArgumentError("phase_rule.exchange must be a fraction in (0,1)"))
-    return (;nodes=v["nodes"],weights=v["weights"],degree=v["gamma_degree"],
+    charge_method = Symbol(get(v,"charge_method","legacy"))
+    return (;nodes=v["nodes"],weights=v["weights"],degree=v["gamma_degree"],charge_method,
         transfer=Symbol(v["transfer"]),phase_la=Symbol(v["phase_la"]),exchange,
         regularize=v["regularize"],reduce_la=v["reduce_la"],flux_steps=v["flux_steps"],
         real_history=v["real_history"],grouped_free_la=v["grouped_free_la"],
         spaced_history=get(v,"spaced_history",false),
-        number_metric=get(v,"number_metric",false),reuse_pairs=get(v,"reuse_pairs",false),
+        number_metric=get(v,"number_metric",charge_method===:metric),reuse_pairs=get(v,"reuse_pairs",false),
         blocked_la=get(v,"blocked_la",false),number_transfer=Symbol(get(v,"number_transfer","original")))
 end
 

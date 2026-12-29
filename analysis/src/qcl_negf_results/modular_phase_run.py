@@ -20,6 +20,7 @@ from .modular_kernels import Kernel, _groups
 from .modular_models import request_model
 from .modular_phase_continuous import continuous_sigma, degree_of
 from .modular_phase_balance import check_phase_audit, phase_collision, phase_transport
+from .modular_phase_charge import charge_parent, charge_report, charge_usage
 
 
 def _digest(p):
@@ -431,7 +432,9 @@ def _phase_card(t):
         expected["spaced_history"] = "history_spacing" in t
     if "reuse_pairs" in v or "preparation_sigma" in t:
         expected["reuse_pairs"] = "preparation_sigma" in t
-    if "number_metric" in v or "number_metric" in t:
+    if "charge_method" in v or "charge_method" in t:
+        expected["charge_method"] = t.get("charge_method", "legacy")
+    if "number_metric" in v or ("number_metric" in t and t.get("charge_method") != "metric"):
         expected["number_metric"] = "number_metric" in t
     if "number_transfer" in v or "number_transfer" in t:
         expected["number_transfer"] = t.get("number_transfer", "original")
@@ -582,6 +585,7 @@ def _preparation(t):
     if prep:
         _require(prep[-1]["mu"] == t["mu"], "phase preparation mu")
     _phase_usage(t)
+    charge_usage(t)
 
 
 def _exchange_witness(ex, base, axes, weights, changed=None):
@@ -640,6 +644,7 @@ def _replay_source(t, i, ref):
              t["replay"][i-1] == dict(summary_sha256=digest, step=j) and
              _digest(summary) == digest, "phase replay digest")
     old = tomllib.loads(summary.read_text())
+    charge_parent(t, old, reference=True)
     _require(old["schema"] == "qcl-modular-phases/v1" and old["process"] == "completed"
              and old["diagnostic_only"] and old["physical_validation"] == "pending"
              and 1 <= j <= len(old["checks"]), "phase replay reference")
@@ -690,6 +695,8 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
                  and len(t["checks"]) == len(replay) == len(t["replay"]), "phase replay schedule")
     _require(("previous_sha256" in t) == ("restart_mode" in t) == (restart is not None) == (digest is not None),
              "phase parent")
+    _require("charge_origin" not in t or (restart is not None and t["iteration"]["prepare"] == "none"),
+             "unexpected phase charge origin")
     _require("exchange" not in t or (restart is not None and t["restart_mode"] == "used" and t["shift"] != 0),
              "phase exchange parent")
     previous, mode = None, "fresh"
@@ -698,6 +705,7 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
         _require(_digest(path) == t["previous_sha256"] == digest, "phase restart signature")
         old = tomllib.loads(path.read_text())
         _require(old["schema"] == "qcl-modular-phases/v1", "phase restart parent")
+        charge_parent(t, old)
         for key in ("operator", "versions", "model", "configuration", "base_sha256", "measure", "units",
                     "axes", "passport", "kernel_witness", "source_identity", "mode_endian"):
             _require(identical(t[key], old[key]), "phase restart "+key)
@@ -746,8 +754,13 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
     if restart is not None:
         _require(_digest(path) == digest, "changed phase parent summary")
     _require(signature == _digest(source), "changed phase summary")
-    return {"steps": measurements, "summary_sha256": signature, "diagnostic_only": True,
+    report = {"steps": measurements, "summary_sha256": signature, "diagnostic_only": True,
                 "variant": t["operator"]["rule"].get("variant_id", t["model"]["id"]),
                 "pair_reuse": "bitwise" if reuse_pairs else "direct",
                 "la_check": "convolution" if use_band else "direct" if la is not None else "absent",
                 "physical_validation": "pending", "full_mass_verified": False}
+    if "charge_method" in t:
+        report["charge"] = charge_report(t, measurements)
+    if "charge_origin" in t:
+        report["charge_origin"] = t["charge_origin"]
+    return report

@@ -203,6 +203,56 @@ function exercise(root;chains_only=false)
     @test first(joint["preparation"])["metrics"]==first(negative_result["preparation"])["metrics"]
     jr = R.run_modular_phase_card(field,dir("Jr");restart=parent("J"),from=:used,replay=:last)
     @test !haskey(jr,"number_metric") && jr["checks"][1]["files"]==joint["checks"][1]["files"]
+    @testset "Явная подготовка с контролем заряда" begin
+        methodcard(method;rule_settings=settings) = card("charge_"*method,-1;prep="transfer",
+            steps=4,history=2,v=merge(rule_settings,Dict("charge_method"=>method)),free=2)
+        for (method,other) in (("bad",settings),("metric",merge(settings,Dict("number_metric"=>false))),
+                ("constrained",numbered),("anderson",merge(settings,Dict("transfer"=>"mean"))),
+                ("krylov",merge(settings,Dict("phase_la"=>"overlap"))),
+                ("filling",merge(settings,Dict("real_history"=>false))))
+            @test_throws ArgumentError R.run_modular_phase_card(methodcard(method;rule_settings=other),bad;check=true)
+        end
+        # Опубликованная привязка без новых ключей остаётся пригодна для прежних входов.
+        if !hasmethod(R.LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:charge_method,))
+            @test_throws "requires a Solver" R.run_modular_phase_card(methodcard("metric"),bad;check=true)
+        else
+            for method in ("anderson","metric","constrained","krylov","filling")
+                input = methodcard(method)
+                opts = (;restart=parent("F"),from=:used)
+                plan = R.run_modular_phase_card(input,bad;opts...,check=true)
+                @test plan["charge_method"]==method && !ispath(bad)
+                @test plan["phase_budget"]["extra_bytes"]>joint["phase_budget"]["extra_bytes"]
+                result = R.run_modular_phase_card(input,dir(method);opts...)
+                @test result["phase_budget"]==plan["phase_budget"]
+                @test result["operator"]==joint["operator"]
+                @test haskey(result,"number_metric")==(method=="metric")
+                @test result["request"]["phase_rule"]["charge_method"]==method
+                c = last(result["preparation"])["charge"]
+                u = result["method_usage"]["phase"]["charge"]
+                @test c["checked"] && u["attempts"]==u["applied"]+u["rejected"]>0
+                @test u["raw_calls"]>=u["checked"]>=1 && u["method"]==method
+                @test u["exhausted"] || u["ready"] || u["legacy_stop"]
+                firstrow,lastrow = result["checks"]
+                @test c["Q"]≈firstrow["metrics"]["I"]-1. atol=1.e-12
+                @test c["D"]≈lastrow["metrics"]["I"]-firstrow["metrics"]["I"] atol=2.e-12
+                if method=="metric"
+                    @test firstrow["files"]==only(joint["checks"])["files"]
+                    @test c["prediction"]==last(result["preparation"])["mixing"]["number_prediction"]
+                end
+                replayed = R.run_modular_phase_card(field,dir(method*"_repeat");
+                    restart=parent(method),from=:used,replay=:last)
+                @test replayed["charge_origin"]==method && !haskey(replayed,"charge_method")
+                @test only(replayed["checks"])["files"]==lastrow["files"]
+                corrupt = deepcopy(result)
+                corrupt["method_usage"]["phase"]["charge"]["attempts"] += 1
+                @test_throws "inconsistent modular method usage" R._modular_check_usage(corrupt)
+            end
+            @test_throws "changed phase restart charge method" R.run_modular_phase_card(
+                methodcard("metric"),bad;restart=parent("anderson"),check=true)
+            @test_throws "changed phase restart charge method" R.run_modular_phase_card(
+                negative,bad;restart=parent("metric"),check=true)
+        end
+    end
     spaced = merge(numbered,Dict("spaced_history"=>true))
     @test_throws ArgumentError R.run_modular_phase_card(card("wrong",-1;prep="transfer",steps=4,
         history=2,v=spaced),bad;check=true)

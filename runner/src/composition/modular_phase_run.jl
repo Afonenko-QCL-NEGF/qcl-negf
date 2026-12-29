@@ -31,7 +31,8 @@ function _require_phase_solver(core::Module)
 end
 
 # Точки с n,p на каждом узле имеют собственную схему.
-function _phase_admission(request,output,nodes,weights,transfer,degree;real_history=false,repeating=false,phase_la=:aligned,blocked_la=false)
+function _phase_admission(request,output,nodes,weights,transfer,degree;real_history=false,
+        repeating=false,phase_la=:aligned,blocked_la=false,charge_method=:legacy)
     (;r,model,options,iteration) = request
     get(iteration,:accelerator,:diagonal)===:diagonal ||
         throw(ArgumentError("phase steps require the diagonal backend, omit accelerator or set diagonal"))
@@ -58,8 +59,9 @@ function _phase_admission(request,output,nodes,weights,transfer,degree;real_hist
     (;nz,ne,nk,pad) = plan
     LinkedCore._modular_continuous_axes(ne,nodes,weights,degree)
     history = iszero(iteration.steps) ? 0 : options.history
+    charge = charge_method===:legacy ? NamedTuple() : (;charge_method)
     cost = LinkedCore.linked_modular_phase_budget(nz,ne,nk,pad,options.workers,length(nodes);
-        history,degree,real_history)
+        history,degree,real_history,charge...)
     phase_la in (:aligned,:overlap) || throw(ArgumentError("unknown LA phase rule"))
     extended = if phase_la===:overlap
         transfer===:resolved && hasproperty(plan,:la_sampling) ||
@@ -118,6 +120,7 @@ function _phase_admission(request,output,nodes,weights,transfer,degree;real_hist
     end
     t["phase_budget"] = _equilibrium_plain((;cost...,history,
         preparation_bytes=Int(preparation),free_bytes=Int(free)))
+    charge_method===:legacy || (t["charge_method"]=String(charge_method))
     blocked_la && (t["phase_budget"]["la_block_bytes"]=block_bytes)
     if !isnothing(extended)
         rule = t["operator"]["rule"]
@@ -129,7 +132,7 @@ function _phase_admission(request,output,nodes,weights,transfer,degree;real_hist
     return admission,t
 end
 
-function _phase_parent(restart,t,from)
+function _phase_parent(restart,t,from;reference=false)
     root,digest = restart
     summary = joinpath(root,"summary.toml")
     isdir(root) && !islink(root) && isfile(summary) && !islink(summary) &&
@@ -147,6 +150,7 @@ function _phase_parent(restart,t,from)
         throw(ArgumentError("incompatible phase restart"))
     parent = (;root,old,from,digest)
     _modular_check_usage(old)
+    _phase_charge_parent!(t,old;reference)
     for key in ("n","p","U")
         _phase_source(parent,t,key)
     end
@@ -193,7 +197,7 @@ function _phase_replay(replay,parent,t)
     refs = NamedTuple[]
     previous = parent.old["checks"][end]["files"]
     for (i,(root,digest,j)) in enumerate(replay)
-        p = _phase_parent((root,digest),t,:used)
+        p = _phase_parent((root,digest),t,:used;reference=true)
         old = p.old
         j isa Int && 1<=j<=length(old["checks"]) && old["mu"]==parent.old["mu"] &&
             old["axes"]==parent.old["axes"] && old["kernel_witness"]==parent.old["kernel_witness"] ||
@@ -283,6 +287,13 @@ end
 входит и относительный остаток числа до нормировки. Его линейный прогноз
 в каждой записи вне начальной балансировки не изменяет критерии проверки.
 
+Опция `charge_method` выбирает подготовку на полной паре `:resolved`.
+У `:anderson` сохраняется прежняя остановка. Метрика `:metric` включает
+невязку числа, `:constrained` задаёт ограничение на коэффициенты истории.
+Отдельные пробы `:krylov` и `:filling` требуют `phase_la=:aligned`.
+По умолчанию действует `:legacy`. Восстановление свободной цепочки
+наследует только происхождение метода, без новых поправок.
+
 Для `:transfer` опция `number_transfer=:odds` заменяет коррекцию числа
 одним множителем шансов для всех фаз после начального баланса потоков.
 По умолчанию сохраняется `:original`. Свободные вызовы не получают поправок.
@@ -306,7 +317,8 @@ end
 function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,degree::Int=0,restart=nothing,
         from=:fresh,exchange=nothing,regularize::Bool=false,reduce_la::Bool=false,blocked_la::Bool=false,
         flux_steps::Int=0,real_history::Bool=false,replay=nothing,phase_la=:aligned,
-        grouped_free_la::Bool=false,number_transfer::Symbol=:original,number_metric::Bool=false,
+        grouped_free_la::Bool=false,number_transfer::Symbol=:original,
+        charge_method::Symbol=:legacy,number_metric::Bool=charge_method===:metric,
         reuse_pairs::Bool=false,spaced_history::Bool=false,check=false,observe=identity)
     return _with_execution_threads() do
         Base.ENDIAN_BOM==0x04030201 && !ispath(output) && !islink(output) &&
@@ -327,6 +339,16 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
             throw(ArgumentError("number_transfer=:odds requires transfer preparation"))
         number_metric && !(real_history && iteration.prepare===:transfer && iteration.steps>0) &&
             throw(ArgumentError("number_metric requires transfer with real_history"))
+        if charge_method!==:legacy
+            charge_method in _PHASE_CHARGE_METHODS && transfer===:resolved &&
+                iteration.prepare===:transfer && iteration.steps>flux_steps && !iszero(options.shift) &&
+                real_history && options.history>=2 && number_metric==(charge_method===:metric) &&
+                (phase_la===:aligned || !(charge_method in (:krylov,:filling))) ||
+                throw(ArgumentError("incompatible charge_method, phase rule or preparation"))
+            hasmethod(LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:charge_method,)) &&
+                hasmethod(LinkedCore.linked_modular_phase_budget,NTuple{6,Int},(:charge_method,)) ||
+                throw(ArgumentError("charge_method requires a Solver with phase charge preparation and budget"))
+        end
         iszero(flux_steps) || (model.lo!==:off && iteration.prepare===:transfer &&
             0<options.shift<=request.input.cfg["lo_steps"] &&
             0<flux_steps<iteration.steps) ||
@@ -337,7 +359,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         repeating && (iteration.steps!=0 || !isnothing(exchange) || iteration.prepare!==:none) &&
             throw(ArgumentError("phase replay can only repeat free steps"))
         admission,t = _phase_admission(request,abspath(output),nodes,weights,transfer,degree;
-            real_history,repeating,phase_la,blocked_la)
+            real_history,repeating,phase_la,blocked_la,charge_method)
         real_history && (t["history_storage"]="real_diagonal")
         regularize && (t["history_policy"]="retry_peak")
         reduce_la && (t["preparation_scatter"]=blocked_la ? "blocked_common_la_128" : "sum_common_la")
@@ -401,6 +423,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         if iteration.steps>0
             track = hasmethod(LinkedCore.linked_modular_phase_prepare,Tuple{Any,Any},(:report_usage,)) ?
                 (;report_usage=true) : NamedTuple()
+            charge_method===:legacy || (track=(;track...,charge_method))
             prep = LinkedCore.linked_modular_phase_prepare(q,state;iteration.prepare,
                 iteration.steps,iteration.blend,regularize,depth=options.history,reduce_la,blocked_la,flux_steps,
                 real_history,overlap,number_transfer,number_metric,reuse_pairs,spaced_history,observe,track...)

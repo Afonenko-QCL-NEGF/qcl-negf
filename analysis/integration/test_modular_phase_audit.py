@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from qcl_negf_results.modular_phase_audit import audit_modular_phases
-from qcl_negf_results.modular_phase_run import _digest
+from qcl_negf_results.modular_phase_run import _digest, verify_modular_phases
 from qcl_negf_results.modular_phase_evolution import phase_start_report
 
 
@@ -40,6 +40,29 @@ def check_phase_series(dest):
         return dest/name, data[name]["verification"]["summary_sha256"]
 
     field, swapped, h, c = map(source, ("F", "C0", "H", "C"))
+    if (dest/"Xanderson").is_dir():
+        for method in ("anderson", "metric", "constrained", "krylov", "filling"):
+            name = "X"+method
+            report = verify_modular_phases(dest/(name+".toml"), dest/name, restart=field[0], digest=field[1])
+            charge = report["charge"]
+            assert charge["method"] == method and charge["drift_verified"]
+            assert len(charge["Q"]) == 2 and len(charge["D"]) == 1
+            assert charge["attempts"] == charge["rejected"]+charge["applied"] > 0
+            assert charge["exhausted"] or charge["ready"] or charge["legacy_stop"]
+            repeated = audit_modular_phases(dest/(name+"r.toml"), dest/(name+"r"), restart=dest/name,
+                                            digest=report["summary_sha256"], repeat=True)["verification"]
+            assert repeated["charge_origin"] == method and "charge" not in repeated
+            assert repeated["steps"][0] == report["steps"][-1]
+        summary = dest/"Xconstrained"/"summary.toml"
+        original = summary.read_bytes()
+        try:
+            summary.write_bytes(original.replace(b'charge_method = "constrained"', b'charge_method = "metric"', 1))
+            assert summary.read_bytes() != original
+            with pytest.raises(ValueError):
+                verify_modular_phases(dest/"Xconstrained.toml", dest/"Xconstrained",
+                                      restart=field[0], digest=field[1])
+        finally:
+            summary.write_bytes(original)
     pair = phase_start_report(field, swapped, [h], [c])
     assert pair["diagnostic_only"] and len(pair["free"]) == 2
     assert pair["initial"]["potential_max"]["used"] == 0.
