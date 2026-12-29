@@ -121,6 +121,39 @@ class PoolCatalogTests(unittest.TestCase):
         (packet / "summary.toml").write_text(summary + "\n")
         self.assertIn("sha256 mismatch", pool.inspect_files(self.job)["incomplete"])
 
+    def test_active_ssd_and_historical_runs(self):
+        active = self.runs / "active"
+        runs = self.runs / "runs"
+        folders = [active / "new", runs / "old"]
+        for folder in folders:
+            folder.mkdir(parents=True)
+            (folder / "job.log").write_text("ok")
+        paths = folders + [active, runs, active / "../other", self.runs / "active2/new"]
+        rows = [
+            {"Iwd": str(path), "ClusterId": i, "ProcId": 0, "JobStatus": 4}
+            for i, path in enumerate(paths)
+        ]
+        with (
+            patch.object(pool, "RUNS", runs),
+            patch.object(pool, "ACTIVE", active),
+            patch.object(pool.subprocess, "run") as query,
+        ):
+            query.side_effect = [
+                subprocess.CompletedProcess([], 0, json.dumps(batch))
+                for batch in ([], rows)
+            ]
+            result = pool._collect(0, [])
+        self.assertEqual(
+            [row["Iwd"] for row in result["history"]], list(map(str, folders))
+        )
+        for row in result["history"]:
+            self.assertEqual(row["files"][0]["sha256"], sha("ok"))
+        for call in query.call_args_list:
+            args = call.args[0]
+            constraint = args[args.index("-constraint") + 1]
+            self.assertIn("/runs|", constraint)
+            self.assertIn("/active)/", constraint)
+
     def test_both_hosts_all_procs_and_old_returns(self):
         ad = {
             "Iwd": str(self.job),

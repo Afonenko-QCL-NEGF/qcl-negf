@@ -235,8 +235,10 @@ condor_status -af OpSys Arch State Activity Cpus Memory Disk LastHeardFrom
 condor_q -nobatch
 umask 077
 source="$HOME/research/inputs/point"
-attempt="$HOME/research/runs/point/$(date -u +%Y%m%dT%H%M%SZ)-01"
-mkdir -p "$(dirname "$attempt")"
+active="$HOME/research/active"
+mountpoint -q "$active" && test "$active" -ef /srv/qcl-work/active || exit 1
+attempt="$active/point/$(date -u +%Y%m%dT%H%M%SZ)-01"
+mkdir -p "$(dirname "$attempt")" || exit 1
 python3 lab/next/dispatch.py prepare "$source" "$attempt" --os LINUX \
   --cpus 2 --memory 4096 --disk 512 --require summary.toml
 cat "$attempt/job.submit"

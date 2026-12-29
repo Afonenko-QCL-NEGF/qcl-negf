@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 RUNS = Path.home() / "research/runs"
+ACTIVE = Path.home() / "research/active"
 FIELDS = (
     "Iwd,ClusterId,ProcId,GlobalJobId,JobStatus,QDate,JobStartDate,EnteredCurrentStatus,"
     "CompletionDate,NumJobStarts,ExitBySignal,ExitCode,ExitSignal,RemoteWallClockTime,"
@@ -213,11 +214,14 @@ def inspect_files(root: Path, *, dag=None) -> dict:
 
 
 def _allowed(folder):
-    return folder != RUNS and folder.is_relative_to(RUNS) and ".." not in folder.parts
+    return ".." not in folder.parts and any(
+        root in folder.parents for root in (RUNS, ACTIVE)
+    )
 
 
 def _query(tool, extra="true", *options):
-    prefix = json.dumps("^" + re.escape(str(RUNS)) + "/")
+    roots = "|".join(re.escape(str(root)) for root in (RUNS, ACTIVE))
+    prefix = json.dumps(f"^({roots})/")
     constraint = f'Owner == "qcl" && regexp({prefix}, Iwd) && ({extra})'
     command = [
         tool,

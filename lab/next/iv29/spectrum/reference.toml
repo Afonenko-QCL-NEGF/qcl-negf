@@ -1,0 +1,32 @@
+# V843, один период 36,16 нм, k = θ = U = 0, без рассеяния.
+# Источник непрерывного решения и сгущения по z — research/archive/next-reference.md.
+# Полная точность из .build/next/bloch/verify/refine.json, 12 декабря 2026 г.
+schema = "v843-bdd-edges/v1"
+application = "62590be6162050834244c2ec678e0caddcbf90b1"
+solver = "ea22401e21bcd7fdb825a01f3be2cf962602e84d"
+tree = "a783c7ea602608ecb8e14255152469766d7a6e35"
+tolerance_meV = 0.01
+# Численная сверка с сохранённой независимой диагонализацией той же сетки.
+crosscheck_meV = 1.0e-7
+layers_nm = [4.4, 6.25, 1.09, 6.65, 2.28, 8.48, 0.91, 6.10]
+v1_cells = [1, 2, 1, 1, 1, 2, 1, 2]
+fine_cells = [18, 25, 4, 27, 9, 34, 4, 23]
+factors = [1, 2, 4, 8]
+archive_sha256 = "6c4accb8088de1559b7cf2f251c8c0723268e0277591e5d2a868e29ef45826ef"
+runner_src_sha256 = "09c34d214db7339754edc7d2aa53d6b8200f4e212d9195253f3f8392961b38ec"
+solver_src_sha256 = "2a4e7dfbad0c3feea08343f1c822985e9673597cb1d5186322071308f8173c5e"
+continuum_meV = [28.20747433574766, 38.358365509658874, 59.258194931258835, 72.24936710907843]
+
+[reference_meV]
+144 = [28.129997333829802, 38.24896169899164, 59.136159830718725, 72.11809781679155]
+288 = [28.18805939939047, 38.33093133845908, 59.22763268517033, 72.21650150198406]
+576 = [28.202617737606026, 38.35150174535624, 59.25055102110397, 72.24114768427413]
+1152 = [28.206260007077535, 38.35664924192276, 59.256283744340564, 72.24731206385967]
+
+[input_sha256]
+"runner/examples/config/reference-2019-70k.yaml" = "0faeedd211f3292c9bc1278685a199540cf410dde993fd48f6147892e834c831"
+"examples/v843-spectrum/phases-140K.toml" = "37cdc8fdd85137b7646a504c5b82fd792da44b74dda040e9ebdd7544f075cc1b"
+"examples/v843-spectrum/modular-140K.toml" = "3ad3b01db9ae8654c9aa5c31f68156c7f5e301d98923c6cabe5382b84c0bbc4d"
+"examples/v843-spectrum/zero-140K.yaml" = "ca4871499a426f4277e235614f5161adfc3cfffa5cfcd8c0b3387dc193043063"
+"examples/v843-spectrum/devices.yaml" = "cff96291ed7494cd9b23b90eb49d3378a055bbd293731b8531994b1aba799eb2"
+"examples/v843-spectrum/dupont-v843.yaml" = "b38eead7c664ac861e483fa300512caa7a71f4028478cb0f1b5614a24a629725"
