@@ -255,7 +255,7 @@ def install_solver(pack, solver, core, tree):
     return slug
 
 
-def compose(attempt, solver, deps, site_file):
+def compose(attempt, solver, deps, site_file, *, zeros=False):
     attempt, solver, deps = map(checked, (attempt, solver, deps))
     site = read_site(site_file)
     app = head(ROOT, "origin")
@@ -274,12 +274,13 @@ def compose(attempt, solver, deps, site_file):
         (pack / (name + ".rev")).write_text(value + "\n")
     slug = install_solver(pack, solver, core, tree)
     pytest_deps(pack / "testdeps", deps)
-    for flags in ([], ["--verify"]):
-        sp.run(
-            [sys.executable, "-IB", "lab/next/ms30/cards.py", "cards", *flags],
-            cwd=pack,
-            check=True,
-        )
+    for name in ("cards", "zeros") if zeros else ("cards",):
+        for flags in ([], ["--verify"]):
+            sp.run(
+                [sys.executable, "-IB", f"lab/next/ms30/{name}.py", name, *flags],
+                cwd=pack,
+                check=True,
+            )
     files = sorted(pack.rglob("*"))
     for f in files:
         require(
@@ -328,5 +329,8 @@ if __name__ == "__main__":
         "--site-packages", required=True, type=Path, help="чистые модули pytest"
     )
     parser.add_argument("--site", required=True, type=Path, help="локальный site.json")
+    parser.add_argument(
+        "--zeros", action="store_true", help="отдельный граф нулевого поля"
+    )
     args = parser.parse_args()
-    compose(args.attempt, args.solver, args.site_packages, args.site)
+    compose(args.attempt, args.solver, args.site_packages, args.site, zeros=args.zeros)

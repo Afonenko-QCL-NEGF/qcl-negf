@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from graph import MIB, TOOLS, inventory, manifest, require, sha, shell, write
 
 
-def verify_card(card):
+def verify_card(card, free=2):
     sys.path.insert(0, str(Path("analysis/src").resolve()))
     from qcl_negf_results import modular
 
@@ -29,7 +29,8 @@ def verify_card(card):
     history = result["history"]
     require(
         history["status"] == "checked"
-        and history["matrix_steps_checked"] == 2
+        and history["matrix_steps_checked"] == free
+        and len(history["earlier_free"]) == free - 1
         and result["physical_validation"] == "pending"
         and result["diagnostic_only"] is True,
         "incomplete independent reading",
@@ -170,11 +171,25 @@ def execute(control, site, started):
     require(
         shell("julia", "--version") == "julia version " + site["julia_version"], "Julia"
     )
-    if kind == "card":
-        card = Path("cards") / args["card"]
+    if kind in {"card", "zero"}:
+        zero = kind == "zero"
+        root = Path("zeros" if zero else "cards")
+        card = root / args["card"]
+        extra = []
+        if zero:
+            require(
+                control.get("zero_parent")
+                and args["point"] == args["shift"] == 0
+                and args["steps"] == 224
+                and args["free"] == 5,
+                "zero route",
+            )
+            extra = [str(args["steps"]), str(args["free"])]
+        else:
+            require(args["point"] and args["free"] == 2, "field route")
         require(
             sha(card) == args["sha256"]
-            and sha(Path("cards") / args["base"]) == args["base_sha256"],
+            and sha(root / args["base"]) == args["base_sha256"],
             "card digest",
         )
         stage(
@@ -187,11 +202,12 @@ def execute(control, site, started):
                 str(args["rings"]),
                 str(args["energy_nodes"]),
                 str(args["shift"]),
+                *extra,
             ],
             stop,
         )
         stage(
-            [*python, TOOLS / "worker.py", "verify-card", card],
+            [*python, TOOLS / "worker.py", "verify-card", card, str(args["free"])],
             min(end, time.time() + 2400),
         )
     elif kind in {"runner", "solver"}:
@@ -255,7 +271,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "verify-card":
-        verify_card(sys.argv[2])
+    if len(sys.argv) == 4 and sys.argv[1] == "verify-card":
+        verify_card(sys.argv[2], int(sys.argv[3]))
     else:
         main()

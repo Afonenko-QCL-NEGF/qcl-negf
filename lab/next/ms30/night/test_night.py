@@ -15,6 +15,7 @@ import collect
 import graph
 import hook
 import worker
+import zeros
 
 
 class Night(unittest.TestCase):
@@ -82,6 +83,126 @@ class Night(unittest.TestCase):
         for bad in [{"slots": []}, {"queue": "queued"}, {"free_mib": 128 * 1024}]:
             with self.assertRaises(ValueError):
                 check(**bad)
+
+    def test_zero_budget(self):
+        plan, _ = zeros.build()
+        jobs = graph.zero_tasks(plan, self.jobs)
+        self.assertEqual(len(jobs), 24)
+        self.assertEqual(graph.estimate(jobs)["results_MiB"], 54592)
+        for key, row in jobs.items():
+            self.assertEqual(row["kind"], "zero")
+            self.assertEqual(row["priority"], -100)
+            self.assertEqual(row["disk"], row["result"] + 2048)
+            text = graph.submit_text(
+                key,
+                row,
+                self.site,
+                {"source": "d" * 64},
+                3000,
+                3500,
+                ["../pack/runner"],
+                "ms30z",
+            )
+            self.assertIn("priority = -100", text)
+            self.assertIn('+QCLFamily = "ms30z"', text)
+        for bad in (
+            {"history": 0},
+            {"shift": 1},
+            {"prepare": "none"},
+            {"save_free": False},
+            {"sha256": self.jobs["m6"]["args"]["sha256"]},
+        ):
+            with self.assertRaises(ValueError):
+                graph.zero_tasks(
+                    plan | {"cases": [plan["cases"][0] | bad, *plan["cases"][1:]]},
+                    self.jobs,
+                )
+
+    def test_zero_admission(self):
+        jobs = graph.zero_tasks(zeros.build()[0], self.jobs)
+        host = {
+            "Machine": "linux-worker",
+            "Cpus": 0,
+            "TotalCpus": 30,
+            "Memory": 1024,
+            "TotalMemory": 55296,
+            "Disk": 240 * 1024**2,
+            "LastHeardFrom": 12500,
+        }
+        parent = {
+            "source": "a" * 64,
+            "submitted": "100.0 - 100.0",
+            "end": 35000,
+            "results_MiB": 151760,
+        }
+        queue = "100 0 2 undefined " + parent["source"]
+        state = {"slots": [host], "queue": queue, "free_mib": 222736}
+        graph.admission(self.site, jobs, state, 12500, parent)
+        for bad in (
+            {"queue": ""},
+            {"queue": queue.replace("0 2", "0 1")},
+            {"queue": queue + "\n101 0 1 undefined other"},
+            {"free_mib": 222735},
+            {"slots": [host | {"TotalMemory": 12287}]},
+        ):
+            with self.assertRaises(ValueError):
+                graph.admission(self.site, jobs, state | bad, 12500, parent)
+        with self.assertRaisesRegex(ValueError, "deadline"):
+            graph.admission(
+                self.site,
+                jobs,
+                state,
+                12500,
+                parent | {"end": 12500 + graph.FINAL_RESERVE + graph.ZERO_LEAD},
+            )
+
+    def test_zero_parent_binding(self):
+        with tempfile.TemporaryDirectory() as work, chdir(work):
+            root = Path.cwd() / "original"
+            pack = root / "pack"
+            pack.mkdir(parents=True)
+            tags = {"app": "a" * 40, "core": "c" * 40, "tree": "d" * 40}
+            for key, value in tags.items():
+                (pack / f"{key}.rev").write_text(value)
+            (pack / "sources.sha256").write_text(
+                graph.manifest(pack, graph.inventory(pack))
+            )
+            tags["source"] = graph.sha(pack / "sources.sha256")
+            updated = tags | {"app": "b" * 40, "source": "e" * 64}
+            index = {
+                "tags": tags,
+                "start": 1000,
+                "end": 1000 + graph.WINDOW,
+                "jobs": self.jobs,
+                "budget": graph.estimate(self.jobs),
+            }
+            graph.write(root / "night.json", index)
+            graph.write(root / "site.json", self.site)
+            (root / "night.submitted").write_text("100.0 - 100.0")
+            (root / "night.submitting").touch()
+            (root / "night.sha256").write_text(
+                graph.manifest(
+                    root,
+                    [root / "night.json", root / "site.json", pack / "sources.sha256"],
+                )
+            )
+            new = Path.cwd() / "new"
+            new.mkdir()
+            with chdir(new):
+
+                def check(site=self.site, software=updated, now=2000):
+                    return graph.zero_parent(root, site, software, self.jobs, now)
+
+                self.assertEqual(check()["end"], index["end"])
+                with self.assertRaisesRegex(ValueError, "deadline"):
+                    check(now=index["end"] - 5)
+                with self.assertRaisesRegex(ValueError, "site"):
+                    check(site={"machine": "another"})
+                with self.assertRaisesRegex(ValueError, "software"):
+                    check(software=updated | {"tree": "f" * 40})
+                (pack / "app.rev").write_text("x" * 40)
+                with self.assertRaisesRegex(ValueError, "package"):
+                    check()
 
     def test_placement(self):
         job = self.jobs["m6-pairs-k16-v27"]

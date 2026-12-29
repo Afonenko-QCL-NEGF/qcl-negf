@@ -44,6 +44,18 @@ def main():
     if len(sys.argv) == 2:
         try:
             require(sha(root / "night.json") == control["index"], "changed DAG")
+            if "zero_parent" in control and key != "report":
+                parent = control["zero_parent"]
+                original = Path(parent["root"])
+                require(
+                    sha(original / "night.json") == parent["index"]
+                    and sha(original / "night.sha256") == parent["manifest"]
+                    and (original / "night.submitted").read_text().strip()
+                    == parent["submitted"]
+                    and sha(original / "pack/sources.sha256") == parent["source"]
+                    and control["deadline"] < parent["end"],
+                    "changed zero parent",
+                )
             expected = {
                 p: d
                 for d, p in (

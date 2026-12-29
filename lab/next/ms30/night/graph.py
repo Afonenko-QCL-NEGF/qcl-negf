@@ -19,6 +19,8 @@ PACK = Path("pack")
 MIB = 2**20
 WINDOW = 8 * 3600
 FINAL_RESERVE = 1800
+ZERO_SECONDS = 7200
+ZERO_LEAD = ZERO_SECONDS + 2400 + 300  # решение, независимое чтение, возврат
 
 
 def require(ok, label):
@@ -244,6 +246,111 @@ def tasks(cards):
     return jobs
 
 
+def zero_tasks(plan, original):
+    require(
+        plan["schema"] == "ms30-cards/v1"
+        and plan["diagnostic_only"] is True
+        and plan["zeros_only"] is True
+        and len(plan["cases"]) == 24,
+        "zero plan",
+    )
+    resources = {4: (4, 7168, 1024), 8: (5, 9216, 1696), 16: (7, 12288, 3072)}
+    used = {
+        r["args"]["sha256"] for r in original.values() if r["kind"] in {"card", "zero"}
+    }
+    jobs = {}
+    for case in plan["cases"]:
+        key = case["id"]
+        require(
+            re.fullmatch("z-[a-z0-9-]+", key)
+            and key not in jobs
+            and key not in original
+            and case["sha256"] not in used,
+            "duplicate zero",
+        )
+        require(
+            case["point"] == case["shift"] == case["voltage_mV"] == 0
+            and case["free"] == 5
+            and case["steps"] == 224
+            and case["command"] == "modular"
+            and case["prepare"] == "thermal"
+            and case["history"] == 10
+            and case["accelerator"] == "diagonal"
+            and case["save_free"] is True
+            and case["check_pairs"] is True
+            and case["energy_nodes"] == 1793
+            and case["rings"] in resources,
+            "zero input",
+        )
+        used.add(case["sha256"])
+        cpu, memory, result = resources[case["rings"]]
+        jobs[key] = {
+            "kind": "zero",
+            "args": case,
+            "cpu": cpu,
+            "memory": memory,
+            "disk": result + 2048,
+            "result": result,
+            "seconds": ZERO_SECONDS,
+            "priority": -100,
+        }
+    return jobs
+
+
+def zero_parent(path, site, tags, original, now):
+    """Родитель только для чтения. Фиксируем всю идентичность до подачи."""
+    root = path.resolve(strict=True)
+    require(
+        path.is_absolute() and root != Path.cwd() and root.parent == Path.cwd().parent,
+        "separate sibling required",
+    )
+    submitted = (root / "night.submitted").read_text().strip()
+    require(
+        re.fullmatch(r"([1-9][0-9]*\.0)(?: - \1)?", submitted)
+        and (root / "night.submitting").is_file(),
+        "not submitted",
+    )
+    require(site == json.loads((root / "site.json").read_text()), "different site")
+    index = json.loads((root / "night.json").read_text())
+    old = index["tags"]
+    require(
+        "zero_parent" not in index
+        and old["app"] != tags["app"]
+        and old["source"] != tags["source"]
+        and all(old[key] == tags[key] for key in ("core", "tree")),
+        "incompatible software",
+    )
+    require(
+        index["start"] <= now < index["end"] - FINAL_RESERVE - ZERO_LEAD - 60
+        and index["end"] - index["start"] == WINDOW,
+        "parent deadline",
+    )
+    require(
+        index["jobs"] == original and index["budget"] == estimate(original),
+        "parent cases",
+    )
+    require(
+        sha(root / "pack/sources.sha256") == old["source"]
+        and all(
+            (root / "pack" / f"{k}.rev").read_text().strip() == old[k]
+            for k in ("app", "core", "tree")
+        ),
+        "changed parent package",
+    )
+    for folder, name in ((root, "night.sha256"), (root / "pack", "sources.sha256")):
+        shell("sha256sum", "--check", "--strict", "--quiet", name, cwd=folder)
+    return {
+        "root": str(root),
+        "submitted": submitted,
+        "source": old["source"],
+        "app": old["app"],
+        "end": index["end"],
+        "index": sha(root / "night.json"),
+        "manifest": sha(root / "night.sha256"),
+        "results_MiB": index["budget"]["results_MiB"],
+    }
+
+
 def estimate(jobs):
     return {
         "n": len(jobs),
@@ -258,7 +365,7 @@ def estimate(jobs):
     }
 
 
-def snapshot():
+def snapshot(with_source=False):
     return {
         "epoch": int(time.time()),
         "slots": json.loads(
@@ -284,38 +391,60 @@ def snapshot():
             "MemoryUsage",
             "RemoteUserCpu",
             "DiskUsage",
+            *(["QCLSource"] if with_source else []),
         ),
         "free_mib": shutil.disk_usage(".").free // MIB,
     }
 
 
-def admission(site, jobs, state, now):
+def admission(site, jobs, state, now, parent=None):
     (host,) = [s for s in state["slots"] if s["Machine"] == site["machine"]]
     require(-30 <= now - host["LastHeardFrom"] <= 420, "stale slot")
-    require(not state["queue"], "non-empty queue")
-    require(
-        host["Memory"] == host["TotalMemory"] and host["Cpus"] == host["TotalCpus"],
-        "occupied",
-    )
+    if parent:
+        rows = [line.split() for line in state["queue"].splitlines() if line.strip()]
+        require(
+            all(len(row) >= 4 and row[-1] == parent["source"] for row in rows),
+            "foreign job",
+        )
+        cluster = parent["submitted"].split()[0].split(".")[0]
+        require(
+            any(row[:3] == [cluster, "0", "2"] for row in rows), "parent not running"
+        )
+        require(now + ZERO_LEAD + FINAL_RESERVE + 60 < parent["end"], "parent deadline")
+        require(
+            0 <= host["Cpus"] <= host["TotalCpus"]
+            and 0 <= host["Memory"] <= host["TotalMemory"],
+            "slot totals",
+        )
+    else:
+        require(not state["queue"], "non-empty queue")
+        require(
+            host["Memory"] == host["TotalMemory"] and host["Cpus"] == host["TotalCpus"],
+            "occupied",
+        )
     require(
         all(
-            row["memory"] <= host["Memory"] and row["cpu"] <= host["Cpus"]
+            row["memory"] <= host["TotalMemory"] and row["cpu"] <= host["TotalCpus"]
             for row in jobs.values()
         ),
         "slot too small",
     )
     disk = sum(
         sorted((row["disk"] for row in jobs.values()), reverse=True)[
-            : int(host["Cpus"])
+            : int(host["TotalCpus"])
         ]
     )
     require(host["Disk"] >= 1024 * disk, "EXECUTE reserve")
     require(
-        state["free_mib"] >= 16384 + estimate(jobs)["results_MiB"], "returns reserve"
+        state["free_mib"]
+        >= 16384
+        + estimate(jobs)["results_MiB"]
+        + (parent["results_MiB"] if parent else 0),
+        "returns reserve",
     )
 
 
-def preflight(site, jobs, source):
+def preflight(site, jobs, source, parent=None):
     research = Path.home() / "research"
     active = research / "active"
     require(
@@ -365,12 +494,12 @@ def preflight(site, jobs, source):
         "print(sys.version, numpy.__version__, h5py.__version__, pytest.__version__, pytest.__file__)",
         cwd=PACK,
     )
-    state = snapshot()
+    state = snapshot(with_source=bool(parent))
     state["uid_domain"] = domain
     state["julia"] = julia
     state["analysis"] = environment
     state["pytest_packed"] = (PACK / "testdeps/pytest/__init__.py").is_file()
-    admission(site, jobs, state, time.time())
+    admission(site, jobs, state, time.time(), parent)
     require(
         not shell(
             "condor_history",
@@ -386,6 +515,16 @@ def preflight(site, jobs, source):
     for root in (active, research / "runs"):
         for earlier in (root / "ms30").glob("*/night.submitting"):
             old = json.loads((earlier.parent / "night.json").read_text())
+            if parent:
+                used = {
+                    r["args"]["sha256"]
+                    for r in old["jobs"].values()
+                    if r["kind"] in {"card", "zero"}
+                }
+                require(
+                    all(r["args"]["sha256"] not in used for r in jobs.values()),
+                    f"duplicate input {earlier}",
+                )
             require(old["tags"]["source"] != source, f"previous attempt {earlier}")
             tags = json.loads(Path("night.json").read_text())["tags"]
             require(
@@ -396,8 +535,9 @@ def preflight(site, jobs, source):
     return state
 
 
-def submit_text(key, row, site, tags, cutoff, deadline, entries):
+def submit_text(key, row, site, tags, cutoff, deadline, entries, family="ms30"):
     cpu, mem, disk = row["cpu"], row["memory"], row["disk"]
+    priority = "priority = -100\n" if row["kind"] == "zero" else ""
     controls = f"QCL_SLOT_CPUS={cpu} QCL_SLOT_MEMORY_BYTES={mem * MIB} QCL_SLOT_DISK_BYTES={disk * MIB}"
     return f"""universe = vanilla
 executable = ../pack/{TOOLS}/start.sh
@@ -414,8 +554,8 @@ transfer_output_files = result
 log = job.log
 output = job.out
 error = job.err
-+QCLAttempt = "ms30-{key}"
-+QCLFamily = "ms30"
+{priority}+QCLAttempt = "{family}-{key}"
++QCLFamily = "{family}"
 +QCLSource = "{tags["source"]}"
 +QCLStartBefore = {cutoff}
 periodic_remove = ((JobStatus == 1) && ((time() >= {cutoff}) || (NumJobStarts > 0))) || (time() >= {deadline})
@@ -423,8 +563,12 @@ queue 1
 """
 
 
-def build(site, tags, jobs, now):
-    end = now + WINDOW
+def build(site, tags, jobs, now, parent=None):
+    end = parent["end"] if parent else now + WINDOW
+    family = "ms30z" if parent else "ms30"
+    extra = {"zero_parent": parent} if parent else {}
+    if parent:
+        require(now + ZERO_LEAD + FINAL_RESERVE + 60 < end, "parent deadline")
     entries = [str(Path("..") / p) for p in sorted(PACK.iterdir())]
     require(
         all(re.fullmatch("[a-zA-Z0-9./_-]+", e) for e in entries), "invalid pack entry"
@@ -437,7 +581,8 @@ def build(site, tags, jobs, now):
             "jobs": jobs,
             "start": now,
             "end": end,
-            "budget": estimate(jobs),
+            "budget": estimate(jobs) | {"window_seconds": end - now},
+            **extra,
         },
     )
     paths = [Path("night.json"), Path("site.json"), PACK / "sources.sha256"]
@@ -457,6 +602,8 @@ def build(site, tags, jobs, now):
         is_final = key == "report"
         deadline = end - (90 if is_final else FINAL_RESERVE)
         cutoff = deadline - (900 if is_final else min(row["seconds"], 2100) + 360)
+        if row["kind"] == "zero":
+            cutoff = deadline - ZERO_LEAD
         spec = {
             "key": key,
             "row": row,
@@ -465,16 +612,23 @@ def build(site, tags, jobs, now):
             "cutoff": cutoff,
             "deadline": deadline,
             "index": sha(Path("night.json")),
+            **extra,
         }
         write(folder / "control.json", spec)
         (folder / "launch.sha256").write_text(
             f"{sha(folder / 'control.json')}  control.json\n{sha(Path('site.json'))}  site.json\n"
             f"{tags['source']}  sources.sha256\n"
         )
-        ad = submit_text(key, row, site, tags, cutoff, deadline, entries)
+        ad = submit_text(key, row, site, tags, cutoff, deadline, entries, family)
         (folder / "job.submit").write_text(ad)
         shell("condor_submit", "-dry-run", "job.ad", "job.submit", cwd=folder)
         forecast = (folder / "job.ad").read_text()
+        if parent:
+            require(
+                'QCLFamily="ms30z"' in forecast
+                and ("JobPrio=0" if is_final else "JobPrio=-100") in forecast,
+                "zero priority",
+            )
         for item in (
             f"RequestCpus={row['cpu']}",
             f"RequestMemory={row['memory']}",
@@ -507,12 +661,16 @@ def build(site, tags, jobs, now):
     sub.write_text(
         text.replace(
             "\nqueue",
-            f'\n+QCLFamily = "ms30"\n+QCLAttempt = "ms30-graph"\n'
+            f'\n+QCLFamily = "{family}"\n+QCLAttempt = "{family}-graph"\n'
             f'+QCLSource = "{tags["source"]}"\nperiodic_remove = time() >= {end}\nqueue',
         )
     )
     shell("condor_submit", "-dry-run", "night.ad", str(sub))
-    require(tags["source"] in Path("night.ad").read_text(), "DAGMan tag")
+    forecast = Path("night.ad").read_text()
+    require(
+        tags["source"] in forecast and (not parent or 'QCLFamily="ms30z"' in forecast),
+        "DAGMan tag",
+    )
     paths.extend([dag, sub, Path("night.ad")])
     Path("night.sha256").write_text(manifest(Path("."), paths))
 
@@ -520,12 +678,46 @@ def build(site, tags, jobs, now):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "prepare", "submit"))
+    parser.add_argument("--zero-parent", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     tags = validate_pack()
-    jobs = tasks(json.loads((PACK / "cards/plan.json").read_text()))
-    check_entries(jobs)
-    print(json.dumps(dict(tags=tags, **estimate(jobs)), sort_keys=True), flush=True)
+    original = tasks(json.loads((PACK / "cards/plan.json").read_text()))
+    check_entries(original)
+    jobs = original
+    parent = None
+    if (PACK / "zeros").exists():
+        shell(
+            sys.executable,
+            "-IB",
+            "lab/next/ms30/zeros.py",
+            "zeros",
+            "--verify",
+            cwd=PACK,
+        )
+        jobs = zero_tasks(json.loads((PACK / "zeros/plan.json").read_text()), original)
+        if args.zero_parent:
+            parent = zero_parent(
+                args.zero_parent,
+                json.loads(Path("site.json").read_text()),
+                tags,
+                original,
+                time.time(),
+            )
+        else:
+            require(args.action == "plan", "zero package requires --zero-parent")
+    else:
+        require(args.zero_parent is None, "missing zeros")
+    budget = estimate(jobs)
+    if jobs is not original:
+        budget.update(
+            window_seconds=parent["end"] - int(time.time()) if parent else None,
+            zero_parent=parent,
+            total_reserve_MiB=budget["results_MiB"]
+            + estimate(original)["results_MiB"]
+            + 16384,
+        )
+    print(json.dumps(dict(tags=tags, **budget), sort_keys=True), flush=True)
     if args.action == "plan":
         return
     site = json.loads(Path("site.json").read_text())
@@ -544,14 +736,19 @@ def main():
     )
     if args.action == "prepare":
         require(not Path("night.json").exists(), "new attempt required")
-        build(site, tags, jobs, int(time.time()))
+        build(site, tags, jobs, int(time.time()), parent)
         print(sha(Path("night.sha256")))
         return
     shell("sha256sum", "--check", "--strict", "--quiet", "night.sha256")
     index = json.loads(Path("night.json").read_text())
     require(index["tags"] == tags and index["jobs"] == jobs, "changed plan")
+    require(
+        index.get("zero_parent") == parent
+        and (not parent or index["end"] == parent["end"]),
+        "changed parent",
+    )
     require(0 <= time.time() - index["start"] < 600, "expired plan")
-    state = preflight(site, jobs, tags["source"])
+    state = preflight(site, jobs, tags["source"], parent)
     write(Path("night.preflight.json"), state)
     Path("night.submitting").touch(exist_ok=False)
     job = shell("condor_submit", "-terse", "night.dag.condor.sub")
