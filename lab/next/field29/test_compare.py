@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from compare import compact, read, same_trial, start_memory
+from phase_spread import spread
 
 
 class Comparison(unittest.TestCase):
@@ -27,6 +28,16 @@ class Comparison(unittest.TestCase):
     def test_incomplete(self):
         with self.assertRaisesRegex(ValueError,"eight free"):
             compact(dict(steps=[{}]*7))
+
+    def test_equal_norm_can_hide_direction_change(self):
+        samples = [dict(number=i, phases=[i+j for j in range(-4,5)],
+                        phase_number_rms=(60/9)**.5) for i in range(24)]
+        self.assertEqual(spread(samples)["maximum"],0.)
+        self.assertEqual(spread(samples)["range_mean"],23.)
+        samples[-1]["phases"].reverse()
+        self.assertEqual(spread(samples)["maximum"],8.)
+        with self.assertRaisesRegex(ValueError,"24 vectors"):
+            spread(samples[:-1])
 
     def test_centered_phase_difference(self):
         steps = [dict(i=i, N=1., independent=dict(disagreements={})) for i in range(1,9)]
