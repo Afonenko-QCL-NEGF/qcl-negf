@@ -70,9 +70,31 @@ function zero_result30(t, steps, free)
     R30._modular_check_usage(t)
 end
 
+function require_replay30(card, zero)
+    root = isnothing(zero) ? "cards" : "zeros"
+    marker = "replay-ms30.sha256"
+    isfile(marker) && isfile("sources.sha256") || throw(ArgumentError(
+        "Требуется пакет --replay-ms30. Для новой серии используйте examples/v843-spectrum/phases-140K.toml"))
+    function listed(path, inventory)
+        isfile(path) && !islink(path) && (bytes2hex(open(sha256,path))*"  "*path) in inventory ||
+            throw(ArgumentError("Вход $path не отмечен в пакете --replay-ms30"))
+    end
+    listed(marker, readlines("sources.sha256"))
+    entries = readlines(marker)
+    listed(joinpath(root,"plan.json"), entries)
+    dirname(card) == joinpath(root,"examples","v843-spectrum") ||
+        throw(ArgumentError("Карточка вне исходного набора MS30"))
+    listed(card, entries)
+    listed(joinpath(dirname(card),TOML.parsefile(card)["base"]), entries)
+end
+
 function direct30(card, model, nk, ne, shift; zero=nothing)
+    require_replay30(card, zero)
     stage = "result/point"
-    plan = R30.run_modular(card,stage; check=true)
+    plan = R30.run_modular(card,stage; check=true,allow_centres=true)
+    if startswith(model,"S3") || startswith(model,"M6")
+        @assert plan["centre_control"] == Dict("explicit"=>true,"reference"=>false)
+    end
     @assert plan["diagnostic_only"] && plan["physical_validation"]=="pending"
     @assert plan["versions"] == versions30 && plan["model"]["id"] == model
     @assert plan["plan"]["nz"] == 11 && plan["plan"]["modes"] == 0
@@ -100,7 +122,8 @@ function direct30(card, model, nk, ne, shift; zero=nothing)
         println("QCL_STEP ",row.step," ",row.mode," ",time()," ",Sys.maxrss()," ",R30._bdd_cpu_seconds())
         flush(stdout)
     end
-    result = R30.run_modular(card,stage; observe=progress)
+    result = R30.run_modular(card,stage; observe=progress,allow_centres=true)
+    @assert isequal(get(result,"centre_control",nothing),get(plan,"centre_control",nothing))
     free = isnothing(zero) ? 2 : last(zero)
     @assert result["process"] == "completed" && length(result["checks"]) == free
     for key in ("versions","input_sha256","base_sha256","execution_route","model","plan","discretization")

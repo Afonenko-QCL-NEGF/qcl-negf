@@ -4,12 +4,12 @@ from __future__ import annotations
 import hashlib
 import math
 from dataclasses import dataclass
-import tomllib
 from pathlib import Path
 
 import numpy as np
 
 from .equilibrium import _E, _HBAR, _KB, _measure, _require, _same
+from .equilibrium_bdd_charge import _document
 from .equilibrium_bdd_checkpoint import identical
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_matsubara import _poisson
@@ -20,13 +20,20 @@ from .modular_kernels import Kernel, _groups
 from .modular_models import DIAGONAL_BDD_IDS, II_IDS, request_model
 from .modular_phase_continuous import continuous_sigma, degree_of
 from .modular_phase_balance import check_phase_audit, phase_collision, phase_transport
-from .modular_phase_charge import charge_parent, charge_report, charge_usage
+from .modular_phase_charge import _DERIVATIVES, _METHODS, charge_parent, charge_report, charge_usage
+from .modular_phase_reference import series_base, series_measure, series_profile
 
 
 def _digest(p):
     _require(p.is_file() and not p.is_symlink(), "phase file")
     with p.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _phase_document(path):
+    """Разобрать ровно те байты, от которых взят SHA-256."""
+    _require(path.is_file() and not path.is_symlink(), "phase file")
+    return _document(path.parent, path.name)
 
 
 def _series_entry(cards, stage, t, *, marked):
@@ -79,69 +86,75 @@ def _series_settings(plan, t):
     field = req["prepare"] == "transfer"
     steps = s["transfer_steps"] if field else s["thermal_steps"] if req["prepare"] == "thermal" else 0
     flux = s["positive_flux_steps"] if field and s["balance_flux"] and 0 < req["shift"] <= n else 0
-    _require(n == t["configuration"]["lo_steps"] and m == len(v["nodes"])
+    _require(n == t["configuration"]["lo_steps"] and m == len(v["nodes"]) and identical(req.get("offgrid"), 3)
              and identical(req.get("steps"), steps) and identical(req.get("blend"), .5)
              and identical(req.get("history"), s["field_history" if field else "thermal_history"])
              and req.get("check_pairs") is True and req.get("save_free") is True
              and req.get("la_sampling") == "resolved" and v.get("transfer") == "resolved"
-             and v.get("gamma_degree") == 7 and v.get("phase_la") == s["phase_la"]
+             and identical(v.get("gamma_degree"), 7) and v.get("phase_la") == s["phase_la"]
              and identical(v.get("flux_steps"), flux)
              and v.get("charge_method") == (s["charge_method"] if field else None)
              and v.get("number_metric", False) is (field and s["charge_method"] == "metric")
              and identical(v["nodes"], [(j+.5)/m-.5 for j in range(m)])
              and identical(v["weights"], [1./m]*m), "phase series preparation")
+    if "series_version" in plan:
+        _require(identical(req.get("seed_factor", 1.), 1.), "phase series seed factor")
+        # Дополнительная коррекция числа меняла бы метод без изменения штампа.
+        flags = dict(real_history=steps > 0, reduce_la=steps > 0, regularize=field, grouped_free_la=True)
+        keys = {"nodes", "weights", "gamma_degree", "transfer", "phase_la", "flux_steps", *flags}
+        if field:
+            keys.add("charge_method")
+            if s["charge_method"] == "metric":
+                keys.add("number_metric")
+        if "exchange" in v:  # Роль и долю обмена проверяет _series_entry.
+            keys.add("exchange")
+        _require(s["charge_method"] in ("legacy", *_METHODS)
+                 and (s["phase_la"] == "aligned" or s["charge_method"] not in _DERIVATIVES)
+                 and v.keys() == keys and all(v[k] is b for k, b in flags.items()), "phase series rule")
 
 
 def _series_card(card, t, old):
     """У старых карточек роль определяется именем файла в соседнем индексе."""
     index = card.with_name("index.toml")
     marked = "series_stage" in t["request"]
+    _require(marked or "series" not in t, "phase series stamp without stage")
     if not marked and not index.exists() and not index.is_symlink():
         return None
-    signature = _digest(index)
-    plan = tomllib.loads(index.read_text())
+    plan, signature = _phase_document(index)
     cards, stage = plan.get("cards", {}), card.stem
     if not marked and isinstance(cards, dict) and stage not in cards:
         return None
     _require(isinstance(cards, dict) and card.name == stage+".toml"
              and plan.get("schema") == "qcl-v843-phase-cards/v1"
              and plan.get("model") == t["request"]["model"] == t["model"]["id"]
+             and (marked or "series_version" not in plan)
              and plan.get("base_sha256") == t["base_sha256"], "phase series manifest")
     if marked:
-        preview = plan.get("preview")
-        n = t["configuration"]["lo_steps"]
-        m = len(t["request"]["phase_rule"]["nodes"])
-        _require(type(preview) is bool and identical(t["request"].get("offgrid"), 3)
-                 and ((n == 64 and m in (2, 3, 4)) if preview else
-                      (n*3*m == 6912 and plan["model"] in ("S3", "M6"))), "phase series measure")
-        p = t["passport"]
-        _require(p["lattice_K"] == p["lo_K"] == 140 and p["lo_meV"] == 36.7,
-                 "phase series material")
+        series_measure(plan, t)
         _series_settings(plan, t)
-        profile = card.with_name("profile.toml")
-        _require(_digest(profile) == plan.get("profile_sha256"), "phase series profile")
-        src = tomllib.loads(profile.read_text())
-        settings = plan["settings"]
-        model = src.get(plan["model"], {}) if not preview else {
-            "lo_steps": 64, "midpoints": m, "thermal_steps": 224,
-            "field_history": 16 if plan["model"].startswith("S") else 20,
-        }
-        _require(src.get("schema") == "qcl-v843-phase-profile/v1"
-                 and all(identical(src.get(k), settings[k])
-                         for k in ("positive_flux_steps", "thermal_history", "transfer_steps"))
-                 and all(k not in src or identical(src[k], settings[k])
-                         for k in ("phase_la", "charge_method", "balance_flux"))
-                 and all(identical(model.get(k), settings[k])
-                         for k in ("lo_steps", "midpoints", "thermal_steps", "field_history")),
-                 "phase series profile settings")
+        src, profile_sha = _phase_document(card.with_name("profile.toml"))
+        _require(profile_sha == plan.get("profile_sha256"), "phase series profile")
+        series_profile(plan, src)
+        base, base_sha = _phase_document(card.with_name("expanded.toml"))
+        _require(base_sha == t["base_sha256"]
+                 and all(identical(t["configuration"].get(k), v) for k, v in base.items()), "phase series base")
+        series_base(plan, t)
+        # При добавлении точек индекс меняется, профиль и выбранные параметры остаются.
+        if "series_version" in plan or "series" in t:
+            stamp = {key: plan[key] for key in ("profile_sha256", "preview", "settings")}
+            _require(identical(plan.get("series_version"), 1) and identical(t.get("series"), stamp),
+                     "phase series stamp")
     parent, repeat = _series_entry(cards, stage, t, marked=marked)
     _require(bool(parent) == (old is not None), "phase series restart")
     if parent:
-        path = card.with_name(parent+".toml")
-        _require(_digest(path) == old["input_sha256"] and identical(tomllib.loads(path.read_text()), old["request"])
-                 and old["request"]["model"] == plan["model"], "phase series parent")
+        prior, prior_sha = _phase_document(card.with_name(parent+".toml"))
+        _require(prior_sha == old["input_sha256"] and identical(prior, old["request"])
+                 and old["request"]["model"] == plan["model"]
+                 and identical(old.get("series"), t.get("series")), "phase series parent")
         _series_entry(cards, parent, old, marked=marked)
         if marked:
+            _require(all(identical(old[k], t[k]) for k in ("model", "configuration", "base_sha256", "passport")),
+                     "phase series parent measure")
             _series_settings(plan, old)
         if repeat:
             _require(identical(t["replay"], [dict(summary_sha256=t["previous_sha256"], step=len(old["checks"]))]),
@@ -762,9 +775,9 @@ def _replay_source(t, i, ref):
     root = Path(root)
     summary = root/"summary.toml"
     _require(not root.is_symlink() and type(j) is int and
-             t["replay"][i-1] == dict(summary_sha256=digest, step=j) and
-             _digest(summary) == digest, "phase replay digest")
-    old = tomllib.loads(summary.read_text())
+             t["replay"][i-1] == dict(summary_sha256=digest, step=j), "phase replay digest")
+    old, signature = _phase_document(summary)
+    _require(signature == digest, "phase replay digest")
     _check_discretization_sources(t, old)
     charge_parent(t, old, reference=True)
     _require(old["schema"] == "qcl-modular-phases/v1" and old["process"] == "completed"
@@ -790,15 +803,15 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
     _require(type(reuse_pairs) is bool, "phase pair reuse flag")
     card, root = Path(card), Path(directory)
     source = root/"summary.toml"
-    signature = _digest(source)
-    t = tomllib.loads(source.read_text())
+    t, signature = _phase_document(source)
+    request, input_sha = _phase_document(card)
     schema = "qcl-modular-phases/v1" if replay is None else "qcl-modular-phase-replay/v1"
     _require(t["schema"] == schema and t["process"] == "completed"
              and t["versions"]["tree_verified"] is True and t["physical_validation"] == "pending"
              and t["full_mass_verified"] is False and t["diagnostic_only"] is True
              and t["mode_endian"] == "little" and t["operator"]["quadrature"] == "fixed_phases"
              and t["operator"]["rule"]["transfer"] in ("resolved", "mean", "fixed_width")
-             and identical(t["request"], tomllib.loads(card.read_text())) and t["input_sha256"] == _digest(card)
+             and identical(t["request"], request) and t["input_sha256"] == input_sha
              and t["base_sha256"] == _digest(card.parent/t["request"]["base"]), "phase input")
     _phase_card(t)
     _require(("previous_sha256" in t) == ("restart_mode" in t) == (restart is not None) == (digest is not None),
@@ -806,8 +819,8 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
     old = None
     if restart is not None:
         path = Path(restart)/"summary.toml"
-        _require(_digest(path) == t["previous_sha256"] == digest, "phase restart signature")
-        old = tomllib.loads(path.read_text())
+        old, prior_sha = _phase_document(path)
+        _require(prior_sha == t["previous_sha256"] == digest, "phase restart signature")
         _require(old["schema"] == "qcl-modular-phases/v1", "phase restart parent")
     series = _series_card(card, t, old)
     _check_execution_route(t, old)
@@ -896,7 +909,9 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
     if "charge_origin" in t:
         report["charge_origin"] = t["charge_origin"]
     if series is not None:
-        _require(series == _digest(card.with_name("index.toml")) and _digest(card) == t["input_sha256"],
+        _require(series == _series_card(card, t, old) and _digest(card) == t["input_sha256"],
                  "changed phase series")
         report.update(series_stage=card.stem, series_index_sha256=series)
+        if "series" in t:
+            report["series"] = t["series"]
     return report

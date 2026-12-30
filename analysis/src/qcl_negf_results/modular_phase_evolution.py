@@ -169,6 +169,7 @@ def phase_start_report(field, exchange, first, second):
 
     def link(t, digest, mode):
         if (t["previous_sha256"] != digest or t["restart_mode"] != mode
+                or not identical(t.get("series"), f.get("series"))
                 or any(t[k] != f[k] for k in keys)):
             raise ValueError("different problems or broken phase lineage")
 

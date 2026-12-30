@@ -1,6 +1,6 @@
-"""V843 при 140 К. Две прямые подстановки Runner от одного правила старта.
+"""Воспроизведение MS30 при 140 К. Две прямые подстановки Runner.
 
-python3 lab/next/ms30/cards.py OUT
+python3 lab/next/ms30/cards.py OUT --replay-ms30
 python3 lab/next/ms30/cards.py OUT --verify
 
 Все пути plan.json относительны к OUT. Для каждой строки нужна отдельная
@@ -18,6 +18,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 DEVICE = "examples/v843-spectrum"
 BASE = f"{DEVICE}/modular-140K.toml"
+REPLAY_FILE = "replay-ms30.sha256"
+REPLAY_REQUIRED = (
+    "Для новой серии из корня проекта выполните "
+    "julia --startup-file=no runner/examples/13_v843_phase_inputs.jl "
+    "examples/v843-spectrum/phases-140K.toml NEW_DIRECTORY. "
+    "Только для воспроизведения MS30 (64 интервала на LO, верхняя граница +20 LO, "
+    "центры) укажите --replay-ms30 или replay_ms30=True в Python."
+)
 # Сохраняем структуру путей devices.yaml, включая исходную карточку 2019 г.
 INPUTS = {
     BASE: "3ad3b01db9ae8654c9aa5c31f68156c7f5e301d98923c6cabe5382b84c0bbc4d",
@@ -28,8 +36,39 @@ INPUTS = {
 }
 
 
+def require_replay(replay_ms30):
+    if replay_ms30 is not True:
+        raise ValueError(REPLAY_REQUIRED)
+
+
+def parse_ms30_args(parser):
+    parser.add_argument(
+        "--replay-ms30",
+        action="store_true",
+        help="воспроизвести исторические входы MS30",
+    )
+    args = parser.parse_args()
+    if not args.replay_ms30 and not getattr(args, "verify", False):
+        parser.error(REPLAY_REQUIRED)
+    return args
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def replay_manifest(pack):
+    """Явный выбор MS30 в пакете, включая точные пути карт и их баз."""
+    entries = {}
+    for name in ("cards", "zeros"):
+        if name == "zeros" and not (pack / name).exists():
+            continue
+        data = (pack / name / "plan.json").read_bytes()
+        entries[f"{name}/plan.json"] = digest(data)
+        for row in json.loads(data)["cases"]:
+            entries[f"{name}/{row['card']}"] = row["sha256"]
+            entries[f"{name}/{row['base']}"] = row["base_sha256"]
+    return "".join(f"{sha}  {path}\n" for path, sha in sorted(entries.items()))
 
 
 def flat_toml(values):
@@ -180,7 +219,8 @@ def variants():
                 )
 
 
-def build(root):
+def build(root, *, replay_ms30=False):
+    require_replay(replay_ms30)
     files = {}
     for name, expected in INPUTS.items():
         path = root / name
@@ -277,8 +317,9 @@ def build(root):
     return plan, files
 
 
-def generate(out, *, verify=False, root=ROOT):
-    plan, files = build(root)
+def generate(out, *, verify=False, root=ROOT, replay_ms30=False):
+    # При --verify ожидаемые байты нужны только для сверки готовых файлов.
+    plan, files = build(root, replay_ms30=verify is True or replay_ms30)
     if not verify:
         out.mkdir(parents=True, exist_ok=False)
         # Опись появляется только после всех карточек и паспортов.
@@ -295,9 +336,11 @@ def generate(out, *, verify=False, root=ROOT):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("out", metavar="OUT", type=Path)
-    parser.add_argument("--verify", action="store_true", help="проверить готовый вход без перезаписи")
-    args = parser.parse_args()
-    plan = generate(args.out, verify=args.verify)
+    parser.add_argument(
+        "--verify", action="store_true", help="проверить готовый вход без перезаписи"
+    )
+    args = parse_ms30_args(parser)
+    plan = generate(args.out, verify=args.verify, replay_ms30=args.replay_ms30)
     print(f"{args.out / 'plan.json'} · {len(plan['cases'])} диагностических карточек")

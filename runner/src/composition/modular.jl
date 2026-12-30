@@ -185,11 +185,47 @@ function _modular_produce!(directory,request,admission,report,parent,observe)
     return report
 end
 
+# Отдельный маршрут центров не читает фазовый профиль. Проверяем
+# фактический оператор, в том числе у копий карточки и при рестарте.
+function _modular_centre_control(report)
+    id = report["model"]["id"]
+    return _modular_v843_140k(report["passport"]) &&
+        (startswith(id,"S3") || startswith(id,"M6")) &&
+        report["operator"]["quadrature"]=="centres"
+end
+
+function _confirm_modular_centres!(report; check, allow_centres)
+    _modular_centre_control(report) || return
+    id = report["model"]["id"]
+    cfg = report["configuration"]
+    limits = (cfg["energy_lo_min"],cfg["energy_lo_max"])
+    message = "V843 140 K $id, centres $limits LO, $(cfg["lo_steps"])/LO. " *
+        "Use modular-phases with cards generated from phases-140K.toml for the reference. " *
+        "For a diagnostic centre calculation specify --allow-centres true (allow_centres=true in Julia)."
+    check || allow_centres || throw(ArgumentError(message))
+    report["centre_control"] = Dict("explicit"=>allow_centres, "reference"=>false)
+    allow_centres || @warn message
+    return nothing
+end
+
+function _check_centre_parent(t)
+    haskey(t,"centre_control") || return # Архив до явной маркировки.
+    c = t["centre_control"]
+    _modular_centre_control(t) && c isa AbstractDict && length(c)==2 &&
+        get(c,"explicit",nothing)===true && get(c,"reference",nothing)===false ||
+        throw(ArgumentError("invalid diagnostic centre control on restart"))
+    return nothing
+end
+
 """
-    run_modular(card, directory; check=false, restart=nothing, from=:fresh, observe=identity)
+    run_modular(card, directory; check=false, restart=nothing, from=:fresh, observe=identity, allow_centres=false)
 
 Проверить или выполнить диагностическую точку E0, M1…M10 либо S0…S5. Карточка
 задаёт путь к физическому входу, модель и целый сдвиг на решётке энергий.
+Для S3, M6 и их вариантов II на V843 при 140 К расчёт по центрам
+требует явного `allow_centres=true` на старте и при рестарте.
+При `check=true` видны параметры диагностического контроля.
+Фазовую опору задаёт `phases-140K.toml` через `modular-phases`.
 В S основное представление `bdd_coordinates`. В E0 и S0…S3 доступны
 `wannier_5`, `wannier_8`, `wannier_11`, `wannier_14` и `wannier_17`.
 Ранг проекции не может превышать число координатных ячеек периода.
@@ -281,7 +317,7 @@ end
 заново. Изменять физические параметры или метрику при переносе нельзя.
 """
 function run_modular(card::AbstractString,directory::AbstractString;check::Bool=false,
-        restart=nothing,from=:fresh,observe=identity)
+        restart=nothing,from=:fresh,observe=identity,allow_centres::Bool=false)
     return _with_execution_threads() do
         Base.ENDIAN_BOM==0x04030201 || throw(ArgumentError("little endian required"))
         output = abspath(directory)
@@ -291,6 +327,7 @@ function run_modular(card::AbstractString,directory::AbstractString;check::Bool=
         request = _modular_request(abspath(card))
         admission = _modular_admission(request,output)
         report = _modular_report(request,admission)
+        _confirm_modular_centres!(report;check,allow_centres)
         parent = isnothing(restart) ? nothing : _modular_parent(abspath(restart),report,admission.plan,from;admission.la_input)
         if haskey(request.r,"start_fraction") || !isnothing(request.group_start)
             !isnothing(parent) && from===:fresh && iszero(parent.t["shift"]) ||
@@ -310,7 +347,10 @@ end
 
 function _modular_cli(arguments)
     length(arguments)>=2 || throw(ArgumentError("modular expects CARD OUTPUT"))
-    opts = _cli_options(arguments[3:end],("--restart","--from","--check"))
+    opts = _cli_options(arguments[3:end],("--restart","--from","--check","--allow-centres"))
+    allow_centres = haskey(opts,"--allow-centres")
+    allow_centres && opts["--allow-centres"]!="true" &&
+        throw(ArgumentError("--allow-centres only accepts true"))
     check = haskey(opts,"--check")
     check && opts["--check"]!="true" && throw(ArgumentError("--check only accepts true"))
     restart = get(opts,"--restart",nothing)
@@ -320,7 +360,7 @@ function _modular_cli(arguments)
         println("QCL_STEP ",row)
         flush(stdout)
     end
-    result = run_modular(arguments[1],arguments[2];check,restart,from,observe)
+    result = run_modular(arguments[1],arguments[2];check,restart,from,observe,allow_centres)
     if check
         TOML.print(stdout,result;sorted=true)
     else

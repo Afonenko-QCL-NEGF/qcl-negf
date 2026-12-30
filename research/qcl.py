@@ -51,10 +51,13 @@ def parser():
             sub.add_argument("--core", type=Path, default=DEFAULT_CORE)
         if name in ("brief", "review", "cycle"):
             sub.add_argument("--bundle", type=Path)
-        if name in ("brief", "review", "cycle", "branch"):
             sub.add_argument(
-                "--spec", type=Path, default=ROOT / "research/knowledge/v843.toml"
+                "--history",
+                action="store_true",
+                help="Включить архивные опоры и полный исходный срез",
             )
+        if name in ("brief", "review", "cycle", "branch"):
+            sub.add_argument("--spec", type=Path, default=review.DEFAULT_SPEC)
         if name in ("receive", "brief", "review", "cycle", "catalog"):
             sub.add_argument(
                 "--inbox", type=Path, help="Локальный каталог уже принятых сводок"
@@ -219,9 +222,10 @@ def run(a):
         or a.bundle
         or (bundle / "weekend/pass2/sample4/report.json").is_file()
     ):
+        spec = memory.read(a.spec)
         result = review.review(
             bundle,
-            a.spec,
+            spec,
             a.core,
             maintenance=action in ("review", "cycle"),
             full=action in ("review", "cycle") and a.verify_files,
@@ -240,7 +244,6 @@ def run(a):
     if action == "review" and a.track:
         report["delta"] = memory.track(report, entries, a.db)
     if action == "cycle":
-        spec = memory.read(a.spec)
         identities = None
         if "history" in spec:
             root = (bundle / spec["history"]).resolve(strict=True)
@@ -269,6 +272,17 @@ def run(a):
             return cycle
 
         report["delta"] = memory.track(report, entries, a.db, on_update=update)
+    if result is not None and not a.history:
+        # У регистрации, сравнения снимков и проверки зависимостей единый
+        # полный вход. Выбор сводки не меняет ни одну запись в общей памяти.
+        visible = review.current(result, spec)
+        report["review"] = visible
+        if action == "cycle" and "archive_only" in visible:
+            metrics = report["cycle"]["metrics"].copy()
+            metrics.pop("accepted", None)
+            if "pool" not in visible:
+                metrics.pop("host_usage", None)
+            report["cycle"] = report["cycle"] | {"metrics": metrics}
     return report
 
 
@@ -322,7 +336,7 @@ def print_catalog(data, *, brief=False):
         )
 
 
-def render(action, result):
+def render(action, result, *, history=False):
     if action == "catalog":
         if "sync" in result:
             print_sync(result["sync"])
@@ -350,7 +364,7 @@ def render(action, result):
         if c["stopped"] or c["review_needed"]:
             print("Остановлены", c["stopped"], "· пересмотреть", c["review_needed"])
     if delta := result.get("delta"):
-        if not delta["changed"]:
+        if not delta["changed"] and not history:
             print("Изменений в отчёте нет. Последний срез", result["review"]["as_of"])
             origin = result["review"].get("provenance", {})
             if origin.get("verified_outputs"):
@@ -361,7 +375,8 @@ def render(action, result):
                     origin["declared_outputs"],
                 )
             return
-        print("Изменённые разделы · " + ", ".join(delta["changed"]))
+        if delta["changed"]:
+            print("Изменённые разделы · " + ", ".join(delta["changed"]))
     if action == "find":
         print_catalog(result["catalog"], brief=True)
         for op in result["operations"]:
@@ -427,7 +442,7 @@ if __name__ == "__main__":
             if args.json:
                 print(json.dumps(data, ensure_ascii=False, allow_nan=False), flush=True)
             else:
-                render(args.action, data)
+                render(args.action, data, history=getattr(args, "history", False))
     except (
         ValueError,
         TypeError,

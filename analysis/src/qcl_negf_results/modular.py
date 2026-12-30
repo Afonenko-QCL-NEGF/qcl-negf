@@ -32,7 +32,8 @@ from .modular_history import history
 from .modular_history_window import verify_history_window, verify_history_link
 from .modular_kernels import read_kernels
 from .modular_models import (
-    II_IDS, PAIR_IDS, PROFILE_IDS, S_IDS, model as _model, representation_modes, request_model, verify_profile_record,
+    II_IDS, PAIR_IDS, PROFILE_IDS, S_IDS, representation_modes, request_model, verify_profile_record,
+    model as _model,  # noqa: F401 — импортируется из modular читателем LA и тестами
 )
 from .modular_newton_score import verify_direct_input
 from .modular_observables import metric_header, projector, replay
@@ -115,6 +116,8 @@ def _check_discretization_sources(t, old):
     # Архивные карты без версии читаются на прежних условиях. Если хотя бы
     # один конец перехода содержит новый паспорт, он обязателен на обоих.
     records = (t,) if old is None else (t, old)
+    if t.get("operator", {}).get("quadrature") == "fixed_phases":
+        _require(all("centre_control" not in row for row in records), "unexpected phase centre_control")
     declared = any("discretization" in row or "discretization_version" in row.get("execution_route", {})
                    for row in records)
     if not declared:
@@ -358,6 +361,22 @@ def _mass(root, t, files):
     return None
 
 
+def _centre_control(t):
+    """Посчитанная точка на центрах не является опорой V843, включая старые возвраты."""
+    p = t["passport"]
+    applies = (p.get("device") == "dupont-v843" and p["lattice_K"] == p["lo_K"] == 140
+               and t["model"]["id"] in II_IDS | {"S3", "M6"}
+               and t.get("operator", {}).get("quadrature") == "centres")
+    if "centre_control" in t:
+        expected = dict(explicit=True, reference=False)
+        _require(applies and identical(t["centre_control"], expected), "modular centre_control")
+        return dict(centre_control=expected)
+    if applies:
+        # Отсутствие отметки в архиве не доказывает явного выбора пользователем.
+        return dict(centre_control=dict(explicit=None, reference=False, archived=True))
+    return {}
+
+
 def _restart(root, prior, t, *, files=None, kernels=None):
     _require(("previous_sha256" in t) == (prior is not None), "modular restart presence")
     if kernels is None and "phase_power" in t and "kernel_witness" in t:
@@ -372,6 +391,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     _require(root.resolve() != prior.resolve(), "modular restart directory")
     old, digest = _summary(prior)
     _require(digest == t["previous_sha256"], "modular restart SHA-256")
+    control = _centre_control(old)
     _check_execution_route(t, old)
     _require(old["input_sha256"] != t["input_sha256"] or old["shift"] == t["shift"],
              "modular restart inconsistent shift")
@@ -439,7 +459,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
     report = dict(summary_sha256=digest, seal_sha256=old["seal_sha256"],
                   previous_shift=old["shift"], same_bias=old["shift"] == t["shift"],
                   mode=mode, input_verified=direct or fill is not None or group is not None, fresh_matches_input=matches,
-                  kernel_files_checked="kernel_witness" in old)
+                  kernel_files_checked="kernel_witness" in old, **control)
     if parent_window is not None:
         report["parent_window"] = parent_window
     if parent_cell is not None:
@@ -474,6 +494,7 @@ def _restart(root, prior, t, *, files=None, kernels=None):
 
 def _read(card, root, prior, *, green=False, offset=False):
     t, digest = _summary(root)
+    control = _centre_control(t)
     inputs, authors = _inputs(card, t)
     _axes(t)
     files = _arrays(root, t)
@@ -628,7 +649,7 @@ def _read(card, root, prior, *, green=False, offset=False):
                 summary_sha256=digest, seal_sha256=t["seal_sha256"], input_sha256=t["input_sha256"],
                 base_sha256=t["base_sha256"], versions=t["versions"], model=t["model"], shift=t["shift"],
                 bias_mV=t["voltage"]*a["energy_scale_eV"]*1e3, mu_E0=t["mu"], restart=restart, grid=grid,
-                checked_arrays=len(files), author_chain=authors, history=steps, **result)
+                checked_arrays=len(files), author_chain=authors, history=steps, **control, **result)
 
 
 def verify_modular(card: Path, result: Path, *, restart: Path | None = None,

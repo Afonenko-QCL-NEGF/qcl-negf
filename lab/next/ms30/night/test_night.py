@@ -1,6 +1,8 @@
 """Лёгкие проверки без очереди и запуска Julia."""
 
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
+import bundle
 import cards
 import collect
 import graph
@@ -18,10 +21,76 @@ import worker
 import zeros
 
 
+class ReplayPackage(unittest.TestCase):
+    def test_refusal_precedes_file_and_git_access(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            attempt = root / "attempt"
+            for zero in (False, True):
+                with self.assertRaisesRegex(ValueError, "phases-140K.toml"):
+                    bundle.compose(attempt, root, root, root / "absent", zeros=zero)
+                with self.assertRaisesRegex(ValueError, "--replay-ms30"):
+                    bundle.package_inputs(attempt, zeros=zero)
+                args = [
+                    sys.executable,
+                    "-IB",
+                    HERE / "bundle.py",
+                    attempt,
+                    "--solver",
+                    root,
+                    "--site-packages",
+                    root,
+                    "--site",
+                    root / "absent",
+                ]
+                if zero:
+                    args.append("--zeros")
+                result = subprocess.run(
+                    args, check=False, capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("examples/v843-spectrum/phases-140K.toml", result.stderr)
+                self.assertIn("--replay-ms30", result.stderr)
+                self.assertFalse(attempt.exists())
+
+    def test_explicit_replay_only_for_packaged_inputs(self):
+        for zero in (False, True):
+            with self.subTest(zero=zero), tempfile.TemporaryDirectory() as work:
+                pack = Path(work)
+                for rel in (
+                    *cards.INPUTS,
+                    "lab/next/ms30/cards.py",
+                    "lab/next/ms30/zeros.py",
+                ):
+                    (pack / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(cards.ROOT / rel, pack / rel)
+                bundle.package_inputs(pack, zeros=zero, replay_ms30=True)
+                graph.check_replay(pack)
+                marker = pack / cards.REPLAY_FILE
+                original = marker.read_text()
+                inputs = set()
+                for group in ("cards", "zeros") if zero else ("cards",):
+                    plan = pack / group / "plan.json"
+                    inputs.add(plan)
+                    for row in json.loads(plan.read_text())["cases"]:
+                        inputs.update(pack / group / row[k] for k in ("card", "base"))
+                self.assertEqual(original, graph.manifest(pack, inputs))
+                marker.write_text(original + "extra\n")
+                with self.assertRaisesRegex(ValueError, "--replay-ms30"):
+                    graph.check_replay(pack)
+                marker.unlink()
+                with self.assertRaisesRegex(ValueError, "--replay-ms30"):
+                    graph.check_replay(pack)
+                # Для чтения исторического комплекта отметка не требуется.
+                cards.generate(pack / "cards", verify=True, root=pack)
+                if zero:
+                    zeros.generate(pack / "zeros", verify=True, root=pack)
+
+
 class Night(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.plan, _ = cards.build(cards.ROOT)
+        cls.plan, _ = cards.build(cards.ROOT, replay_ms30=True)
         cls.jobs = graph.tasks(cls.plan)
         cls.site = {"machine": "linux-worker"}
 
@@ -85,7 +154,7 @@ class Night(unittest.TestCase):
                 check(**bad)
 
     def test_zero_budget(self):
-        plan, _ = zeros.build()
+        plan, _ = zeros.build(replay_ms30=True)
         jobs = graph.zero_tasks(plan, self.jobs)
         self.assertEqual(len(jobs), 24)
         self.assertEqual(graph.estimate(jobs)["results_MiB"], 54592)
@@ -119,7 +188,7 @@ class Night(unittest.TestCase):
                 )
 
     def test_zero_admission(self):
-        jobs = graph.zero_tasks(zeros.build()[0], self.jobs)
+        jobs = graph.zero_tasks(zeros.build(replay_ms30=True)[0], self.jobs)
         host = {
             "Machine": "linux-worker",
             "Cpus": 0,

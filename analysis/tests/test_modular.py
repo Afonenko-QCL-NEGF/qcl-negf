@@ -563,6 +563,50 @@ def test_restart_checks_selected_side_and_mu(tmp_path, mode):
         verify_modular(card, root, restart=parent)
 
 
+def test_v843_centre_control_at_seed_and_restart(tmp_path):
+    def base(folder, nz):
+        cfg, _, p, a = _base(folder, nz)
+        cfg["bdd_periods"] = 9
+        raw = _toml(cfg)
+        (folder/"equilibrium.toml").write_bytes(raw)
+        study = folder/"study.yaml"
+        study.write_text("schema: qcl-negf-study-v2\nconfiguration:\n  catalog: devices.yaml\n  device: dupont-v843\n")
+        device = folder/"sample.yaml"
+        device.write_bytes(b"value: 1\n")
+        sha = _sha(device.read_bytes())
+        (folder/"devices.yaml").write_text("schema: qcl-negf-device-catalog-v1\ndevices:\n  dupont-v843:\n"
+                                           f"    - path: sample.yaml\n      sha256: {sha}\n")
+        p.update(device="dupont-v843", device_sha256=sha, study_sha256=_sha(study.read_bytes()),
+                 author_inputs=[dict(name=device.name, sha256=sha)])
+        return cfg, _sha(raw), p, a
+
+    explicit = dict(explicit=True, reference=False)
+    archived = dict(explicit=None, reference=False, archived=True)
+    seed, parent = _point(tmp_path, 1, model="M6", base=base)
+    old = dict(_read(parent), operator=dict(quadrature="centres", periods=9, phases=17, tails=0,
+                                          dispersion="causal", backend="band"))
+    _publish(parent, old)
+    assert verify_modular(seed, parent)["centre_control"] == archived
+    card, root = _point(tmp_path, -1, parent, model="M6", base=base)
+    t = dict(_series(card, root, "used"), operator=old["operator"], centre_control=explicit)
+    _publish(root, t)
+    report = verify_modular(card, root, restart=parent)
+    assert report["centre_control"] == explicit and report["restart"]["centre_control"] == archived
+
+    for saved in (explicit, dict(explicit=False, reference=False), dict(explicit=True, reference=True),
+                  dict(explicit=1, reference=0), dict(explicit=True)):
+        _publish(parent, dict(old, centre_control=saved))
+        _publish(root, dict(t, previous_sha256=_sha((parent/"summary.toml").read_bytes())))
+        if saved is explicit:
+            assert verify_modular(seed, parent)["centre_control"] == explicit
+            assert verify_modular(card, root, restart=parent)["restart"]["centre_control"] == explicit
+        else:
+            with pytest.raises(ValueError, match="centre_control"):
+                verify_modular(seed, parent)
+            with pytest.raises(ValueError, match="centre_control"):
+                verify_modular(card, root, restart=parent)
+
+
 def test_no_claim_about_restart_after_multiple_substitutions(tmp_path):
     _, parent = _point(tmp_path, 0)
     card, root = _point(tmp_path, -1, parent)

@@ -1,4 +1,4 @@
-"""Локальная подготовка 24 независимых тепловых нулей V843."""
+"""Воспроизведение 24 независимых тепловых нулей MS30 для V843."""
 
 import argparse
 import json
@@ -22,8 +22,8 @@ THERMAL = {
 }
 
 
-def build(root=cards.ROOT):
-    direct, source = cards.build(root)
+def build(root=cards.ROOT, *, replay_ms30=False):
+    direct, source = cards.build(root, replay_ms30=replay_ms30)
     index = {r["id"]: r for r in direct["cases"]}
     files = {path: source[path] for path in cards.INPUTS}
     cases = {}
@@ -101,9 +101,11 @@ def build(root=cards.ROOT):
     return plan, files
 
 
-def generate(out, *, verify=False, root=cards.ROOT):
+def generate(out, *, verify=False, root=cards.ROOT, replay_ms30=False):
+    if verify is not True:
+        cards.require_replay(replay_ms30)
     cards.generate(out.parent / "cards", verify=True, root=root)
-    plan, files = build(root)
+    plan, files = build(root, replay_ms30=verify is True or replay_ms30)
     if not verify:
         out.mkdir(parents=True, exist_ok=False)
         for rel, data in files.items():
@@ -122,9 +124,11 @@ def generate(out, *, verify=False, root=cards.ROOT):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--verify", action="store_true")
-    args = parser.parse_args()
-    plan = generate(args.out, verify=args.verify)
+    parser.add_argument(
+        "--verify", action="store_true", help="сверить нули и опорные карточки"
+    )
+    args = cards.parse_ms30_args(parser)
+    plan = generate(args.out, verify=args.verify, replay_ms30=args.replay_ms30)
     print(f"{args.out / 'plan.json'} · число нулей {len(plan['cases'])}")

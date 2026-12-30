@@ -1,6 +1,11 @@
 # Относительные пути в локальном срезе. Не читать изменяющуюся очередь.
 name = "V843, 50 К, Хартри"
 as_of = "2026-12-18T22:20:00+03:00"
+# Срез 18 декабря. archive_reports — memory.fingerprint(review["reports"])
+# по относительным путям и хешам. Опоры задаёт только pass2/sample4/report.json.
+# При поступлении других квитанций эти опоры остаются в review --history.
+archive_reports = "91f45a3409c608cafd16b0abfde706c693d58e93e5e919309c07cfd53a08e785"
+archive_fields_sha256 = "ce51337e04adc4e8ffa63d856ceff7243b37ddacdc45696b4bdb42230f4788a2"
 discover = ["weekend/pass1/local[0-9]*.json", "weekend/pass1/remote[0-9]*.json", "returns/*.json"]
 history = "weekend"
 read_pair_history = true

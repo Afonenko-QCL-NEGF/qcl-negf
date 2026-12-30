@@ -85,6 +85,21 @@ def validate_pack():
     return tags
 
 
+def check_replay(pack):
+    # Старые планы и возвраты читаются без нового файла. Для подготовки
+    # и подачи сравниваем явный выбор с уже проверенными plan.json.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import cards
+
+    marker = pack / cards.REPLAY_FILE
+    require(
+        marker.is_file()
+        and not marker.is_symlink()
+        and marker.read_text() == cards.replay_manifest(pack),
+        cards.REPLAY_REQUIRED,
+    )
+
+
 def check_entries(jobs):
     packages = list((PACK / "packages/QCLNEGF").glob("*/src/QCLNEGF.jl"))
     require(len(packages) == 1, "expected one Solver package")
@@ -682,6 +697,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     tags = validate_pack()
+    if args.action != "plan":
+        check_replay(PACK)
     original = tasks(json.loads((PACK / "cards/plan.json").read_text()))
     check_entries(original)
     jobs = original

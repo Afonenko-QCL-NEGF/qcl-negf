@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -16,16 +17,67 @@ def load(path):
     return tomllib.loads(path.read_text(encoding="utf-8"))
 
 
+class ReplayRequired(unittest.TestCase):
+    def test_api_requires_explicit_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "cards"
+            with self.assertRaisesRegex(ValueError, "phases-140K.toml"):
+                cards.build(cards.ROOT)
+            for kwargs in (
+                {},
+                {"replay_ms30": "true"},
+                {"replay_ms30": 1},
+                {"verify": 1},
+            ):
+                with (
+                    self.subTest(kwargs=kwargs),
+                    self.assertRaisesRegex(ValueError, "--replay-ms30"),
+                ):
+                    cards.generate(out, **kwargs)
+            with self.assertRaisesRegex(ValueError, "Не совпал файл плана"):
+                cards.generate(out, verify=True)
+            self.assertFalse(out.exists())
+
+    def test_cli_no_implicit_generation(self):
+        here = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("cards", "zeros"):
+                cmd = [sys.executable, "-IB", here / f"{name}.py", name]
+                result = subprocess.run(
+                    cmd, check=False, cwd=root, capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("examples/v843-spectrum/phases-140K.toml", result.stderr)
+                self.assertIn("13_v843_phase_inputs.jl", result.stderr)
+                self.assertIn("--replay-ms30", result.stderr)
+                shortened = subprocess.run(
+                    [*cmd, "--replay"], check=False, cwd=root, capture_output=True
+                )
+                self.assertEqual(shortened.returncode, 2)
+                self.assertFalse((root / name).exists())
+                # Для нулей нужен уже проверенный соседний каталог cards.
+                for action in ("--replay-ms30", "--verify"):
+                    subprocess.run(
+                        [*cmd, action], cwd=root, check=True, stdout=subprocess.PIPE
+                    )
+
+
 class Cards(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.out = Path(temp.name) / "bundle"
-        cards.generate(self.out)
+        cards.generate(self.out, replay_ms30=True)
         self.plan = json.loads((self.out / "plan.json").read_bytes())
         self.cases = {case["id"]: case for case in self.plan["cases"]}
 
     def test_self_contained_and_deterministic(self):
+        # Исходная опись MS30 включает SHA-256 всех входов и 132 карточек.
+        self.assertEqual(
+            cards.digest((self.out / "plan.json").read_bytes()),
+            "da1d25774dac316bd7d47be0141b13a137d48f191e23590a1f2be559b446a8e6",
+        )
         self.assertEqual(self.plan["schema"], "ms30-cards/v1")
         self.assertTrue(self.plan["diagnostic_only"])
         self.assertEqual(self.plan["temperature_K"], 140)
@@ -40,9 +92,9 @@ class Cards(unittest.TestCase):
             self.assertIn("path: " + rel, catalog)
             self.assertIn(hashlib.sha256((device / rel).read_bytes()).hexdigest(), catalog)
         self.assertEqual(cards.generate(self.out, verify=True), self.plan)
-        self.assertEqual(cards.generate(self.out.with_name("copy")), self.plan)
+        self.assertEqual(cards.generate(self.out.with_name("copy"), replay_ms30=True), self.plan)
         with self.assertRaises(FileExistsError):
-            cards.generate(self.out)
+            cards.generate(self.out, replay_ms30=True)
 
     def test_no_duplicate_or_implicit_restart(self):
         self.assertEqual(len(self.cases), len(self.plan["cases"]))
@@ -223,7 +275,7 @@ class Cards(unittest.TestCase):
         source = self.out / cards.BASE
         source.write_bytes(source.read_bytes().replace(b"rings = 4", b"rings = 5"))
         with self.assertRaises(ValueError):
-            cards.generate(self.out.with_name("altered"), root=self.out)
+            cards.generate(self.out.with_name("altered"), root=self.out, replay_ms30=True)
 
 
 if __name__ == "__main__":

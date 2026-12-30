@@ -361,3 +361,11 @@ class CycleTests(unittest.TestCase):
         self.assertIn("zero_return:7805.0", s["incident"]["flags"])
         self.assertTrue(s["audit"]["repeated"])
         self.assertIn("7263", "\n".join(review.lines(s)))
+        visible = review.current(s, memory.read(SPEC))
+        self.assertTrue(visible["archive_only"])
+        self.assertNotIn("accepted", visible)
+        self.assertNotIn("attempts", visible)
+        self.assertIn("review --history", "\n".join(review.lines(visible)))
+        legacy = memory.read(SPEC)
+        del legacy["archive_reports"], legacy["archive_fields_sha256"]
+        self.assertEqual(review.current(s, legacy), visible)

@@ -7,7 +7,7 @@ import tomllib
 
 import pytest
 
-from qcl_negf_results.modular_phase_run import _series_entry, _series_settings
+from qcl_negf_results.modular_phase_run import _series_card, _series_entry, _series_settings
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,6 +43,7 @@ def test_v843_phase_profiles(prepared, model, n, a, depth):
     directory = dest/model/"examples/v843-spectrum"
     index, base = (_load(directory/name) for name in ("index.toml", "expanded.toml"))
     assert index["model"] == model and index["profile_sha256"] == _digest(source)
+    assert index["series_version"] == 1
     assert index["preview"] is False
     assert index["base_sha256"] == _digest(directory/"expanded.toml")
     old = _load(source.parent/profile["base"])
@@ -55,6 +56,13 @@ def test_v843_phase_profiles(prepared, model, n, a, depth):
     assert len(manifest) == 34
     assert {v["index"] for v in manifest.values()} == set(spec["first"])
     assert manifest["p01-H"]["sha256"] != manifest["p01-C"]["sha256"]
+    summaries = {}
+    stamp = {k: index[k] for k in ("profile_sha256", "settings", "preview")}
+    faces = [0., 4.4, 10.65, 11.74, 18.39, 20.67, 29.15, 30.06, 36.16]
+    passport = dict(lattice_K=140., lo_K=140., lo_meV=36.7, lo_steps=n, device="dupont-v843",
+                    spin=2., sheet_cm2=3.25e10, donor_center_nm=2.2, voltage_per_period_V=0.,
+                    cells=base["cells"], required_faces_nm=faces, interfaces_nm=faces[:-1],
+                    faces_nm=[0., 4.4, 7.525, 10.65, 11.74, 18.39, 20.67, 24.91, 29.15, 30.06, 33.11, 36.16])
     for key, entry in manifest.items():
         path = directory/(key+".toml")
         assert entry["sha256"] == _digest(path)
@@ -66,8 +74,10 @@ def test_v843_phase_profiles(prepared, model, n, a, depth):
         r = v["phase_rule"]
         # Обход всех этапов генератора без решения уравнений.
         summary = dict(request=v, input_sha256=entry["sha256"], configuration=base, checks=[{}]*v["free"],
+                       base_sha256=index["base_sha256"], series=stamp, model=dict(id=model), passport=passport,
                        shift=v["shift"]*v["offgrid"], axes=dict(energy_scale_eV=1.),
                        voltage=v["shift"]*spec["lo_meV"]/n*1.e-3)
+        summaries[key] = summary
         if entry["parent"]:
             summary["restart_mode"] = entry["from"]
         if "exchange" in r:
@@ -98,3 +108,10 @@ def test_v843_phase_profiles(prepared, model, n, a, depth):
             assert v["steps"]+v["free"]+2 <= spec["field_step_limit"]
             assert entry["parent"] == key[:-1]+("C0" if key.endswith("C") else "F")
             assert entry["from"] == "used"
+    signature = _digest(directory/"index.toml")
+    for key, entry in manifest.items():
+        parent = summaries.get(entry["parent"])
+        if entry["repeat"]:
+            summaries[key].update(previous_sha256="b"*64,
+                                  replay=[dict(summary_sha256="b"*64, step=len(parent["checks"]))])
+        assert _series_card(directory/(key+".toml"), summaries[key], parent) == signature

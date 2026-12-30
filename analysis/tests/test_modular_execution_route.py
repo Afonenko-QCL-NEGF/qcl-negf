@@ -6,7 +6,7 @@ import pytest
 from test_equilibrium_bdd_export import _sha, _toml
 from test_modular_discretization import plan
 
-from qcl_negf_results.modular import _check_execution_route
+from qcl_negf_results.modular import _centre_control, _check_execution_route
 from qcl_negf_results.modular_discretization import expected_discretization
 from qcl_negf_results.modular_phase_run import _replay_source
 
@@ -52,10 +52,28 @@ def test_effective_phase_route_and_legacy():
     with pytest.raises(ValueError, match="missing modular execution route"):
         _check_execution_route(record, record)
     _check_execution_route(dict(record, execution_route=route), record)
+    with pytest.raises(ValueError, match="centre_control"):
+        _check_execution_route(dict(record, execution_route=route),
+                               dict(record, centre_control=dict(explicit=True, reference=False)))
     for changed in (dict(phase_la="aligned"), dict(exchange_fraction=.1), dict(history=10),
                     dict(shift=3), dict(start="fresh"), dict(charge_method="metric")):
         with pytest.raises(ValueError, match="execution route"):
             _check_execution_route(dict(record, execution_route=route | changed), record)
+
+
+@pytest.mark.parametrize("model", ["S3", "M6", "S3IIAngle", "S3IIArea", "S3IIPairs",
+                                   "M6IIAngle", "M6IIArea", "M6IIPairs"])
+def test_centre_control_is_specific_to_v843_140k(model):
+    record = plan(model)
+    record["passport"].update(lattice_K=140., lo_K=140.)
+    explicit = dict(explicit=True, reference=False)
+    assert _centre_control(dict(record, centre_control=explicit))["centre_control"] == explicit
+    for patch in (dict(model=dict(id="S4")), dict(operator=dict(quadrature="fixed_phases")),
+                  dict(operator=dict(quadrature="adaptive")), dict(passport=dict(device="other")),
+                  dict(passport=record["passport"] | {"lo_K": 50.})):
+        assert _centre_control(record | patch) == {}
+        with pytest.raises(ValueError, match="centre_control"):
+            _centre_control(dict(record | patch, centre_control=explicit))
 
 
 def test_phase_replay_rejects_resealed_source_discretization(tmp_path):

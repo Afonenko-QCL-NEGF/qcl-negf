@@ -139,7 +139,7 @@ function _phase_admission(request,output,nodes,weights,transfer,degree;real_hist
         rule["phase_la_plan"] = _equilibrium_plain(extended)
     end
     t["full_mass_verified"] = false
-    _phase_series_plan(t)
+    _phase_series_plan(t,request)
     return admission,t
 end
 
@@ -166,6 +166,13 @@ function _phase_parent(restart,t,from;reference=false)
     isdir(root) && !islink(root) && isfile(summary) && !islink(summary) &&
         _linked_file_digest(summary)==digest || throw(ArgumentError("changed phase parent"))
     old = TOML.parsefile(summary)
+    haskey(old,"centre_control") && throw(ArgumentError("unexpected centre control in phase parent"))
+    if haskey(t,"series")
+        _modular_pair_identical(get(old,"series",nothing),t["series"]) ||
+            throw(ArgumentError("changed phase parent series"))
+    elseif haskey(old,"series") && !haskey(old["request"],"series_stage")
+        throw(ArgumentError("phase series profile without a named parent stage"))
+    end
     for k in ("schema","base_sha256","model","configuration","versions","passport",
             "source_identity","operator","mode_endian","measure","units")
         isequal(old[k],t[k]) || throw(ArgumentError("changed phase parent $k"))
@@ -357,6 +364,8 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         charge_method::Symbol=:legacy,number_metric::Bool=charge_method===:metric,
         reuse_pairs::Bool=false,spaced_history::Bool=false,check=false,observe=identity)
     return _with_execution_threads() do
+        !check && haskey(request.r,"series_stage") && !hasproperty(request,:series) &&
+            throw(ArgumentError("named V843 phase execution requires run_modular_phase_card"))
         Base.ENDIAN_BOM==0x04030201 && !ispath(output) && !islink(output) &&
             from in (:fresh,:used) && (from===:fresh || !isnothing(restart)) ||
             throw(ArgumentError("new phase directory and valid restart required"))
@@ -433,6 +442,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
             throw(ArgumentError("exchange requires an unmodified field input"))
         _modular_route!(t,request,isnothing(parent) ? nothing : parent.old;exchange,phase_la)
         _modular_unchanged(request,t,parent)
+        _phase_series_unchanged(request,restart,from,replay)
         check && return t
         (;p,n,s,g,profiles) = point
         base = LinkedCore.linked_modular_problem(p,n,s,g,profiles,model;options...,history=0,max_bytes)
@@ -491,6 +501,7 @@ function _run_modular_phases(request,output;nodes,weights,transfer=:resolved,deg
         t["process"] = "completed"
         t["method_usage"] = _modular_method_usage(t)
         _modular_unchanged(request,t,parent)
+        _phase_series_unchanged(request,restart,from,replay)
         _equilibrium_publish(output,t)
         return t
     end

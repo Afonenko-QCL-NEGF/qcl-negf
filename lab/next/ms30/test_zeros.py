@@ -13,8 +13,22 @@ import zeros
 
 
 class Zeros(unittest.TestCase):
+    def test_no_implicit_generation(self):
+        with self.assertRaisesRegex(ValueError, "phases-140K.toml"):
+            zeros.build()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "zeros"
+            for replay in (False, 1, "true"):
+                with self.assertRaisesRegex(ValueError, "--replay-ms30"):
+                    zeros.generate(out, replay_ms30=replay)
+            self.assertFalse(out.exists())
+
     def test_controls(self):
-        plan, files = zeros.build()
+        plan, files = zeros.build(replay_ms30=True)
+        self.assertEqual(
+            cards.digest(files["plan.json"]),
+            "6c82279ffd1530daaafba67df4c874854876ef0b9881101512a0967a713dd941",
+        )
         self.assertTrue(plan["zeros_only"] and plan["diagnostic_only"])
         self.assertEqual(plan["temperature_K"], 140)
         self.assertEqual(
@@ -97,8 +111,11 @@ class Zeros(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "zeros"
-            cards.generate(root / "cards")
-            plan = zeros.generate(out)
+            cards.generate(root / "cards", replay_ms30=True)
+            with self.assertRaisesRegex(ValueError, "--replay-ms30"):
+                zeros.generate(out)
+            self.assertFalse(out.exists())
+            plan = zeros.generate(out, replay_ms30=True)
             self.assertEqual(zeros.generate(out, verify=True), plan)
             for f in (
                 out / "plan.json",

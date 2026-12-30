@@ -11,7 +11,9 @@ from pathlib import Path
 from . import delivery
 from .evidence import compare_summaries, digest
 from .maintenance import audit
-from .memory import ROOT, read
+from .memory import ROOT, fingerprint, read
+
+DEFAULT_SPEC = ROOT / "research/knowledge/v843.toml"
 
 
 def component(module, expression, paths, *, timeout=180):
@@ -118,7 +120,7 @@ def review(
     inbox=None,
     stamps=None,
 ):
-    spec = read(spec_path)
+    spec = spec_path if isinstance(spec_path, dict) else read(spec_path)
     if full and "pair" not in spec:
         raise ValueError("Для сверки файлов укажите pair в описи")
     minsk(spec["as_of"])
@@ -329,11 +331,52 @@ def minsk(value):
     return stamp.astimezone(timezone(timedelta(hours=3))).strftime("%d.%m %H:%M:%S")
 
 
-def lines(s):
+def current(summary, spec):
+    """Отделить действующие данные от архивных опор после проверки всего пакета."""
+    # В review_bdd число опор задаёт единственный v843-weekend-comparisons/v1.
+    # Другие отчёты и пакеты inbox могут добавить попытки, но не сменить опоры.
+    # Старые локальные описи не знают ролей. Сопоставляем источники
+    # по содержимому, даже если изменились путь, заголовок или дата описи.
+    archive = spec if "archive_fields_sha256" in spec else read(DEFAULT_SPEC)
+    archived_fields = archive.get("archive_fields_sha256")
+    if not archived_fields or archived_fields not in summary["reports"].values():
+        return summary
+    archive_only = archive.get("archive_reports") == fingerprint(summary["reports"])
+    if archive_only:
+        visible = {
+            k: summary[k]
+            for k in ("name", "as_of", "discovered", "audit")
+            if k in summary
+        }
+    else:
+        hidden = {"accepted", "total", "fields", "pairs"}
+        visible = {k: v for k, v in summary.items() if k not in hidden}
+        visible["counts"] = {
+            k: v
+            for k, v in summary["counts"].items()
+            if k not in ("missing_references", "incomplete_controls")
+        }
+    if archive_only and "provenance" in summary:
+        origin = summary["provenance"]
+        visible["provenance"] = {
+            k: origin[k] for k in ("verified_outputs", "declared_outputs")
+        }
+    # Обновляемые снимки площадки независимы от отчётов Analysis.
+    stamp = datetime.fromisoformat(archive["as_of"])
+    for key in ("pool", "incident"):
+        if key in summary:
+            snapshot = datetime.fromisoformat(summary[key]["as_of"])
+            if not snapshot.tzinfo:
+                raise ValueError("У времени снимка нет часового пояса")
+            if snapshot.astimezone(stamp.tzinfo).date() > stamp.date():
+                visible[key] = summary[key]
+            else:
+                visible.pop(key, None)
+    return visible | {"archive_only": archive_only}
+
+
+def observation_lines(s):
     c = s["counts"]
-    yield f"{s['name']} · результаты {s['as_of']} · время по Минску"
-    if s.get("discovered"):
-        yield f"Новых файлов сверх базовой описи · {s['discovered']}. Время относится к возвратам с известной датой."
     ids = [
         str(a["cluster"])
         for a in s["attempts"]
@@ -342,7 +385,8 @@ def lines(s):
             step and step["balanced"] == step["target"] for step in a["steps"].values()
         )
     ]
-    yield f"Физическая приёмка опорных полей · {s['accepted']} из {s['total'] or '?'}."
+    if "accepted" in s:
+        yield f"Физическая приёмка опорных полей · {s['accepted']} из {s['total'] or '?'}."
     local = [a for a in s["attempts"] if a["files"] == "receipt_only"]
     counted = sum(a["files"] in ("verified", "not_reported") for a in s["attempts"])
     if local:
@@ -382,11 +426,21 @@ def lines(s):
             for r in s["fields"].values()
             if r.get("missing")
         )
+
+
+def lines(s):
+    yield f"{s['name']} · результаты {s['as_of']} · время по Минску"
+    if "archive_only" in s:
+        yield "Архивные опоры доступны по команде python3 research/qcl.py review --history."
+    if s.get("discovered"):
+        yield f"Новых файлов сверх базовой описи · {s['discovered']}. Время относится к возвратам с известной датой."
+    if not s.get("archive_only"):
+        yield from observation_lines(s)
     if "provenance" in s:
         origin = s["provenance"]
         status = {True: "совпадает", False: "отличается", None: "нет данных"}
-        match = origin["same_as_checkout"]
-        yield f"{origin['cluster']} · Solver {status[match['core']]}, Runner {status[match['runner']]} относительно рабочей копии."
+        if match := origin.get("same_as_checkout"):
+            yield f"{origin['cluster']} · Solver {status[match['core']]}, Runner {status[match['runner']]} относительно рабочей копии."
         yield f"SHA-256 по квитанции · проверено файлов {origin['verified_outputs']} из {origin['declared_outputs']}."
         if zero := origin.get("zero"):
             yield (

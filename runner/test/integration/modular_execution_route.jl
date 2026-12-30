@@ -4,6 +4,34 @@ import QCLNEGFRunner as R
 include("../support/modular_s.jl")
 const S = EquilibriumModularSTests
 
+@testset "Центры не заменяют фазовую опору V843" begin
+    function report(id; device="dupont-v843", temperature=140., rule="centres")
+        Dict{String,Any}(
+            "passport"=>Dict("device"=>device,"lattice_K"=>temperature,"lo_K"=>temperature),
+            "model"=>Dict("id"=>id), "operator"=>Dict("quadrature"=>rule),
+            "configuration"=>Dict("lo_steps"=>64,"energy_lo_min"=>-8,"energy_lo_max"=>20))
+    end
+    for id in ("S3","M6","M6IIArea","S3IIPairs","S3IIAngle")
+        t = report(id)
+        @test isnothing(R._check_centre_parent(t))
+        @test_throws ArgumentError R._confirm_modular_centres!(t;check=false,allow_centres=false)
+        @test_logs (:warn,r"phases-140K.toml") R._confirm_modular_centres!(t;check=true,allow_centres=false)
+        @test !t["centre_control"]["explicit"]
+        @test_throws ArgumentError R._check_centre_parent(t)
+        R._confirm_modular_centres!(t;check=false,allow_centres=true)
+        @test t["centre_control"]==Dict("reference"=>false,"explicit"=>true)
+        @test isnothing(R._check_centre_parent(t))
+        t["centre_control"]["reference"] = true
+        @test_throws ArgumentError R._check_centre_parent(t)
+    end
+    for t in (report("E0"),report("M6";device="other"),report("S3";temperature=50.),
+              report("S3";rule="adaptive"))
+        R._confirm_modular_centres!(t;check=false,allow_centres=false)
+        @test !haskey(t,"centre_control")
+    end
+    @test_throws ArgumentError R._modular_cli(["unused","out","--allow-centres","yes"])
+end
+
 @testset "Модульная модель, параметры подготовки и источник старта" begin
     mktempdir() do root
         S.fixture(root;wannier=true)

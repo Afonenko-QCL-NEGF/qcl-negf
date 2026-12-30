@@ -5,6 +5,7 @@ import math
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -21,12 +22,13 @@ def toml(v):
     return json.dumps(v)
 
 
-def fixture(plan, label):
+def fixture(plan, label, cells=None):
     values = {k: v[int(k in g.cases(plan["axes"])[label])] for k, v in plan["axes"].items()}
     nz, nk = values["coordinates"], values["rings"]
-    cells = [nz//8]*8
+    cells = cells or [nz//8]*8
     faces = [0.]
-    for n, a, b in zip(cells, g.EDGES, g.EDGES[1:]):
+    edges = g.EDGES if plan["device"] == "dupont-v843" else [*g.EDGES[:-1], 37.]
+    for n, a, b in zip(cells, edges, edges[1:]):
         faces.extend(a+(b-a)*i/n for i in range(1, n+1))
     cap = values["kmax_nm_inv"]
     half = nk//2
@@ -50,7 +52,7 @@ def fixture(plan, label):
                                 cells=cells, la_nangle=values["la_angles"], la_order=values["la_order"]),
              axes=dict(nz=nz, nk=nk, ne=ne*sub, faces_nm=faces),
              passport=dict(L0_m=1.e-9, radial_weights=wk, k_nm_inv=[cap*(j+.5)/nk for j in range(nk)],
-                           cells=cells, faces_nm=faces, required_faces_nm=g.EDGES, interfaces_nm=g.EDGES[:-1],
+                           cells=cells, faces_nm=faces, required_faces_nm=edges, interfaces_nm=edges[:-1],
                            lo_steps=steps, energy_meV=list(range(ne)), study_sha256="a"*64, device_sha256="d"*64,
                            device=plan["device"], resolved_physics={"light": False}, error_nm=1e-15,
                            tolerance_nm=1e-13, E0_eV=.1, lattice_K=140., lo_K=140., sheet_cm2=3.25e10,
@@ -63,7 +65,7 @@ def fixture(plan, label):
                                  subcentres=sub, fixed_phase_nodes=count, lo_steps=steps,
                                  acoustic=dict(cutoff_meV=19., angles=values["la_angles"], order=values["la_order"]),
                                  impurity=dict(order=values["impurity_order"])), **plan["inputs"][label])
-    cuts = [i*cells[0] for i in range(9)]
+    cuts = [sum(cells[:i]) for i in range(9)]
     t["operator"]["rule"]["bounds"] = [i/count-.5 for i in range(count+1)]
     t["execution_route"]["shift"] = t["shift"]
     t["plan"] = {"shift": t["shift"]}
@@ -82,7 +84,14 @@ class GridCheckTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.file = self.root / "check.json"
+        # Компактный сквозной тест v1 на другом приборе. У V843 есть собственная проверка ниже.
         self.plan = g.example()
+        self.plan["device"] = "test"
+        del self.plan["temperature_K"], self.plan["gamma_degree"]
+        self.plan["conditions_sha256"] = g.digest(b"example")
+        for pair in self.plan["inputs"].values():
+            del pair["card"]
+        self.plan["controls"] = sorted(g.required(self.plan)[1])
         self.plan["axes"].update(coordinates=[16, 24], lo_steps=[64, 256], energy_lo_max=[2, 3], energy_lo_min=[-1, -2])
         self.doc = dict(schema=g.CHECK, plan=self.save("plan", self.plan),
                         conditions=self.save("conditions", b"example"), runs={})
@@ -121,6 +130,8 @@ class GridCheckTests(unittest.TestCase):
         self.assertNotEqual(run(self.file).returncode, 0)
         self.assertEqual(json.loads(run(self.file).stdout)["status"], "unanchored_comparison")
         self.assertEqual(result["physical_validation"], "pending")
+        diagnostic = run(self.file, "--diagnostic", "--plan-sha256", self.doc["plan"]["sha256"])
+        self.assertEqual(json.loads(diagnostic.stdout)["status"], "diagnostic_comparison")
         self.assertIn("joint", result["comparisons"])
         self.assertNotEqual(run(self.file, "--plan-sha256", "0"*64).returncode, 0)
         self.assertEqual(json.loads(run("--example").stdout), g.example())
@@ -132,9 +143,7 @@ class GridCheckTests(unittest.TestCase):
             p["excluded"][key] = "Нам не хватило времени"
             with self.assertRaises(ValueError):
                 g.validate(p)
-        for edit in (lambda p: p["axes"].update(coordinates=[11, 576]),
-                     lambda p: p["axes"].update(rings=[4, 32]),
-                     lambda p: p["axes"].update(la_order=[16, 16]),
+        for edit in (lambda p: p["axes"].update(la_order=[16, 16]),
                      lambda p: p["axes"].update(energy_lo_min=[-8, -4]),
                      lambda p: p["excluded"].update(tails=""),
                      lambda p: p["versions"].update(app="abc"),
@@ -237,6 +246,250 @@ class GridCheckTests(unittest.TestCase):
         a["diagnostic_failures"] = ["continuity_L1"]
         with self.assertRaises(ValueError):
             g.observe(t, a, False)
+
+
+class V843Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "example"
+        self.plan = g.example(directory=self.root)
+        self.path = self.root / "plan.json"
+
+    def test_examples(self):
+        for model, n, phases in (("S3", 192, 12), ("M6", 256, 9),
+                                 ("S3IIArea", 192, 12), ("M6IIArea", 256, 9)):
+            path = self.root / model
+            result = subprocess.run([sys.executable, "-B", g.__file__, "--example", path, "--model", model],
+                                    text=True, capture_output=True, check=True)
+            plan = json.loads((path / "plan.json").read_text())
+            self.assertEqual(json.loads(result.stdout)["status"], "plan_checked")
+            self.assertTrue(json.loads(result.stdout)["template"])
+            self.assertEqual(g.check(path / "plan.json")["cases"], 17 if "II" in model else 16)
+            base, joint = (g.setting(plan, k) for k in ("base", "joint"))
+            self.assertEqual((base["lo_steps"], base["subcentres"], base["fixed_phase_nodes"]), (n, 3, phases))
+            self.assertEqual((plan["gamma_degree"], base["energy_lo_min"], base["energy_lo_max"]), (7, -8, 36))
+            self.assertEqual((joint["energy_lo_min"], joint["energy_lo_max"]), (-12, 44))
+            self.assertGreater(joint["fixed_phase_nodes"], phases)
+            self.assertGreater(joint["lo_steps"], n)
+            card = tomllib.loads((path/plan["inputs"]["base"]["card"]).read_text())
+            self.assertEqual(card["phase_rule"]["phase_la"], "overlap")
+            with self.assertRaises(FileExistsError):
+                g.example(model, path)
+
+    def test_legacy_is_diagnostic(self):
+        p = self.plan
+        del p["temperature_K"], p["gamma_degree"]
+        for row in p["inputs"].values():
+            del row["card"]
+        p["axes"].update(coordinates=[11, 576], rings=[4, 16], lo_steps=[64, 256],
+                         energy_lo_max=[20, 36], fixed_phase_nodes=[2, 8])
+        self.path.write_text(json.dumps(p))
+        with self.assertRaisesRegex(ValueError, "diagnostic"):
+            g.check(self.path)
+        self.assertEqual(g.check(self.path, diagnostic=True)["status"], "diagnostic_plan_checked")
+
+    def test_weak_axis(self):
+        for key, pair in dict(coordinates=[11, 576], rings=[4, 32], energy_lo_max=[20, 36],
+                              energy_lo_min=[-7, -12], subcentres=[1, 3], lo_steps=[192, 512],
+                              fixed_phase_nodes=[8, 18], la_angles=[16, 128]).items():
+            plan = deepcopy(self.plan)
+            plan["axes"][key] = pair
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                g.validate(plan)
+        for key, value in (("gamma_degree", 0), ("temperature_K", 50), ("gamma_degree", 7.0)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                g.validate(self.plan | {key: value})
+        # То же произведение узлов при другом разбиении не заменяет проверку по осям.
+        p = g.example("S3")
+        p["axes"].update(lo_steps=[256, 512], fixed_phase_nodes=[9, 18])
+        with self.assertRaises(ValueError):
+            g.validate(p)
+
+    def test_resealed_inputs(self):
+        pair = self.plan["inputs"]["joint"]
+        card = self.root / pair["card"]
+        base = card.with_name(tomllib.loads(card.read_text())["base"])
+        for path, key, old, new in (
+                (card, "input_sha256", "gamma_degree = 7", "gamma_degree = 0"),
+                (card, "input_sha256", "offgrid = 5", "offgrid = 3"),
+                (card, "input_sha256", "nodes = [", "nodes = [-0.499, "),
+                (card, "input_sha256", "free = 5", "free = 1"),
+                (card, "input_sha256", "steps = 256", "steps = 1049"),
+                (card, "input_sha256", "history = 10", "history = 1000"),
+                (card, "input_sha256", "shift = 0", "shift = 1"),
+                (card, "input_sha256", "impurity_pair_order", "impurity_angular_order"),
+                (base, "base_sha256", "donor_center_nm = 2.2", "donor_center_nm = 3.0"),
+                (base, "base_sha256", "la_phase_limit = 8.0", "la_phase_limit = 10.0"),
+                (base, "base_sha256", "cells = [4, 8,", "cells = [5, 7,"),
+                (base, "base_sha256", "gauss_edges = [0.0, 0.015625,", "gauss_edges = [0.0, 0.012,"),
+                (card, "input_sha256", 'la_sampling = "resolved"', 'la_sampling = "inherited"'),
+                (base, "base_sha256", "lo_steps = 512", "lo_steps = 256"),
+                (base, "base_sha256", "energy_lo_max = 44", "energy_lo_max = 36"),
+                (base, "base_sha256", "energy_lo_min = -12", "energy_lo_min = -8")):
+            original = path.read_text()
+            self.assertIn(old, original)
+            path.write_text(original.replace(old, new))
+            pair[key] = g.digest(path.read_bytes())
+            self.path.write_text(json.dumps(self.plan))
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "joint"):
+                g.check(self.path)
+            path.write_text(original)
+            pair[key] = g.digest(path.read_bytes())
+
+    def test_device_inputs(self):
+        for path in self.root.rglob("*.yaml"):
+            old = path.read_bytes()
+            path.write_bytes(old+b"\n")
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                g.check(self.path)
+            path.write_bytes(old)
+
+    def test_template_has_no_evidence(self):
+        check = {"schema": g.CHECK, "plan": {"path": "plan.json", "sha256": g.digest(self.path.read_bytes())},
+                 "conditions": {}, "runs": {}, "review": {}}
+        path = self.root / "check.json"
+        path.write_text(json.dumps(check))
+        with self.assertRaisesRegex(ValueError, "Шаблон"):
+            g.check(path, check["plan"]["sha256"])
+        self.plan["versions"] = dict.fromkeys(("app", "solver", "tree"), "0"*40)
+        self.assertTrue(g.is_template(self.plan))
+        self.plan["conditions_sha256"] = g.digest(b"conditions")
+        self.assertFalse(g.is_template(self.plan))
+
+    def test_different_fields(self):
+        for name, pair in self.plan["inputs"].items():
+            path = self.root / pair["card"]
+            req = tomllib.loads(path.read_text())
+            rule = req.pop("phase_rule")
+            v = g.setting(self.plan, name)
+            req.update(prepare="transfer", steps=1040, free=8, shift=v["lo_steps"]//64)
+            path.write_bytes(g.flat_toml(req)+b"[phase_rule]\n"+g.flat_toml(rule))
+            pair["input_sha256"] = g.digest(path.read_bytes())
+        g.inputs(self.root, self.plan, False)
+        pair = self.plan["inputs"]["joint"]
+        path = self.root / pair["card"]
+        path.write_text(path.read_text().replace("shift = 8", "shift = 4"))
+        pair["input_sha256"] = g.digest(path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "поле"):
+            g.inputs(self.root, self.plan, False)
+
+    def returned(self):
+        req, cfg = g.inputs(self.root, self.plan, False)["base"]
+        t, a = fixture(self.plan, "base", cfg["cells"])
+        t.update(request=deepcopy(req), configuration=deepcopy(cfg), shift=0, voltage=0.)
+        sub, n = req["offgrid"], cfg["lo_steps"]
+        p = t["passport"]
+        hashes = {path.name: sha for path, sha in g.source_hashes().items()}
+        p.update(study_sha256=hashes["zero-140K.yaml"], device_sha256=hashes["dupont-v843.yaml"], voltage_per_period_V=0.,
+                 author_inputs=[dict(name=k, sha256=hashes[k]) for k in ("reference-2019-70k.yaml", "dupont-v843.yaml")])
+        t["axes"].update(wk=p["radial_weights"], spin=2, energy_scale_eV=p["E0_eV"])
+        t["plan"].update({k: t["axes"][k] for k in ("nz", "nk", "ne")})
+        t["plan"].update(periods=9, shift=0)
+        p["width_meV"] = p["lo_meV"]/n
+        p["energy_meV"] = [p["lo_meV"]*(cfg["energy_lo_min"]+i/n) for i in range(len(p["energy_meV"]))]
+        step = p["width_meV"]/(sub*1000*p["E0_eV"])
+        t["plan"]["step"] = t["axes"]["step"] = step
+        t["axes"]["en"] = [e/(1000*p["E0_eV"]) + (j-sub//2)*step for e in p["energy_meV"] for j in range(sub)]
+        t["operator"].update(quadrature="fixed_phases", la_sampling="resolved", offgrid=sub, periods=9)
+        rule = t["operator"]["rule"]
+        rule.update(gamma_degree=7, gamma_interpolation="positive_bernstein_v1", transfer="resolved",
+                    phase_la="overlap_v1", variant_id=req["model"]+"+LA-overlap-v1",
+                    phase_la_plan={"count": len(rule["nodes"])})
+        a["variant"] = rule["variant_id"]
+        t["discretization"]["acoustic"].update(phase="overlap", sampling="resolved")
+        t["iteration"] = {k: req[k] for k in ("steps", "free", "prepare")}
+        t["execution_route"].update(t["iteration"], phase_la="overlap", free_transfer="resolved", shift=0)
+        t["discretization"]["free_steps"] = req["free"]
+        rows = [dict(phase=x, weight=w, wn=0., wp=0.) for x, w in zip(rule["nodes"], rule["weights"])]
+        by_ring = [1.e-3] * cfg["rings"]
+        t["checks"] = [dict(i=i+1, rows=deepcopy(rows), failures=[], current=[0.]*(cfg["rank"]+1),
+                            metrics=dict(window=1.e-3, current_mean=0., maximum_current=0., spread=0., I=1., rP=1.e-14),
+                            energy=dict(balance=dict(field_plus_fresh=0.)),
+                            window=dict(by_ring=by_ring.copy())) for i in range(req["free"])]
+        a["steps"] = [dict(deepcopy(a["steps"][0]), current=0., spread=0., window=by_ring.copy()) for _ in t["checks"]]
+        return t, a, (req, cfg)
+
+    def test_phase_receipt(self):
+        t, a, pair = self.returned()
+        g.phase_return(self.plan, "base", t, a, pair)
+        for edit in (lambda t: t["passport"].update(lattice_K=50),
+                     lambda t: t["passport"].update(study_sha256="b"*64),
+                     lambda t: t["iteration"].update(free=1),
+                     lambda t: t["checks"][0].update(i=True),
+                     lambda t: t["checks"][0]["current"].__setitem__(1, .051),
+                     lambda t: t["passport"]["energy_meV"].__setitem__(-1, 734.),
+                     lambda t: t["axes"]["en"].__setitem__(1, 0.),
+                     lambda t: t["axes"].update(step=1.),
+                     lambda t: t["operator"].update(offgrid=1),
+                     lambda t: t["operator"]["rule"].update(gamma_degree=0),
+                     lambda t: t["operator"]["rule"].update(gamma_interpolation="constant"),
+                     lambda t: t["operator"]["rule"].update(variant_id="changed"),
+                     lambda t: t["operator"]["rule"]["phase_la_plan"].update(count=1),
+                     lambda t: t["request"]["phase_rule"].update(gamma_degree=0),
+                     lambda t: t["request"]["phase_rule"].update(gamma_degree=7.),
+                     lambda t: t["operator"]["rule"]["nodes"].__setitem__(0, -.49),
+                     lambda t: t["operator"]["rule"]["weights"].__setitem__(0, .1),
+                     lambda t: t["checks"][0]["rows"][1].update(weight=.1)):
+            bad = deepcopy(t)
+            edit(bad)
+            with self.assertRaises(ValueError):
+                g.phase_return(self.plan, "base", bad, a, pair)
+
+    def test_aligned_return(self):
+        t, a, pair = self.returned()
+        for key in ("phase_la", "phase_la_plan", "variant_id"):
+            del t["operator"]["rule"][key]
+        t["discretization"]["acoustic"]["phase"] = t["execution_route"]["phase_la"] = "aligned"
+        a["variant"] = self.plan["model"]
+        with self.assertRaises(ValueError):
+            g.phase_return(self.plan, "base", t, a, pair)
+        t["request"]["phase_rule"]["phase_la"] = pair[0]["phase_rule"]["phase_la"] = "aligned"
+        g.phase_return(self.plan, "base", t, a, pair)
+
+    def test_one_complete_summary(self):
+        t, a, pair = self.returned()
+        summary = "\n".join(f"{key}={toml(item)}" for key, item in t.items()).encode()
+        (self.root/"summary.toml").write_bytes(summary)
+        analysis = json.dumps(a | dict(summary_sha256=g.digest(summary))).encode()
+        (self.root/"report.json").write_bytes(analysis)
+        files = dict(summary=dict(path="summary.toml", sha256=g.digest(summary)),
+                     analysis=dict(path="report.json", sha256=g.digest(analysis)))
+        _, bias, values, _, _ = g.point(self.root, self.plan, "base", files, declared=pair)
+        self.assertEqual((bias, values["current"]), (0., 0.))
+
+    def test_numeric_failure_with_empty_lists(self):
+        t, a, _ = self.returned()
+        for key in ("number", "rP", "current", "spread", "wn", "wp", "Bphi"):
+            bad = deepcopy(a)
+            bad["steps"][0][key] += .1
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                g.phase_windows(t, bad)
+        t["checks"][0]["rows"][-1]["wp"] = .9e-8
+        with self.assertRaisesRegex(ValueError, "wp"):
+            g.phase_windows(t, a)
+        a["steps"][0]["wp"] = .9e-8
+        g.phase_windows(t, a)
+
+    def test_window_on_every_step(self):
+        original, report, _ = self.returned()
+        for i in range(5):
+            for change in ("summary", "analysis", "maximum", "unchecked", "short"):
+                t = dict(original, checks=deepcopy(original["checks"]))
+                a = deepcopy(report)
+                step, row = a["steps"][i], t["checks"][i]
+                if change == "summary":
+                    row["window"]["by_ring"][-1] = row["metrics"]["window"] = math.nextafter(1.e-3, 1.)
+                elif change == "analysis":
+                    step["window"][0] = math.nextafter(1.e-3, 1.)
+                elif change == "maximum":
+                    row["metrics"]["window"] = 0.
+                elif change == "unchecked":
+                    step["direct_checks"]["unchecked"].append("window")
+                else:
+                    step["window"].pop()
+                with self.subTest(i=i, change=change), self.assertRaisesRegex(ValueError, "window"):
+                    g.phase_windows(t, a)
 
 
 if __name__ == "__main__":

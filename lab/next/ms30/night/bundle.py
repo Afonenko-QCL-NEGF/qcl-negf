@@ -1,4 +1,4 @@
-"""Собрать новую попытку ms30 без сети, HTCondor и численного решения."""
+"""Упаковать исторические входы MS30 без сети, HTCondor и численного решения."""
 
 import argparse
 import base64
@@ -13,6 +13,9 @@ import sys
 import tarfile
 import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cards
 
 ROOT = Path(__file__).resolve().parents[4]
 APP_PATHS = (
@@ -255,7 +258,23 @@ def install_solver(pack, solver, core, tree):
     return slug
 
 
-def compose(attempt, solver, deps, site_file, *, zeros=False):
+def package_inputs(pack, *, zeros=False, replay_ms30=False):
+    cards.require_replay(replay_ms30)
+    for name in ("cards", "zeros") if zeros else ("cards",):
+        for flag in ("--replay-ms30", "--verify"):
+            sp.run(
+                [sys.executable, "-IB", f"lab/next/ms30/{name}.py", name, flag],
+                cwd=pack,
+                check=True,
+            )
+    # Выбор относится только к перечисленным входам. Исходные описи и
+    # карточки MS30 остаются неизменными, отметка входит в sources.sha256.
+    with (pack / cards.REPLAY_FILE).open("x") as stream:
+        stream.write(cards.replay_manifest(pack))
+
+
+def compose(attempt, solver, deps, site_file, *, zeros=False, replay_ms30=False):
+    cards.require_replay(replay_ms30)
     attempt, solver, deps = map(checked, (attempt, solver, deps))
     site = read_site(site_file)
     app = head(ROOT, "origin")
@@ -274,13 +293,7 @@ def compose(attempt, solver, deps, site_file, *, zeros=False):
         (pack / (name + ".rev")).write_text(value + "\n")
     slug = install_solver(pack, solver, core, tree)
     pytest_deps(pack / "testdeps", deps)
-    for name in ("cards", "zeros") if zeros else ("cards",):
-        for flags in ([], ["--verify"]):
-            sp.run(
-                [sys.executable, "-IB", f"lab/next/ms30/{name}.py", name, *flags],
-                cwd=pack,
-                check=True,
-            )
+    package_inputs(pack, zeros=zeros, replay_ms30=replay_ms30)
     files = sorted(pack.rglob("*"))
     for f in files:
         require(
@@ -320,7 +333,7 @@ def compose(attempt, solver, deps, site_file, *, zeros=False):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("attempt", type=Path, help="новый каталог попытки")
     parser.add_argument(
         "--solver", required=True, type=Path, help="корень Git-копии Solver"
@@ -332,5 +345,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--zeros", action="store_true", help="отдельный граф нулевого поля"
     )
-    args = parser.parse_args()
-    compose(args.attempt, args.solver, args.site_packages, args.site, zeros=args.zeros)
+    args = cards.parse_ms30_args(parser)
+    compose(
+        args.attempt,
+        args.solver,
+        args.site_packages,
+        args.site,
+        zeros=args.zeros,
+        replay_ms30=args.replay_ms30,
+    )
