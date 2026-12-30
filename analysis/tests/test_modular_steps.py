@@ -80,6 +80,9 @@ def test_zero_maximum_current_full_matrix_chain(tmp_path):
     assert history["matrix_steps_checked"] == 5
     assert [row["step"] for row in history["earlier_free"]] == [1, 2, 3, 4]
     assert all(row["metrics"]["maximum_current"] == 0. for row in history["earlier_free"])
+    for step in [*history["earlier_free"], report]:
+        assert step["metrics"]["window"] > 1e-3
+        assert "window" in step["diagnostic_failures"]
 
 
 def test_free_files_not_inferred_from_final_or_only_read_as_digests(tmp_path):

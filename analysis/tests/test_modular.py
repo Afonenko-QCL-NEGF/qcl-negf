@@ -194,6 +194,8 @@ def test_modular_cli(tmp_path, monkeypatch, capsys, shift):
     else:
         assert report["metrics"]["kms"] < 1e-14
     assert "direct_number" in report["diagnostic_failures"]
+    assert report["metrics"]["window"] > 1e-3
+    assert "window" in report["diagnostic_failures"]
     current = report["current_A_cm2"]
     assert report["mean_current_A_cm2"] == pytest.approx((current[0]+3*current[1]+4*current[2]+2*current[3])/10)
     assert report["replay_errors"]["fresh_U_E0"] < 1e-13
@@ -277,6 +279,7 @@ def test_wannier_measurement_cannot_use_identity_as_local_projector(tmp_path, mo
     assert report["model"]["representation"] == f"wannier_{rank}"
     assert report["window"] == dict(independent=False, reason="wannier_projector_unavailable")
     assert report["unverified_metrics"] == ["window"] and "window" not in report["metrics"]
+    assert "window" not in report["diagnostic_failures"]
 
 
 def test_relative_psd_uses_scale_of_each_matrix(tmp_path):
