@@ -38,3 +38,13 @@ source = "research/cycle/delivery.py"
 keywords = ["внедрен", "сведен", "сверка версий", "ведущ", "merge_required", "lead", "общий шаг"]
 command = "python3 research/qcl.py cycle --spec SPEC --json"
 source = "research/cycle/coordination.py"
+
+[[operation]]
+keywords = ["iv6", "вах", "пересчёт", "пересчет"]
+command = "julia --startup-file=no runner/examples/13_v843_phase_inputs.jl --iv examples/v843-spectrum/phases-140K.toml NEW_DIRECTORY"
+source = "runner/examples/13_v843_phase_inputs.jl"
+
+[[operation]]
+keywords = ["iv6", "вах", "опись-iv6"]
+command = "python3 -B lab/next/iv29/curves/prepare.py INPUTS IV6.json --app APP_COMMIT"
+source = "lab/next/iv29/curves/prepare.py"
