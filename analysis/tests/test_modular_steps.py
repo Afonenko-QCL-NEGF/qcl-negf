@@ -66,6 +66,22 @@ def test_full_free_chain_and_restart_input(tmp_path, free):
             assert row["metrics"][key] == pytest.approx(check["metrics"][key], abs=1.e-10)
 
 
+def test_zero_maximum_current_full_matrix_chain(tmp_path):
+    card, root = _sample(tmp_path, shift=0)
+    t = _advance(card, root, free=5)
+    for row in t["checks"]:
+        row["metrics"]["maximum_current"] = max(map(abs, row["current"]))
+    t["metrics"]["maximum_current"] = t["checks"][-1]["metrics"]["maximum_current"]
+    _publish(root, t)
+    report = verify_modular(card, root)
+    assert "maximum_current" not in report["unverified_metrics"]
+    assert report["metrics"]["maximum_current"] == 0.
+    history = report["history"]
+    assert history["matrix_steps_checked"] == 5
+    assert [row["step"] for row in history["earlier_free"]] == [1, 2, 3, 4]
+    assert all(row["metrics"]["maximum_current"] == 0. for row in history["earlier_free"])
+
+
 def test_free_files_not_inferred_from_final_or_only_read_as_digests(tmp_path):
     card, root = _sample(tmp_path)
     t = _advance(card, root)

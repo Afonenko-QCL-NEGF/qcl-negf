@@ -424,6 +424,56 @@ def _series(card, root, mode=None, *, free=1, prepare="none", steps=0):
     return _read(root)
 
 
+def test_zero_maximum_current_each_free_step_and_legacy(tmp_path):
+    card, root = _point(tmp_path, 0)
+    t = _series(card, root, free=5, prepare="thermal", steps=1)
+    legacy = verify_modular(card, root)["history"]
+    assert legacy["status"] == "checked" and legacy["free"] == 5
+    for row in t["checks"]:
+        row["metrics"]["maximum_current"] = max(map(abs, row["current"]))
+    t["metrics"]["maximum_current"] = t["checks"][-1]["metrics"]["maximum_current"]
+    _publish(root, t)
+    assert verify_modular(card, root)["history"] == legacy
+
+    for i in (0, 2, 4):
+        changed = deepcopy(t)
+        changed["checks"][i]["metrics"]["maximum_current"] = .025
+        if i == 4:
+            changed["metrics"]["maximum_current"] = .025
+        _publish(root, changed)
+        with pytest.raises(ValueError, match="modular (zero current|maximum_current)"):
+            verify_modular(card, root)
+    changed = deepcopy(t)
+    del changed["checks"][2]["metrics"]["maximum_current"]
+    _publish(root, changed)
+    with pytest.raises(ValueError, match="free correction"):
+        verify_modular(card, root)
+
+    row = t["checks"][0]
+    for value in (.05, .06):
+        row["current"] = [-value]*len(row["current"])
+        row["metrics"].update(current_mean=-value, maximum_current=value)
+        row["failures"] = solver_failures(row["metrics"], 0)
+        assert ("maximum_current" in row["failures"]) == (value > .05)
+        _publish(root, t)
+        verify_modular(card, root)
+    row["failures"].remove("maximum_current")
+    _publish(root, t)
+    with pytest.raises(ValueError, match="failures or tail"):
+        verify_modular(card, root)
+
+
+@pytest.mark.parametrize("shift", [-1, 1])
+def test_bias_forbids_zero_only_maximum_current(tmp_path, shift):
+    card, root = _point(tmp_path, shift)
+    t = _series(card, root)
+    row = t["checks"][0]
+    t["metrics"]["maximum_current"] = row["metrics"]["maximum_current"] = max(map(abs, row["current"]))
+    _publish(root, t)
+    with pytest.raises(ValueError, match="free correction"):
+        verify_modular(card, root)
+
+
 def test_free_order_results_and_no_corrections(tmp_path):
     card, root = _point(tmp_path)
     t = _series(card, root, free=2, prepare="damped", steps=1)

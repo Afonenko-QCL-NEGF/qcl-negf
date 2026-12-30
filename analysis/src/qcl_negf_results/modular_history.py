@@ -77,7 +77,8 @@ def _vectors(t, row):
     _gap(m["I"], math.fsum(profile), "modular free I", _NUMBER)
     _gap(m["spread"], cuts["current_span_A_cm2"], "modular free spread", _CURRENT)
     if "maximum_current" in m:
-        _gap(m["maximum_current"], max(map(abs, current)), "modular zero current", _CURRENT)
+        # Максимум выбирается из того же вектора, без округления или интегрирования.
+        _require(m["maximum_current"] == max(map(abs, current)), "modular zero current")
     _gap(m["current_mean"], cuts["mean_current_A_cm2"], "modular free mean current", _CURRENT)
     _gap(m["field"], t["voltage"]*a["energy_scale_eV"]*current[0], "modular free field", _POWER)
 
@@ -265,11 +266,17 @@ def history(t, files):
         prepared += newton["calls"]
     tail = 0
     phase_checks = []
+    zero = t["shift"] == 0
+    # Старые нулевые журналы не содержат максимума. В пределах одного
+    # журнала состав метрик обязан совпадать с последним шагом.
+    maximum = "maximum_current" in t["metrics"]
+    allowed = _METRICS | {"maximum_current"} if zero else _METRICS
     for i, row in enumerate(checks, prepared+1):
         m = _row(row, i, "free", adaptive, radial)
         metric_header(m)
         _require(identical(row["mu"], t["mu"]), "modular free mu")
-        _require(m.keys() <= _METRICS and ("kms" in m) == (t["shift"] == 0), "modular free correction")
+        _require(m.keys() <= allowed and ("kms" in m) == zero
+                 and ("maximum_current" in m) == maximum, "modular free correction")
         _vectors(t, row)
         failures = solver_failures(m, t["shift"])
         if adaptive:

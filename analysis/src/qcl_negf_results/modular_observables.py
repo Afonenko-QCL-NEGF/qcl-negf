@@ -158,7 +158,7 @@ def _check(saved, metrics, bound):
     for key, value in metrics.items():
         if key in _OPTIONAL and key not in saved:
             continue
-        if key in AMPS or key == "current_mean":
+        if key in AMPS or key in ("current_mean", "maximum_current"):
             limit = _CURRENT
         elif key in POWER or key in ("field", "used", "fresh"):
             limit = _POWER
@@ -192,6 +192,8 @@ def replay(t, files, *, final=True):
     currents = _current_profile({"current_A_cm2": flow["current"]}, a["faces_nm"])
     mean = currents["mean_current_A_cm2"]
     metrics.update(rP=gauss["r_P"], mean=gauss["mean"], dU=gauss["delta_U"], current_mean=mean)
+    if not t["shift"] and "maximum_current" in t["metrics"]:
+        metrics["maximum_current"] = currents["max_abs_current_A_cm2"]
     errors["metrics"] = _check(t["metrics"], metrics, gauss["r_P_roundoff_bound"])
     failures = _failures(metrics, currents["max_abs_current_A_cm2"])
     unverified = ["retarded_resolvent", "fresh_injections", "outer_face_matrix_elements",

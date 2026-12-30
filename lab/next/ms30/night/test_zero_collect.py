@@ -70,6 +70,8 @@ mu=-0.125
 current={[i, -2 * i] + [0] * 10}
 failures={json.dumps(bad)}
 tail={1 if i == 1 else i - 2}
+[checks.metrics]
+maximum_current={2 * i}
 """)
             steps.append(
                 {
@@ -153,6 +155,13 @@ tail={1 if i == 1 else i - 2}
         self.assertEqual(row["unverified_metrics"], ["dyson"])
         self.assertEqual(row["physical_validation"], "pending")
         self.assertEqual(row["discretization"]["rings"], 16)
+
+    def test_zero_needs_all_five_maxima(self):
+        source = self.summary.read_text()
+        for value in ("", "maximum_current=0.0"):
+            self.summary.write_text(source.replace("maximum_current=6", value))
+            with self.assertRaisesRegex(ValueError, "zero free step"):
+                self.read()
 
     def test_reject_resealed_shift_mu_and_missing_step(self):
         for field in ("shift", "mu_E0"):

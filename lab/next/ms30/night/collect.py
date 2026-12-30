@@ -13,8 +13,9 @@ from graph import TOOLS, require, sha, shell, write
 from hook import verified, verify_receipt
 
 
-def read_card(out, args, tags, *, zero=False):
-    v = json.loads((out / "read.json").read_text())
+def read_card(out, args, tags, *, zero=False, reading=None):
+    reading = out / "read.json" if reading is None else reading
+    v = json.loads(reading.read_text())
     plan = tomllib.loads((out / "plan.toml").read_text())
     summary = tomllib.loads((out / "point/summary.toml").read_text())
     require(v["summary_sha256"] == sha(out / "point/summary.toml"), "analysis SHA")
@@ -58,7 +59,7 @@ def read_card(out, args, tags, *, zero=False):
         "steps",
     )
     if zero:
-        return zero_result(v, summary, args, sha(out / "read.json"))
+        return zero_result(v, summary, args, sha(reading))
     (first,) = v["history"]["earlier_free"]
     a, b = first["metrics"]["current_mean"], v["mean_current_A_cm2"]
     require(math.isfinite(a) and math.isfinite(b), "current")
@@ -75,7 +76,7 @@ def read_card(out, args, tags, *, zero=False):
         "first_violations": first["diagnostic_failures"],
         "unverified": v["unverified"],
         "matrix_steps_checked": 2,
-        "analysis_sha256": sha(out / "read.json"),
+        "analysis_sha256": sha(reading),
         "discretization": summary["discretization"],
     }
 
@@ -125,7 +126,9 @@ def zero_result(v, summary, args, digest):
             and check["mode"] == "free"
             and check["mu"] == summary["mu"]
             and len(check["current"]) == grid["nz"] + 1
-            and all(map(math.isfinite, check["current"])),
+            and all(map(math.isfinite, check["current"]))
+            and check.get("metrics", {}).get("maximum_current")
+            == max(map(abs, check["current"])),
             "zero free step",
         )
         metrics = point["metrics"]
