@@ -7,10 +7,10 @@ import unittest
 
 if __package__:
     from . import zero
-    from .curves.test_build import fixture
+    from .curves.test_build import fixture, iv6_fixture
 else:
     import zero
-    from test_build import fixture
+    from test_build import fixture, iv6_fixture
 
 
 class Continuation(unittest.TestCase):
@@ -48,6 +48,21 @@ class Continuation(unittest.TestCase):
                 self.check(self.report, a)
         with self.assertRaises(ValueError):
             self.check(self.report, dict(self.audit, kms=self.audit["kms"][:-1]))
+
+    def test_iv6_all_channels_must_pass_kms(self):
+        bind = zero.build.bind
+        plan = dict(app="e"*40, sha256="d"*64, indexes={"M8": "f"*64},
+                    solver=bind.IV6_CORE, tree=bind.IV6_TREE, indices=list(zero.build.FIELDS))
+        report = iv6_fixture(plan, 0, "M8")
+        kms = [dict(row, channel_alloy=1.e-10, channel_IFR=1.e-10) for row in self.audit["kms"]]
+        audit = dict(self.audit, summaries=report["summaries"], kms=kms)
+        args = report, audit, "M8", "overlap", plan["indexes"]["M8"]
+        zero.check(*args, iv6=plan)
+        for key in ("channel_alloy", "channel_IFR"):
+            del kms[3][key]
+            with self.assertRaises(ValueError):
+                zero.check(*args, iv6=plan)
+            kms[3][key] = 1.e-10
 
     def test_direct_or_independent_failure(self):
         for i in range(5):

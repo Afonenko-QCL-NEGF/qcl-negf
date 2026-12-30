@@ -9,9 +9,11 @@ function verify(plan, spec, card, model, la, versions, cap)
     V.check(plan,model,la,spec,versions,cap)
     req, route, m = plan["request"],plan["execution_route"],plan["model"]
     @assert isequal(req,TOML.parsefile(card))
-    @assert m["impurity"] && !m["ifr"] && !m["alloy"] && m["lo"]=="bulk_single_mode"
+    @assert m["impurity"] && m["lo"]=="bulk_single_mode"
+    @assert m["ifr"] === (model in ("S5","M8"))
+    @assert m["alloy"] === (model in ("S4","S5","M7","M8"))
     @assert route["representation"]=="bdd_coordinates" && route["la"]=="inelastic_paired"
-    @assert route["groups"]==(model=="M6" ? "two_lo_one_elsewhere" : "one_per_channel")
+    @assert route["groups"]==(startswith(model,"M") ? "two_lo_one_elsewhere" : "one_per_channel")
     @assert route["phase_la"]==la && route["free_transfer"]=="resolved"
     @assert route["start"]==(isempty(spec["parent"]) ? "seed" : spec["from"])
     @assert route["origin_seed_factor"]==1.0 && route["periods"]==9 && route["check_pairs"]
@@ -62,7 +64,7 @@ function attach_zero!(meta, cards, plans, seed)
 end
 
 function execute(input,work,id,la,mode,points,app,versions; seed=nothing, before_stage=identity)
-    @assert id in ("S3","M6") && la in ("aligned","overlap")
+    @assert id in V.V843PhaseInputs._V843_IV_MODELS && la in ("aligned","overlap")
     @assert mode in ("pilot","preview","fine") && allunique(points) && all(in((-1,1,27,35)),points)
     cap = parse(Int,ENV["QCL_SLOT_MEMORY_BYTES"])
     mkdir(work)
@@ -82,8 +84,9 @@ function execute(input,work,id,la,mode,points,app,versions; seed=nothing, before
     s = idx["settings"]
     @assert idx["preview"]===preview && idx["model"]==id
     @assert s["balance_flux"] && s["phase_la"]==la && s["charge_method"]=="legacy"
-    @assert s["lo_steps"]==(preview ? 64 : source[id]["lo_steps"])
-    @assert s["midpoints"]==(preview ? 2 : source[id]["midpoints"])
+    family = source[V.V843PhaseInputs._v843_phase_family(id)]
+    @assert s["lo_steps"]==(preview ? 64 : family["lo_steps"])
+    @assert s["midpoints"]==(preview ? 2 : family["midpoints"])
     @assert idx["profile_sha256"]==V.sha(file("profile"))
     @assert isnothing(seed) || (mode=="fine" && length(points)==1)
     folder(k) = joinpath(!isnothing(seed) && k in ("Z","Zr") ? seed.batch : work,k)

@@ -1,12 +1,19 @@
 # Единый контракт для генератора на стандартной библиотеке Julia и для
 # Runner. Равное число узлов не делает шаги LO и фазы взаимозаменяемыми.
-function _v843_phase_axes(id)
-    id=="S3" && return (192,12)
-    id=="M6" && return (256,9)
+const _V843_S_MODELS = ("S3","S4","S5")
+const _V843_M_MODELS = ("M6","M7","M8")
+const _V843_IV_MODELS = (_V843_S_MODELS..., _V843_M_MODELS...)
+const _V843_PREVIEW_MODELS = (_V843_IV_MODELS...,
+    "S3IIAngle","S3IIArea","S3IIPairs","M6IIAngle","M6IIArea","M6IIPairs")
+
+# Наследуются оси и бюджет подготовки. Модель, её нуль и источники
+# остаются собственными. Варианты примесей II доступны только в обзоре.
+function _v843_phase_family(id)
+    id in _V843_S_MODELS && return "S3"
+    id in _V843_M_MODELS && return "M6"
     throw(ArgumentError("no named V843 phase measure for $id"))
 end
-const _V843_PREVIEW_MODELS = ("S3","S4","S5","M6","M7","M8",
-    "S3IIAngle","S3IIArea","S3IIPairs","M6IIAngle","M6IIArea","M6IIPairs")
+_v843_phase_axes(id) = _v843_phase_family(id)=="S3" ? (192,12) : (256,9)
 _modular_v843_140k(p) = get(p,"device",nothing)=="dupont-v843" &&
     get(p,"lattice_K",nothing)==get(p,"lo_K",nothing)==140
 

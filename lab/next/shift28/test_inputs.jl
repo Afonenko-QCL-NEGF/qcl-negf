@@ -82,9 +82,31 @@ end
                 @test all(==(first(cards)), cards)
             end
         end
-        for id in ("S4","S5","M7","M8")
-            @test_throws ArgumentError V843PhaseInputs.inputs(profile, joinpath(root,id); models=[id])
+        series = V843PhaseInputs.iv_inputs(profile,joinpath(root,"iv"))
+        @test Set(readdir(series)) == Set(models)
+        for id in models
+            dir = joinpath(series,id,"examples","v843-spectrum")
+            idx = TOML.parsefile(joinpath(dir,"index.toml"))
+            base = TOML.parsefile(joinpath(dir,"expanded.toml"))
+            s = idx["settings"]
+            n,m,h,t = startswith(id,"S") ? (192,12,16,224) : (256,9,20,256)
+            @test idx["model"]==id && !idx["preview"] && idx["series_version"]==1
+            @test (s["lo_steps"],s["midpoints"],s["field_history"],s["thermal_steps"])==(n,m,h,t)
+            @test (base["lo_steps"],base["energy_lo_min"],base["energy_lo_max"])==(n,-8,36)
+            @test s["phase_la"]=="overlap" && s["charge_method"]=="legacy" && s["balance_flux"]
+            @test Set(v["index"] for v in values(idx["cards"]))==Set((0,-1,1,27,35))
+            @test length(idx["cards"])==34
+            for (stage,entry) in idx["cards"]
+                card = joinpath(dir,stage*".toml")
+                @test V843PhaseInputs.digest(card)==entry["sha256"]
+                r = TOML.parsefile(card)
+                @test r["model"]==id && r["shift"]==entry["index"]*div(n,64)
+                @test r["offgrid"]==3 && r["phase_rule"]["gamma_degree"]==7
+                @test r["phase_rule"]["nodes"]==[(j-.5)/m-.5 for j in 1:m]
+                @test r["phase_rule"]["weights"]==fill(1.0/m,m)
+            end
         end
+        @test_throws ArgumentError V843PhaseInputs.iv_inputs(profile,joinpath(root,"unsupported");models=["M9"])
     end
 end
 

@@ -42,7 +42,7 @@ def fixture(h, model="S3", *, preview=True, la="aligned", zero="z", j=None):
         history = spec["field_history"] if transfer else 10
         flux = 16 if transfer and h > 0 else 0
         route = dict(start=mode or "seed", origin_seed_factor=1., model=model,
-                     groups="one_per_channel" if model == "S3" else "two_lo_one_elsewhere",
+                     groups="one_per_channel" if model.startswith("S") else "two_lo_one_elsewhere",
                      representation="bdd_coordinates", la="inelastic_paired", periods=9,
                      shift=0 if role.startswith("Z") else h*(n//64)*3, prepare=prepare, steps=requested,
                      history=history if requested else 0, free=count, check_pairs=True, accelerator="diagonal",
@@ -92,6 +92,24 @@ def fixture(h, model="S3", *, preview=True, la="aligned", zero="z", j=None):
                 execution=dict(app=bind.APP, preview=preview, settings=spec, stages=records))
 
 
+def iv6_fixture(plan, h, model):
+    row = fixture(h, model, preview=False, la="overlap")
+    row["identity"]["versions"].update(core_revision=plan["solver"], core_git_tree_sha1=plan["tree"],
+                                       runner=dict(commit=plan["app"]))
+    row["execution"].update(app=plan["app"], iv6_sha256=plan["sha256"])
+    row["index_sha256"] = plan["indexes"][model]
+    for rec in row["execution"]["stages"].values():
+        rec["execution_route"]["discretization_version"] = 1
+    for stage in row["stages"].values():
+        for step in stage["steps"]:
+            step["window"] = [1.e-6]*4
+            if model in ("S4", "S5", "M7", "M8"):
+                step["channels"]["alloy"] = 0.
+            if model in ("S5", "M8"):
+                step["channels"]["IFR"] = 0.
+    return row
+
+
 class Curves(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -108,6 +126,36 @@ class Curves(unittest.TestCase):
         receipt = folder/"receipt"
         receipt.write_text("".join(lines))
         return receipt
+
+    def test_iv6_plan_and_receipts(self):
+        manifest = self.root/"inputs.json"
+        manifest.write_text(json.dumps(dict(schema="qcl-iv6-inputs/v1", app="e"*40, solver=bind.IV6_CORE,
+                tree=bind.IV6_TREE, diagnostic_only=True, indices=list(build.FIELDS),
+                indexes={k: digest(k) for k in bind.IV6})))
+        with self.assertRaises(ValueError):
+            bind.iv6_plan((manifest, "0"*64))
+        plan = bind.iv6_plan((manifest, read.digest(manifest)))
+        receipts = [self.receipt(*(iv6_fixture(plan, h, model) for h in build.FIELDS))
+                    for model in bind.IV6]
+        result = build.collect(receipts, la="overlap", iv6=plan)
+        self.assertFalse(result["exclusions"])
+        self.assertEqual(set(result["models"]), {"S3", "S4", "S5", "M6", "M7", "M8"})
+        for part in result["models"].values():
+            self.assertTrue(part["J35_minus_J27"]["available"])
+            self.assertEqual([p["status"] for p in part["points"]], ["zero"]+["screen_pass"]*4)
+        self.assertFalse(result["accepted"])
+        build.save(self.root/"iv6", result)
+        self.assertTrue(build.collect(receipts, la="overlap")["exclusions"])
+        for change in (lambda r: r.update(index_sha256=plan["indexes"]["M7"]),
+                       lambda r: r["execution"].update(iv6_sha256="b"*64),
+                       lambda r: r["identity"]["versions"].update(core_revision=bind.CORE),
+                       lambda r: r["stages"]["H"]["steps"][-1]["channels"].pop("IFR"),
+                       lambda r: r["stages"]["C"]["steps"][2]["window"].__setitem__(1, .0011),
+                       lambda r: r["stages"]["Z"]["steps"][0]["faces"].__setitem__(3, .051)):
+            data = iv6_fixture(plan, 1, "M8")
+            change(data)
+            with self.assertRaises(ValueError):
+                build.describe(data, {}, False, "overlap", iv6=plan)
 
     def test_empty(self):
         maps = build.collect([])

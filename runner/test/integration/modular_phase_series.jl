@@ -184,13 +184,19 @@ end
 
 @testset "V843 · подпись этапа и родитель до расчёта" begin
     mktempdir() do root
-        folder = V.inputs(profile,joinpath(root,"cards"))
-        for model in ("S3","M6")
+        folder = V.iv_inputs(profile,joinpath(root,"cards"))
+        for model in ("S3","S4","S5","M6","M7","M8")
             dir = joinpath(folder,model,"examples/v843-spectrum")
             path(k) = joinpath(dir,k*".toml")
             request(k) = R._modular_request(path(k);phase_card=true)
             index = TOML.parsefile(path("index"))
             entries = index["cards"]
+            expected = Set([:acoustic,:LO,:impurity])
+            model in ("S4","S5","M7","M8") && push!(expected,:alloy)
+            model in ("S5","M8") && push!(expected,:IFR)
+            @test Set(R._modular_diagonal_channels(request("Z").model))==expected
+            @test R._modular_expected_groups(request("Z").model,"LO",4)==
+                (startswith(model,"S") ? [1,1,1,1] : [1,1,2,2])
             # Минимальная сводка для проверки цепочки. Физические массивы
             # и допуски независимо проверяет _phase_parent перед решением.
             function source(k)
@@ -212,6 +218,10 @@ end
             end
             guard(k,p,m,replay=nothing) = R._phase_series_restart(path(k),request(k),p,m,replay)
             f,c = source("p01-F"),source("p01-C0")
+            if model in ("S4","S5","M7","M8")
+                other = joinpath(root,startswith(model,"S") ? "S3" : "M6","Z")
+                @test_throws ArgumentError guard("Zr",(other,V.digest(joinpath(other,"summary.toml"))),:used,:last)
+            end
             @test_throws ArgumentError guard("Z",f,:fresh)
             @test_throws ArgumentError guard("p01-H",c,:used)
             @test_throws ArgumentError guard("p01-C",f,:used)
@@ -227,7 +237,7 @@ end
             @test index["preview"]===false
             open(io->TOML.print(io,merge(index,Dict("preview"=>true))),path("index"),"w")
             @test_throws ArgumentError guard(stage,c,:used)
-            for (key,value) in (("transfer_steps",77),("phase_la","overlap"),("balance_flux",false),
+            for (key,value) in (("transfer_steps",77),("phase_la","aligned"),("balance_flux",false),
                                 ("field_history",2),("charge_method","metric"),("thermal_history",true))
                 changed = deepcopy(index)
                 changed["settings"][key] = value

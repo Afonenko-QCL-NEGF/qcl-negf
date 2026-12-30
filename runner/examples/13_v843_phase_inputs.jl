@@ -31,8 +31,8 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la=not
     balance_flux = option(c,"balance_flux",balance_flux,true)
     points = isnothing(points) ? c["points"] : collect(points)
     # Обе меры v1 используют координатную БДД. Ранги Ванье выбирают
-    # в обычной карточке modular. Для уточнённой меры есть два профиля.
-    allowed = preview === true ? _V843_PREVIEW_MODELS : ("S3","M6")
+    # в обычной карточке modular. Внутри семейства меняются только каналы.
+    allowed = preview === true ? _V843_PREVIEW_MODELS : _V843_IV_MODELS
     isnothing(preview_midpoints) || (preview===true && preview_midpoints isa Int &&
         preview_midpoints in (2,3,4)) || throw(ArgumentError("expected 2, 3 or 4 preview midpoints"))
     !isempty(models) && allunique(models) && all(id->id in allowed,models) &&
@@ -46,7 +46,7 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la=not
     _v843_phase_base(base,64;expanded=false)
     for id in models
         m = preview ? Dict("midpoints"=>something(preview_midpoints,2),"lo_steps"=>64,"thermal_steps"=>224,
-                          "field_history"=>startswith(id,"S") ? 16 : 20) : c[id]
+                          "field_history"=>startswith(id,"S") ? 16 : 20) : c[_v843_phase_family(id)]
         target = joinpath(root,id,"examples","v843-spectrum")
         mkpath(target)
         cp(profile_file,joinpath(target,"profile.toml");follow_symlinks=true)
@@ -110,9 +110,22 @@ function inputs(path,directory; models=("S3","M6"), points=nothing, phase_la=not
     return root
 end
 
+"""
+    iv_inputs(path, directory; models, points)
+
+Диагностические ВАХ V843 при 140 К. По умолчанию шесть моделей и пять
+точек профиля. У S4/S5 и M7/M8 оси семейства ещё требуют проверки.
+"""
+function iv_inputs(path,directory; models=_V843_IV_MODELS, points=nothing)
+    return inputs(path,directory;models,points,preview=false,phase_la="overlap",
+                  charge_method="legacy",balance_flux=true)
+end
+
 if abspath(PROGRAM_FILE)==@__FILE__
-    length(ARGS)==2 || error("usage: 13_v843_phase_inputs.jl PROFILE.toml NEW_DIRECTORY")
-    println(inputs(ARGS...))
+    iv = length(ARGS)==3 && first(ARGS)=="--iv"
+    iv || (length(ARGS)==2 && !startswith(first(ARGS),"--")) ||
+        error("usage: 13_v843_phase_inputs.jl [--iv] PROFILE.toml NEW_DIRECTORY")
+    println(iv ? iv_inputs(ARGS[2],ARGS[3]) : inputs(ARGS...))
 end
 
 end

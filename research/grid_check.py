@@ -33,6 +33,10 @@ CONTROLS = {"spectrum", "physical_sources", "spatial_covariance", "radial_groups
 V843 = {"bdd_576_1152", "wannier_5_8_11_14_17", "rings_4_8_16_32", "cutoff_06_08",
         "la_16_32_64_128", "la_order_16_32", "aligned_overlap", "energy_64_128_192_256",
         "window_edges", "periods_9_13_17", "phase_nodes", "source_mesh"}
+IV_CHANNELS = {
+    "S3": (), "S4": ("alloy",), "S5": ("alloy", "IFR"),
+    "M6": (), "M7": ("alloy",), "M8": ("alloy", "IFR"),
+}
 
 
 def cases(axes):
@@ -448,6 +452,21 @@ def phase_windows(t, a):
                     f"maximum_current на свободном шаге {i}")
 
 
+def iv_channels(model, t, report):
+    """Состав рассеяния в паспорте и двух чтениях мощности каждого шага ВАХ."""
+    expected = {"LO", "acoustic", "impurity", *IV_CHANNELS[model]}
+    m, d = t["model"], t["discretization"]
+    require(m["id"] == model and m["lo"] == "bulk_single_mode" and m["impurity"] is True
+            and m["la"] == d["acoustic"]["model"] == "inelastic_paired"
+            and m["alloy"] is ("alloy" in expected) and m["ifr"] is ("IFR" in expected)
+            and d["roughness"] == ("exponential" if "IFR" in expected else "off"),
+            f"Состав рассеяния {model}")
+    fields(d["groups"], expected, f"радиальных групп {model}")
+    for i, (row, step) in enumerate(zip(t["checks"], report["steps"], strict=True), 1):
+        for powers in (row["powers"], row["energy"]["powers"], step["channels"]):
+            fields(powers, expected, f"каналов {model} на свободном шаге {i}")
+
+
 def phase_return(p, name, t, report, pair):
     req, cfg = pair
     cfg = {"fft": False, "dump_modes": False, "poisson_mix": .5, "poisson_tolerance": 1.e-7, **cfg}
@@ -486,6 +505,8 @@ def phase_return(p, name, t, report, pair):
         require(type(t["iteration"][k]) is type(t["execution_route"][k]) is type(req[k])
                 and t["iteration"][k] == t["execution_route"][k] == req[k], f"Маршрут {k}")
     require(len(t["checks"]) == req["free"] == len(report["steps"]), "Неполный список свободных шагов")
+    if p["model"] in IV_CHANNELS:
+        iv_channels(p["model"], t, report)
     phase_windows(t, report)
 
 
@@ -831,7 +852,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("json", type=Path, nargs="?")
     parser.add_argument("--example", nargs="?", const="", metavar="DIR", help="шаблон JSON или новый каталог с TOML")
-    parser.add_argument("--model", choices=["M6", "S3", "M6IIArea", "S3IIArea"])
+    parser.add_argument("--model", choices=[*IV_CHANNELS, "M6IIArea", "S3IIArea"])
     parser.add_argument("--plan-sha256")
     parser.add_argument("--diagnostic", action="store_true", help="архивные и слабые меры без строгой сверки")
     args = parser.parse_args()

@@ -37,7 +37,7 @@ function _phase_diagnostic_measure(t)
     _modular_v843_140k(p) || return
     id = t["request"]["model"]
     family = first(id,2)
-    family in ("S3","M6") || return
+    family in _V843_IV_MODELS || return
     n,m = _v843_phase_axes(family)
     op = t["operator"]
     rule = op["rule"]
@@ -137,7 +137,7 @@ function _phase_series(card,request)
         throw(ArgumentError("regenerate the V843 phase series index with series_version=1"))
     preview isa Bool && get(request.r,"offgrid",nothing)===3 &&
         (preview ? id in _V843_PREVIEW_MODELS && n==64 && m in (2,3,4) :
-         id in ("S3","M6") && (n,m)==_v843_phase_axes(id)) ||
+         id in _V843_IV_MODELS && (n,m)==_v843_phase_axes(id)) ||
         throw(ArgumentError("phase series measure differs from the declared preview mode"))
     _v843_phase_base(request.input.cfg,n;expanded=true)
     _phase_series_settings(plan,request.r,n)
@@ -151,7 +151,7 @@ function _phase_series(card,request)
     all(k->isequal(source[k],s[k]),("positive_flux_steps","thermal_history","transfer_steps")) &&
         all(k->!haskey(source,k) || isequal(source[k],s[k]),("phase_la","charge_method","balance_flux")) &&
         (preview ? s["thermal_steps"]===224 && s["field_history"]===(startswith(plan["model"],"S") ? 16 : 20) :
-         all(k->isequal(get(get(source,plan["model"],Dict()),k,nothing),s[k]),
+         all(k->isequal(source[_v843_phase_family(id)][k],s[k]),
              ("lo_steps","midpoints","thermal_steps","field_history"))) ||
         throw(ArgumentError("phase series index differs from profile"))
     route = _phase_series_entry(cards,stage,request.r,request.digest,n)

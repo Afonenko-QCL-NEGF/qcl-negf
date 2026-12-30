@@ -8,7 +8,8 @@ from test_equilibrium_bdd_export import _toml, _sha
 from qcl_negf_results.modular_phase_run import _series_card, verify_modular_phases
 
 
-def _series(root, marked=True, *, model="S3", preview=False, measure=None, versioned=True, base_patch=None):
+def _series(root, marked=True, *, model="S3", preview=False, measure=None, versioned=True, base_patch=None,
+            phase_la="aligned", balance_flux=False):
     cards, rows = {}, {}
     n, m = measure or ((64, 2) if preview else (192, 12) if model == "S3" else (256, 9))
     shift = n//64
@@ -31,7 +32,7 @@ def _series(root, marked=True, *, model="S3", preview=False, measure=None, versi
                                ("Cr", "p01-C", "used")):
         name = "p01-"+role
         rule = dict(nodes=[(j+.5)/m-.5 for j in range(m)], weights=[1./m]*m, gamma_degree=7, transfer="resolved",
-                    phase_la="aligned", grouped_free_la=True, flux_steps=0, reduce_la=False,
+                    phase_la=phase_la, grouped_free_la=True, flux_steps=0, reduce_la=False,
                     regularize=False, real_history=False)
         if role == "C0":
             rule["exchange"] = .01
@@ -43,7 +44,8 @@ def _series(root, marked=True, *, model="S3", preview=False, measure=None, versi
             req["series_stage"] = name
             req.update(history=depth if role in ("H", "C") else 10, blend=.5, check_pairs=True, la_sampling="resolved")
             if role in ("H", "C"):
-                rule.update(charge_method="legacy", real_history=True, reduce_la=True, regularize=True)
+                rule.update(charge_method="legacy", real_history=True, reduce_la=True, regularize=True,
+                            flux_steps=16 if balance_flux else 0)
         raw = _toml(req)
         (root/(name+".toml")).write_bytes(raw)
         cards[name] = dict(index=1, shift=shift, mV=.5734375, parent=parent, repeat=role == "Cr",
@@ -58,7 +60,7 @@ def _series(root, marked=True, *, model="S3", preview=False, measure=None, versi
                  profile_sha256="a"*64, cards=cards)
     if marked:
         index["preview"] = preview
-        index["settings"] = dict(phase_la="aligned", charge_method="legacy", balance_flux=False,
+        index["settings"] = dict(phase_la=phase_la, charge_method="legacy", balance_flux=balance_flux,
                                  positive_flux_steps=16, transfer_steps=1040, thermal_steps=256 if n == 256 else 224,
                                  thermal_history=10, field_history=depth, midpoints=m, lo_steps=n)
         src = dict(schema="qcl-v843-phase-profile/v1", base="modular-140K.toml", unit_mV=.5734375,
@@ -122,7 +124,41 @@ def test_current_and_archived_named_series(tmp_path, model, preview, measure, ve
 
 
 @pytest.mark.parametrize("model,measure", [
+    ("S3", (192, 12)), ("S4", (192, 12)), ("S5", (192, 12)),
+    ("M6", (256, 9)), ("M7", (256, 9)), ("M8", (256, 9)),
+])
+def test_iv_series_keeps_signed_parents(tmp_path, model, measure):
+    rows, plan = _series(tmp_path, model=model, measure=measure, phase_la="overlap", balance_flux=True)
+    for role, parent in (("H", "F"), ("C", "C0"), ("Cr", "C")):
+        card = tmp_path/f"p01-{role}.toml"
+        assert _series_card(card, rows[role], rows[parent]) == _sha(_toml(plan))
+
+
+@pytest.mark.parametrize("model,measure", [
+    ("S4", (192, 12)), ("S5", (192, 12)), ("M7", (256, 9)), ("M8", (256, 9)),
+])
+def test_iv_family_measure_requires_versioned_index(tmp_path, model, measure):
+    rows, _ = _series(tmp_path, model=model, measure=measure, versioned=False)
+    with pytest.raises(ValueError, match="phase series measure"):
+        _series_card(tmp_path/"p01-C.toml", rows["C"], rows["C0"])
+
+
+def test_iv_same_measure_cannot_substitute_parent_model(tmp_path):
+    rows, plan = _series(tmp_path, model="S5", measure=(192, 12))
+    parent = rows["C0"]
+    parent["request"]["model"] = parent["model"]["id"] = "S4"
+    raw = _toml(parent["request"])
+    (tmp_path/"p01-C0.toml").write_bytes(raw)
+    plan["cards"]["p01-C0"]["sha256"] = parent["input_sha256"] = _sha(raw)
+    (tmp_path/"index.toml").write_bytes(_toml(plan))
+    with pytest.raises(ValueError, match="phase series parent"):
+        _series_card(tmp_path/"p01-C.toml", rows["C"], parent)
+
+
+@pytest.mark.parametrize("model,measure", [
     ("S3", (256, 9)), ("M6", (192, 12)), ("M6", (128, 18)), ("S3", (64, 36)),
+    ("S4", (256, 9)), ("S5", (256, 9)), ("M7", (192, 12)), ("M8", (192, 12)),
+    ("S3IIAngle", (192, 12)), ("M6IIArea", (256, 9)), ("S2", (192, 12)), ("M9", (256, 9)),
 ])
 def test_equal_total_cannot_replace_model_measure(tmp_path, model, measure):
     # Поменяны также обе карточки, сдвиги, профиль, раскрытая база, хеши и сводки.

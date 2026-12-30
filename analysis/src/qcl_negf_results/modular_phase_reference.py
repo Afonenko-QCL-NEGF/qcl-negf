@@ -7,12 +7,20 @@ from .modular_models import II_IDS
 
 
 _FINE = {"S3": (192, 12), "M6": (256, 9)}
-_PREVIEW = {"S3", "S4", "S5", "M6", "M7", "M8"} | II_IDS
+_FAMILY = {"S4": "S3", "S5": "S3", "M7": "M6", "M8": "M6"}
+_PREVIEW = _FINE.keys() | _FAMILY.keys() | II_IDS
 _WINDOW = dict(energy_lo_min=-8, energy_lo_max=36)
 _CELLS = [1, 2, 1, 1, 1, 2, 1, 2]
 _FACES = [0., 4.4, 10.65, 11.74, 18.39, 20.67, 29.15, 30.06, 36.16]
 _PROFILE = dict(schema="qcl-v843-phase-profile/v1", base="modular-140K.toml", points=[0, -1, 1, 27, 35],
                 unit_mV=.5734375, offgrid=3, gamma_degree=7, thermal_free=5, field_free=8, exchange=.01, **_WINDOW)
+
+
+def _profile_table(plan):
+    # Только оси и бюджет общие. Каналы и родителя сверяем по точной модели.
+    # В архивных индексах без версии уточнённая мера была только у S3 и M6.
+    name = plan["model"]
+    return _FAMILY.get(name, name) if identical(plan.get("series_version"), 1) else name
 
 
 def series_measure(plan, t):
@@ -21,7 +29,8 @@ def series_measure(plan, t):
     n, m = t["configuration"].get("lo_steps"), len(req["phase_rule"]["nodes"])
     # 192 × 3 × 12 и 256 × 3 × 9 дают одинаковую плотность, но разные операторы.
     _require(type(preview) is bool and type(n) is int and isinstance(name, str) and identical(req.get("offgrid"), 3)
-             and ((name in _PREVIEW and n == 64 and m in (2, 3, 4)) if preview else _FINE.get(name) == (n, m)),
+             and ((name in _PREVIEW and n == 64 and m in (2, 3, 4)) if preview
+                  else _FINE.get(_profile_table(plan)) == (n, m)),
              "phase series measure")
     _require(p.get("device") == "dupont-v843" and p.get("lattice_K") == p.get("lo_K") == 140
              and p.get("lo_meV") == 36.7 and identical(p.get("lo_steps"), n)
@@ -56,7 +65,7 @@ def series_profile(plan, src):
                  and 1 <= spec["thermal_steps"] <= 1045 and 2 <= spec["field_history"] <= 24,
                  "phase series profile "+model)
     budget = (dict(thermal_steps=224, field_history=16 if name.startswith("S") else 20)
-              if plan["preview"] else src[name])
+              if plan["preview"] else src[_profile_table(plan)])
     _require(all(identical(v, settings[k]) for k, v in budget.items()), "phase series profile settings")
 
 

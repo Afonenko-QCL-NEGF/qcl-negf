@@ -43,21 +43,22 @@ def thermal(cards, batch):
                 kms=[s["kms"] for s in values["steps"]], summaries=signatures)
 
 
-def check(report, audit, model, la, index):
+def check(report, audit, model, la, index, *, iv6=None):
     require(report["h"] == 0 and report["identity"]["model"] == model and
             report["index_sha256"] == index, "other zero or index")
-    build.describe(report, {}, False, la)
+    build.describe(report, {}, False, la, iv6=iv6)
     require(audit["summaries"] == report["summaries"] and math.isfinite(audit["mu"]) and
             math.isfinite(audit["scale_eV"]) and audit["scale_eV"] > 0, "KMS source")
     for step, kms in zip(report["stages"]["Z"]["steps"], audit["kms"], strict=True):
         direct = step["independent"]
         require(not step["failures"] and not direct["failed"] and not direct["disagreements"],
                 f"direct zero failed at {step['i']}")
-        require(set(kms) == THERMAL and all(0 <= v <= 1.e-10 for v in kms.values()),
+        thermal = THERMAL | {"channel_"+name for name in build.bind.channels(model)}
+        require(set(kms) == thermal and all(0 <= v <= 1.e-10 for v in kms.values()),
                 f"KMS at {step['i']}")
 
 
-def parent(root, model, la, index, *, arrays):
+def parent(root, model, la, index, *, arrays, iv6=None):
     """Проверяется до выделения ресурса и повторно в слоте с массивами."""
     require(root.is_absolute() and root.resolve(strict=True) == root, "changed parent path")
     data = root/"result"
@@ -73,14 +74,15 @@ def parent(root, model, la, index, *, arrays):
     require({"suite.toml", "bound/receipt", "bound/point0.json", "thermal.json"} <= signed.keys(),
             "missing signed zero or thermal audit")
     suite = tomllib.loads((data/"suite.toml").read_text())
-    require(suite["controls"].split() == [model, la, "fine"] and suite["app"] == build.bind.APP and
+    app = iv6["app"] if iv6 else build.bind.APP
+    require(suite["controls"].split() == [model, la, "fine"] and suite["app"] == app and
             suite["source"] == digest(root/"sources.sha256") and
             suite["receipt"] == digest(batch/"receipt.sha256"), "changed parent")
     report = json.loads((data/"bound/point0.json").read_text())
     require(report["identity"]["versions"] == suite["versions"] and
             build.entries(data/"bound/receipt") == {0: (data/"bound/point0.json", signed["bound/point0.json"])},
             "different return")
-    check(report, json.loads((data/"thermal.json").read_text()), model, la, index)
+    check(report, json.loads((data/"thermal.json").read_text()), model, la, index, iv6=iv6)
     if arrays:
         seen = set()
         for line in (batch/"receipt.sha256").read_text().splitlines():

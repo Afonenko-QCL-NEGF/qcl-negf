@@ -1,6 +1,6 @@
 """Пять опор V843 140 К из малых подписанных отчётов bind.py.
 
-Формирует две диагностические карты. Пробелы в цепочке, разные нули и
+Формирует две архивные карты или шесть карт IV6. Пробелы в цепочке, разные нули и
 несовместимые настройки исключают сравнение. Строгая приёмка требует
 других свидетельств, которых нет в qcl-shift28-point/v1.
 """
@@ -34,14 +34,29 @@ BAD_DATA = (ValueError, KeyError, TypeError, IndexError, AttributeError, Arithme
 
 
 def settings(model, preview, la):
-    require(model in MODELS and la in ("aligned", "overlap"), "model or LA")
-    n, m = (64, 2) if preview else (192, 12) if model == "S3" else (256, 9)
+    require(model in bind.IV6 and la in ("aligned", "overlap"), "model or LA")
+    n, m = (64, 2) if preview else (192, 12) if model.startswith("S") else (256, 9)
     return dict(phase_la=la, charge_method="legacy", balance_flux=True, positive_flux_steps=16,
                 transfer_steps=1040, thermal_history=10, thermal_steps=256 if n == 256 else 224,
-                field_history=16 if model == "S3" else 20, midpoints=m, lo_steps=n)
+                field_history=16 if model.startswith("S") else 20, midpoints=m, lo_steps=n)
 
 
-def check_stage(data, spec, key, parent, mode, count, repeat):
+def phase_rule(spec, role, h):
+    m = spec["midpoints"]
+    transfer = role in ("H", "C")
+    prepared = transfer or role == "Z"
+    rule = dict(nodes=[(j+.5)/m-.5 for j in range(m)], weights=[1./m]*m, transfer="resolved",
+                phase_la=spec["phase_la"], gamma_degree=7, real_history=prepared, regularize=transfer,
+                flux_steps=spec["positive_flux_steps"] if transfer and 0 < h <= 64 else 0,
+                reduce_la=prepared, grouped_free_la=True)
+    if transfer:
+        rule["charge_method"] = spec["charge_method"]
+    if role == "C0":
+        rule["exchange"] = .01
+    return rule
+
+
+def check_stage(data, spec, key, parent, mode, count, repeat, *, iv6=None):
     hashes = data["summaries"]
     record = data["execution"]["stages"][key]
     route, usage = record["execution_route"], record["method_usage"]
@@ -57,10 +72,12 @@ def check_stage(data, spec, key, parent, mode, count, repeat):
             and record["previous_sha256"] == hashes.get(parent), key+" wrong parent or stage")
     expected = dict(start=mode or "seed", origin_seed_factor=1., model=model,
                     representation="bdd_coordinates", la="inelastic_paired", periods=9,
-                    groups="one_per_channel" if model == "S3" else "two_lo_one_elsewhere",
+                    groups="one_per_channel" if model.startswith("S") else "two_lo_one_elsewhere",
                     shift=h*(spec["lo_steps"]//64)*3, prepare=prepare, steps=requested, free=count,
                     history=history if requested else 0, check_pairs=True, accelerator="diagonal",
                     phase_la=spec["phase_la"], free_transfer="resolved", flux_steps=flux)
+    if iv6:
+        expected["discretization_version"] = 1
     if role == "Z":
         expected["seed_meV"] = .5
     if transfer:
@@ -92,18 +109,26 @@ def check_stage(data, spec, key, parent, mode, count, repeat):
              stage["flux_steps"], stage["blend"]) == (prepare, requested, prepared, history, flux, .5)
             and stage["la_check"] in ("direct", "convolution") and stage["transfers"] == 3*(count-1)
             and [r["i"] for r in stage["steps"]] == list(range(1, count+1)), key+" schedule")
-    require(all(set(s["channels"]) == bind.CHANNELS and len(s["faces"]) == len(FACES)
+    require(all(set(s["channels"]) == bind.channels(model) and len(s["faces"]) == len(FACES)
                 for s in stage["steps"]), key+" channels or faces")
     for step in stage["steps"]:
+        if iv6:
+            require(len(step["window"]) == 4 and all(type(w) in (float, int) and 0 <= w <= .001
+                    for w in step["window"]), key+" spectral window")
+            if role == "Z":
+                require(max(map(abs, step["faces"])) <= .05, key+" zero face current")
         different = sorted(step["independent"]["disagreements"])
         require(not different, f"{key} step {step['i']} Solver/Analysis "+", ".join(different))
 
 
-def describe(data, source, preview, la):
+def describe(data, source, preview, la, *, iv6=None):
     identity, execution = data["identity"], data["execution"]
-    bind.check_point(data, execution["app"])
+    bind.check_point(data, execution["app"], iv6)
+    if iv6:
+        require(not preview and la == "overlap" and execution.get("iv6_sha256") == iv6["sha256"],
+                "different IV6 plan or operator")
     h, model = data["h"], identity["model"]
-    diagnose.settings(data, bind.APP)
+    diagnose.settings(data, execution["app"])
     spec = settings(model, preview, la)
     n, m = spec["lo_steps"], spec["midpoints"]
     budget = execution["settings"]["transfer_steps"]
@@ -115,16 +140,13 @@ def describe(data, source, preview, la):
             and identity["variant"] == (model if la == "aligned" else model+"+LA-overlap-v1")
             and all(abs(x-y) <= 16*math.ulp(1.)*FACES[-1]
                     for x, y in zip(identity["faces_nm"], FACES, strict=True)), "другой профиль или грани")
-    rule = dict(nodes=[(j+.5)/m-.5 for j in range(m)], weights=[1./m]*m, transfer="resolved",
-                phase_la=la, gamma_degree=7, real_history=True, regularize=False, flux_steps=0,
-                reduce_la=True, grouped_free_la=True)
-    require(identity["phase_rule"] == rule and set(PENDING) <= set(data["pending"]), "zero rule or scope")
+    require(identity["phase_rule"] == phase_rule(spec, "Z", 0) and set(PENDING) <= set(data["pending"]),
+            "zero rule or scope")
     if h:
-        require(identity["field_rule"] == dict(rule, regularize=True, charge_method="legacy",
-                                               flux_steps=16 if h > 0 else 0), "field rule")
+        require(identity["field_rule"] == phase_rule(spec, "H", h), "field rule")
     require(set(execution["stages"]) == set(data["summaries"]), "incomplete execution")
     for args in read.stages(h):
-        check_stage(data, spec, *args)
+        check_stage(data, spec, *args, iv6=iv6)
     row = diagnose.describe(data, source)
     row["identity"] = identity
     row["summaries"] = data["summaries"]
@@ -155,7 +177,8 @@ def entries(receipt):
     return paths
 
 
-def collect(receipts, *, preview=False, la="aligned"):
+def collect(receipts, *, preview=False, la="aligned", iv6=None):
+    require(not iv6 or (not preview and la == "overlap"), "IV6 requires overlap and no preview")
     grouped, exclusions = {}, []
     for receipt in receipts:
         try:
@@ -173,7 +196,7 @@ def collect(receipts, *, preview=False, la="aligned"):
                 diagnose.canonical(data)  # Запрет NaN и Inf во всём отчёте
                 require(read.digest(path) == sig and data["h"] == h, "changed report or field")
                 source["model"] = data["identity"]["model"]
-                row = describe(data, source, preview, la)
+                row = describe(data, source, preview, la, iv6=iv6)
                 # У общего Z может быть несколько описей разных подборок полей.
                 # Лишь совпадение сводок и самих измерений позволяет убрать копию.
                 measurement = {k: v for k, v in row.items() if k not in ("source", "index_sha256")}
@@ -181,7 +204,7 @@ def collect(receipts, *, preview=False, la="aligned"):
             except BAD_DATA as error:
                 exclusions.append(dict(source, h=h, reason=str(error)))
     maps = {}
-    for model in MODELS:
+    for model in (bind.IV6 if iv6 else MODELS):
         points, valid = [], {}
         for h in FIELDS:
             rows = list(grouped.get((model, h), {}).values())
@@ -202,7 +225,9 @@ def collect(receipts, *, preview=False, la="aligned"):
 
         maps[model] = dict(settings=settings(model, preview, la), points=points,
                            weak=pair(-1, 1, diagnose.weak), J35_minus_J27=pair(27, 35, diagnose.secant))
-    return dict(schema="qcl-iv29-map/v1", app=bind.APP, core=bind.CORE, tree=bind.TREE,
+    versions = (dict(app=iv6["app"], core=iv6["solver"], tree=iv6["tree"], iv6_sha256=iv6["sha256"])
+                if iv6 else dict(app=bind.APP, core=bind.CORE, tree=bind.TREE))
+    return dict(schema="qcl-iv29-map/v1", **versions,
                 temperature_K=140, preview=preview, phase_la=la, accepted=False, diagnostic_only=True,
                 units=dict(mV="mV/period", J="A/cm²", power="W/cm²", slope="A/(cm² mV)"),
                 models=maps, exclusions=exclusions)
@@ -393,6 +418,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("output", type=Path)
     parser.add_argument("--receipt", action="append", type=Path, default=[])
+    parser.add_argument("--iv6", nargs=2, metavar=("PLAN", "SHA256"))
     parser.add_argument("--preview", action="count", default=0,
                         help="общая мера 64 × 3 × 2, без флага действует уточнённая мера")
     parser.add_argument("--la", choices=("aligned", "overlap"), action="append", default=[],
@@ -400,7 +426,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.preview > 1 or len(args.la) > 1:
         parser.error("Режим сетки и оператор LA задаются однократно")
-    report = collect(args.receipt, preview=bool(args.preview), la=args.la[0] if args.la else "aligned")
+    if args.iv6 and (args.preview or args.la):
+        parser.error("В IV6 мера и overlap уже определены")
+    la = "overlap" if args.iv6 else args.la[0] if args.la else "aligned"
+    report = collect(args.receipt, preview=bool(args.preview), la=la, iv6=bind.iv6_plan(args.iv6))
     save(args.output, report)
     for exclusion in report["exclusions"]:
         print(diagnose.canonical(exclusion))

@@ -257,15 +257,20 @@ class V843Tests(unittest.TestCase):
         self.path = self.root / "plan.json"
 
     def test_examples(self):
-        for model, n, phases in (("S3", 192, 12), ("M6", 256, 9),
+        for model, n, phases in (("S3", 192, 12), ("S4", 192, 12), ("S5", 192, 12),
+                                 ("M6", 256, 9), ("M7", 256, 9), ("M8", 256, 9),
                                  ("S3IIArea", 192, 12), ("M6IIArea", 256, 9)):
             path = self.root / model
             result = subprocess.run([sys.executable, "-B", g.__file__, "--example", path, "--model", model],
                                     text=True, capture_output=True, check=True)
             plan = json.loads((path / "plan.json").read_text())
-            self.assertEqual(json.loads(result.stdout)["status"], "plan_checked")
-            self.assertTrue(json.loads(result.stdout)["template"])
-            self.assertEqual(g.check(path / "plan.json")["cases"], 17 if "II" in model else 16)
+            receipt = json.loads(result.stdout)
+            self.assertEqual(receipt["status"], "plan_checked")
+            self.assertTrue(receipt["template"])
+            self.assertEqual(receipt["physical_validation"], "pending")
+            self.assertEqual(g.check(path / "plan.json", receipt["plan_sha256"])["cases"], 17 if "II" in model else 16)
+            self.assertEqual(plan["model"], model)
+            self.assertIn("channels", plan["controls"])
             base, joint = (g.setting(plan, k) for k in ("base", "joint"))
             self.assertEqual((base["lo_steps"], base["subcentres"], base["fixed_phase_nodes"]), (n, 3, phases))
             self.assertEqual((plan["gamma_degree"], base["energy_lo_min"], base["energy_lo_max"]), (7, -8, 36))
@@ -273,9 +278,43 @@ class V843Tests(unittest.TestCase):
             self.assertGreater(joint["fixed_phase_nodes"], phases)
             self.assertGreater(joint["lo_steps"], n)
             card = tomllib.loads((path/plan["inputs"]["base"]["card"]).read_text())
+            self.assertEqual(card["model"], model)
             self.assertEqual(card["phase_rule"]["phase_la"], "overlap")
             with self.assertRaises(FileExistsError):
                 g.example(model, path)
+
+    def test_iv_channels(self):
+        for model in ("S3", "S4", "S5", "M6", "M7", "M8"):
+            alloy, ifr = model not in ("S3", "M6"), model in ("S5", "M8")
+            channels = dict(LO=0., acoustic=0., impurity=0.)
+            if alloy:
+                channels["alloy"] = 0.
+            if ifr:
+                channels["IFR"] = 0.
+            row = dict(powers=channels.copy(), energy=dict(powers=channels.copy()))
+            t = dict(model=dict(id=model, lo="bulk_single_mode", la="inelastic_paired", impurity=True,
+                                alloy=alloy, ifr=ifr),
+                     discretization=dict(groups=dict.fromkeys(channels, [1]), acoustic=dict(model="inelastic_paired"),
+                                         roughness="exponential" if ifr else "off"),
+                     checks=[deepcopy(row) for _ in range(8)])
+            report = dict(steps=[dict(channels=dict.fromkeys(channels, [0., 0.])) for _ in range(8)])
+            g.iv_channels(model, t, report)
+            for table in (t["discretization"]["groups"], t["checks"][3]["powers"],
+                          t["checks"][3]["energy"]["powers"], report["steps"][3]["channels"]):
+                original = table.copy()
+                if ifr:
+                    del table["IFR"]
+                elif alloy:
+                    del table["alloy"]
+                else:
+                    table["alloy"] = 0.
+                with self.subTest(model=model), self.assertRaisesRegex(ValueError, model):
+                    g.iv_channels(model, t, report)
+                table.clear()
+                table.update(original)
+            t["model"]["ifr"] = not ifr
+            with self.assertRaisesRegex(ValueError, "Состав рассеяния"):
+                g.iv_channels(model, t, report)
 
     def test_legacy_is_diagnostic(self):
         p = self.plan
