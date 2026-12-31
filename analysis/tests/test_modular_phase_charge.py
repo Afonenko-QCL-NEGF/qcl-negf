@@ -19,8 +19,10 @@ def _sample():
     c = dict(stats, attempted=True, accepted=True, reason="accepted", checked=True, wn=.01, wp=.01,
              width=.02, dU=.03, rP=.04, residual=.1, Q=-.125, D=.0625, prediction=.125, prediction_error=-.25)
     row = dict(step=1, mode="transfer", mu=0., metrics=m, mixing=dict(coeff=[1.], number_prediction=.125), charge=c)
-    usage = dict(phase=dict(charge=dict(stats, checked=1), operator_counts="unavailable"), requested_steps=1,
-                 preparation_steps=1, free_steps=2, flux_steps=0, inherited=0)
+    usage = dict(phase=dict(charge=dict(stats, checked=1), operator_counts="unavailable", regularization_checks=0,
+                            regularized_steps=0, spaced_steps=0, number_predictions=1, odds_steps=0, odds_corrections=0),
+                 requested_steps=1, preparation_steps=1, free_steps=2, flux_steps=0, inherited=0, blend_steps=1,
+                 history_depth=2, linear_steps=0, history_steps=1, multi_column_steps=0, combined_steps=0, joint_steps=0)
     return dict(shift=1, mu=0., request=req, iteration=dict(steps=1, blend=.5, prepare="transfer", check_pairs=True),
                 operator=dict(rule={k: v[k] for k in ("nodes", "weights", "gamma_degree", "transfer")}),
                 preparation=[row], phase_budget=dict(history=2), checks=[{}, {}], history_storage="real_diagonal",
@@ -121,6 +123,7 @@ def _drift(start=.09375, mode="band", target=1.e-11):
     for k in ("prediction", "prediction_error"):
         del c[k]
     del t["preparation"][0]["mixing"]["number_prediction"]
+    t["method_usage"]["phase"]["number_predictions"] = 0
     norms = {k: c[k] for k in ("wn", "wp", "width", "rP", "dU")}
     limit = .09375
     center = start-.0625

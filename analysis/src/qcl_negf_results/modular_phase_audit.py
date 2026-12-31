@@ -14,7 +14,7 @@ from .modular_phase_refinement import phase_occupation_range, refine_phases
 from .modular_phase_run import _arrays, _digest, _kernels, _rule, verify_modular_phases
 
 
-def audit_modular_phases(card, directory, *, restart=None, digest=None, repeat=False,
+def audit_modular_phases(card, directory, *, restart=None, digest=None, repeat=False, expected_packages=None,
                          convolve_la=False, blocked_pair=False, reuse_pairs=False, counts=(1, 2, -2), arcs=(12, 16), real=(4, 6)):
     """Пересчитать фазовые результаты с уточнением квадратуры при фиксированных источниках.
 
@@ -35,7 +35,7 @@ def audit_modular_phases(card, directory, *, restart=None, digest=None, repeat=F
             raise ValueError("changed phase replay parent")
         refs = [(restart, digest, len(tomllib.loads(previous.read_text())["checks"]))]
     reading = verify_modular_phases(card, root, restart=restart, digest=digest, replay=refs,
-                                    convolve_la=convolve_la, reuse_pairs=reuse_pairs)
+                                    convolve_la=convolve_la, reuse_pairs=reuse_pairs, expected_packages=expected_packages)
     if signature != reading["summary_sha256"]:
         raise ValueError("changed phase audit source")
     report = dict(verification=reading, input_sha256=t["input_sha256"], base_sha256=t["base_sha256"],

@@ -5,6 +5,7 @@ from copy import deepcopy
 import pytest
 from test_equilibrium_bdd_export import _sha, _toml
 from test_modular_discretization import plan
+from test_modular_phase_integrity import _header
 
 from qcl_negf_results.modular import _centre_control, _check_execution_route
 from qcl_negf_results.modular_discretization import expected_discretization
@@ -79,15 +80,14 @@ def test_centre_control_is_specific_to_v843_140k(model):
 def test_phase_replay_rejects_resealed_source_discretization(tmp_path):
     # При длинном повторе родитель и источник отдельных шагов могут различаться.
     # Переподписываем сводку и ссылку на неё после каждой отдельной подмены.
-    point = plan("M6")
-    point["operator"].update(quadrature="fixed_phases", rule={"nodes": [-.25, .25], "transfer": "resolved"})
+    header = _header()
+    point = header | plan("M6")
+    point["operator"].update(header["operator"])
+    point["request"].update(header["request"], shift=1)
     point["configuration"]["seed_meV"] = .5
-    point["request"]["shift"] = 1
     point["plan"]["shift"] = 1
-    point["iteration"] = dict(prepare="none", steps=0, free=1, check_pairs=True)
-    point.update(schema="qcl-modular-phases/v1", process="completed", diagnostic_only=True,
-                 physical_validation="pending", versions={}, base_sha256="b"*64, source_identity={},
-                 axes={}, units={}, measure="test", shift=1, mu=0., kernel_witness={}, checks=[dict(i=1, files={})])
+    point.update(shift=1, checks=[dict(i=1, files={}, metrics=dict(window=.0002),
+                                     window=dict(by_ring=[.0002]*4))])
     point["execution_route"].update(model="M6", representation="bdd_coordinates", shift=1, periods=9,
                                     la="inelastic_paired", groups="two_lo_one_elsewhere", phase_la="aligned",
                                     free_transfer="resolved", flux_steps=0, start="seed", origin_seed_factor=1.,

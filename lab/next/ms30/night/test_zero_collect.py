@@ -72,10 +72,12 @@ failures={json.dumps(bad)}
 tail={1 if i == 1 else i - 2}
 [checks.metrics]
 maximum_current={2 * i}
+current_mean={(-1) ** i * i / 10}
 """)
             steps.append(
                 {
                     "step": 80 + i,
+                    "replay_errors": {"metrics": {"current_mean": 0.0}},
                     "metrics": {
                         "I": 1.0 + i / 100,
                         "current_mean": (-1) ** i * i / 10,
@@ -84,6 +86,8 @@ maximum_current={2 * i}
                         "kms": i * 1.0e-13,
                     },
                     "diagnostic_failures": bad,
+                    "direct_failures": bad,
+                    "unverified_metrics": ["dyson"],
                 }
             )
         self.summary.write_text(
@@ -120,11 +124,14 @@ maximum_current={2 * i}
                 "free": 5,
                 "matrix_steps_checked": 5,
                 "tail": 3,
+                "solver_failures": [s["diagnostic_failures"] for s in steps],
                 "earlier_free": steps[:-1],
             },
             "mean_current_A_cm2": -0.5,
+            "replay_errors": steps[-1]["replay_errors"],
             "metrics": steps[-1]["metrics"],
             "diagnostic_failures": ["window"],
+            "direct_failures": ["window"],
             "unverified": ["grid_refinement"],
             "unverified_metrics": ["dyson"],
         }

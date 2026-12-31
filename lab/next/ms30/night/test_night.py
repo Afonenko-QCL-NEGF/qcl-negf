@@ -432,7 +432,23 @@ rings=4
             Path("point").mkdir()
             Path("plan.toml").write_text(common)
             p = Path("point/summary.toml")
-            p.write_text(common + "[method_usage]\nfree_steps=2\n")
+            p.write_text(common + """[method_usage]
+free_steps=2
+[[checks]]
+step=1
+mode="free"
+failures=["wn","dyson","psd"]
+tail=0
+[checks.metrics]
+current_mean=12.0
+[[checks]]
+step=2
+mode="free"
+failures=["dyson"]
+tail=0
+[checks.metrics]
+current_mean=10.0
+""")
             document = {
                 "versions": {
                     "tree_verified": True,
@@ -442,11 +458,19 @@ rings=4
                 "summary_sha256": graph.sha(p),
                 "grid": {"nk": 4, "nz": 11, "ne": 1793},
                 "history": {
+                    "status": "checked",
+                    "prepared": 0,
+                    "free": 2,
+                    "solver_failures": [["wn", "dyson", "psd"], ["dyson"]],
                     "matrix_steps_checked": 2,
                     "earlier_free": [
                         {
+                            "step": 1,
                             "metrics": {"current_mean": 12.0},
-                            "diagnostic_failures": ["direct_number"],
+                            "replay_errors": {"metrics": {"current_mean": 0.0}},
+                            "diagnostic_failures": ["wn", "psd", "seam_L1", "extra_gate"],
+                            "direct_failures": ["wn", "psd", "seam_L1"],
+                            "unverified_metrics": ["dyson", "continuity_max"],
                         }
                     ],
                 },
@@ -458,12 +482,35 @@ rings=4
                 "diagnostic_only": True,
                 "physical_validation": "pending",
                 "mean_current_A_cm2": 10.0,
+                "metrics": {"current_mean": 10.0},
+                "replay_errors": {"metrics": {"current_mean": 0.0}},
                 "diagnostic_failures": [],
+                "direct_failures": [],
+                "unverified_metrics": ["dyson", "continuity_max"],
                 "unverified": ["peak"],
             }
             graph.write(Path("read.json"), document)
             row = collect.read_card(Path("."), args, tags)
             self.assertEqual((row["J1_A_cm2"], row["J2_A_cm2"]), (12.0, 10.0))
+            self.assertEqual(row["first_failure"], [1, "wn"])
+            self.assertEqual(row["solver_first_failure"], [1, "wn"])
+            first, second = row["free_steps"]
+            self.assertEqual(first["unverified_violations"], ["dyson"])
+            self.assertEqual(first["analysis_only"], ["seam_L1"])
+            self.assertEqual(first["extra_diagnostics"], ["extra_gate"])
+            self.assertEqual(second["solver_violations"], ["dyson"])
+            self.assertEqual(second["violations"], [])
+            self.assertEqual(second["unverified_violations"], ["dyson"])
+            self.assertEqual(second["solver_only"], [])
+            for key, value in (("current_mean", 12.25), ("current_mean", 12.0000001), ("failures", ["psd"])):
+                changed = json.loads(json.dumps(document))
+                if key == "current_mean":
+                    changed["history"]["earlier_free"][0]["metrics"][key] = value
+                else:
+                    changed["history"]["solver_failures"][0] = value
+                Path("changed.json").write_text(json.dumps(changed))
+                with self.assertRaisesRegex(ValueError, "current|failures"):
+                    collect.read_card(Path("."), args, tags, reading=Path("changed.json"))
             with self.assertRaises(ValueError):
                 collect.read_card(Path("."), args | {"sha256": "1" * 64}, tags)
             Path("plan.toml").write_text(common.replace("rings=4", "rings=8"))

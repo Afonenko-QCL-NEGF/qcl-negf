@@ -10,38 +10,39 @@ from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_sensitivity import compare_verified_bdd
 
 
-def _requests(card, original, restart, controls):
-    requests = [("original", card, original, None)]
+def _requests(card, original, restart, controls, free, restart_free):
+    requests = [("original", card, original, None, free)]
     if restart is not None:
-        requests.append(("restart", card, restart, original))
-    requests.extend(("control", other, root, None) for other, root in controls)
+        requests.append(("restart", card, restart, original, restart_free))
+    for control in controls:
+        if len(control) not in (2, 3):
+            raise ValueError("assess-bdd control requires CARD OUT [FREE]")
+        requests.append(("control", control[0], control[1], None, control[2] if len(control) == 3 else None))
     # Отсутствие явно указанных файлов проверяем до дорогого чтения первого состояния.
     directories = {}
-    for _, path, root, origin in requests:
+    for _, path, root, origin, folder in requests:
         for item in (path, safe_path(root, "summary.toml")):
             if not item.is_file():
                 raise ValueError(f"assess-bdd missing file: {item}")
-        key = (path.resolve(), origin)
+        if folder is not None and not safe_path(folder, "index.toml").is_file():
+            raise ValueError(f"assess-bdd missing index.toml: {folder}")
+        key = (path.resolve(), origin, folder.resolve() if folder is not None else None)
         if directories.setdefault(root.resolve(), key) != key:
-            raise ValueError(f"assess-bdd conflicting card or restart role: {root}")
+            raise ValueError(f"assess-bdd conflicting card, restart role or free chain: {root}")
     return requests
 
 
 def assess_bdd(card: Path, original: Path, *, restart: Path | None = None, controls=(),
                free: Path | None = None, restart_free: Path | None = None):
     """Здесь restart указывает на выгрузку повтора. Для verify_equilibrium это его источник."""
-    requests = _requests(card, original, restart, controls)
     if restart_free is not None and restart is None:
         raise ValueError("assess-bdd --restart-free requires --restart")
-    sources = {"original": free, "restart": restart_free}
-    for folder in sources.values():
-        if folder is not None and not safe_path(folder, "index.toml").is_file():
-            raise ValueError(f"assess-bdd missing index.toml: {folder}")
+    requests = _requests(card, original, restart, controls, free, restart_free)
     cache, readings, tests = {}, [], []
-    for role, path, root, origin in requests:
+    for role, path, root, origin, folder in requests:
         key = root.resolve()
         if key not in cache:
-            extra = dict(free=sources[role]) if sources.get(role) is not None else {}
+            extra = dict(free=folder) if folder is not None else {}
             try:
                 report = equilibrium.verify_equilibrium(path, root, restart=origin, **extra)
             except ValueError as error:

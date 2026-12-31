@@ -88,15 +88,17 @@ def test_fixed_width_conserves_each_cell_and_each_width():
 def test_method_usage_distinguishes_requested_and_applied_la(overlap, expected):
     from qcl_negf_results.modular_phase_run import _phase_usage
     counts = dict(common_la_calls=expected, blocked_la_calls=0, reused_pairs=0)
-    phase = dict(operator_counts="recorded", **counts)
+    phase = dict(operator_counts="recorded", **counts, regularization_checks=0, regularized_steps=0,
+                 spaced_steps=0, number_predictions=0, odds_steps=0, odds_corrections=0)
     rule = dict(nodes=[-1/3, 0., 1/3])
     if overlap:
         rule["phase_la"] = "overlap_v1"
-    t = dict(preparation=[dict(usage=counts)], operator=dict(rule=rule), axes=dict(nk=2),
+    t = dict(preparation=[dict(usage=counts, metrics={}, mixing=dict(coeff=[1.]))], operator=dict(rule=rule), axes=dict(nk=2),
              request=dict(steps=1), preparation_scatter="sum_common_la", checks=[{}],
              kernel_witness=dict(acoustic=dict(group=[1, 1])),
              method_usage=dict(phase=phase, requested_steps=1, preparation_steps=1,
-                               free_steps=1, flux_steps=0, inherited=0))
+                               free_steps=1, flux_steps=0, inherited=0, blend_steps=1, history_depth=0,
+                               linear_steps=1, history_steps=0, multi_column_steps=0, combined_steps=0, joint_steps=0))
     _phase_usage(t)
     phase["common_la_calls"] = 0
     with pytest.raises(ValueError, match="totals"):
@@ -109,3 +111,22 @@ def test_method_usage_distinguishes_requested_and_applied_la(overlap, expected):
         _phase_usage(t)
     del t["preparation"][0]["usage"]
     _phase_usage(t)
+
+
+def test_phase_usage_reconstructs_mixing_without_operator_measurements():
+    from qcl_negf_results.modular_phase_run import _phase_usage
+
+    phase = dict(operator_counts="unavailable", regularization_checks=0, regularized_steps=0,
+                 spaced_steps=0, number_predictions=0, odds_steps=0, odds_corrections=0)
+    usage = dict(phase=phase, requested_steps=1, inherited=0, preparation_steps=1, free_steps=1,
+                 flux_steps=0, blend_steps=1, history_depth=0, linear_steps=1, history_steps=0,
+                 multi_column_steps=0, combined_steps=0, joint_steps=0)
+    t = dict(preparation=[dict(metrics={}, mixing=dict(coeff=[1.]))], request=dict(steps=1, history=0),
+             checks=[{}], method_usage=usage)
+    _phase_usage(t)
+    for k in usage.keys()-{"phase"}:
+        with pytest.raises(ValueError):
+            _phase_usage(dict(t, method_usage=dict(usage, **{k: 77})))
+    for k in phase.keys()-{"operator_counts"}:
+        with pytest.raises(ValueError):
+            _phase_usage(dict(t, method_usage=dict(usage, phase=dict(phase, **{k: 99}))))

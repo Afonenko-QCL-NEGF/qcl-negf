@@ -18,6 +18,7 @@ _V1, _V2, _V3 = "qcl-bdd-free/v1", "qcl-bdd-free/v2", "qcl-bdd-free/v3"
 _FULL = (_V2, _V3)
 _STATE = "rnphU"
 _GREEN = "GYLP"
+CHAIN_RESIDUALS = ("r_green", "r_l", "r_u")
 _LABELS = {*_GREEN, *(kind+"_"+k for kind in ("used", "fresh") for k in _STATE)}
 
 
@@ -301,6 +302,9 @@ def verify_free_record(field, record):
 
 def verify_free_pair(report, summaries):
     """Проверяем привязку архивного сравнения к обоим перечням шагов, без чтения матриц."""
+    for row in report["readings"]:
+        if row["role"] == "control" and "free_chain" in row:
+            _free_steps(row, restart=False)
     roles = ("original", "restart")
     readings = {r["role"]: r for r in report["readings"] if r["role"] in roles}
     _require(all(("free_chain" in r) == ("free_chain_sha256" in r) for r in readings.values()),
@@ -308,7 +312,7 @@ def verify_free_pair(report, summaries):
     chains = {role: r["free_chain"] for role, r in readings.items() if "free_chain" in r}
     # Эти три разности доступны только при воспроизведении соседних G.
     metrics = report["physical_decision"].get("metrics", {})
-    _require("original" in chains or not {"r_green", "r_l", "r_u"}.intersection(metrics),
+    _require("original" in chains or not set(CHAIN_RESIDUALS).intersection(metrics),
              "BDD free missing primary sequence")
     if not any(c.get("schema") in _FULL for c in chains.values()):
         _require("free_pair" not in report, "BDD free pair without v2 or v3")

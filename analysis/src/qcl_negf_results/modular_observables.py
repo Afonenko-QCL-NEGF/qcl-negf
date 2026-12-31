@@ -168,17 +168,34 @@ def _check(saved, metrics, bound):
     return errors
 
 
-def _failures(m, maximum):
-    checks = [("direct_number", abs(m["I"]-1.), 1e-10), ("poisson", abs(m["rP"]), 1e-9),
-              ("mean", abs(m["mean"]), 1e-10), ("dU", m["dU"], 1e-7), ("psd", -m["psd_relative"], 1e-10)]
-    if "kms" in m:
-        checks.extend((("kms", m["kms"], 1e-10), ("maximum_current", maximum, .05)))
-    checks.append(("jump", m["jump"], 1e-10))
-    checks.extend((k, m[k], 1e-8) for k in ("wn", "wp", "width"))
-    checks.extend((k, abs(m[k]), .05) for k in AMPS)
-    checks.extend((k, abs(m[k]), 5e-5) for k in POWER)
-    if "window" in m:
+def step_checks(m, shift, *, from_saved_matrices=False):
+    """Действующие критерии свободного шага в порядке исходных проверок."""
+    checks = [("direct_number", abs(m["I"]-1.), 1e-10), ("poisson", m["rP"], 1e-9),
+              ("mean", abs(m["mean"]), 1e-10), ("dU", m["dU"], 1e-7)]
+    checks.extend((key, m[key], 1e-8) for key in ("wn", "wp", "width"))
+    if not from_saved_matrices:
+        checks.append(("dyson", m["dyson"], 1e-8))
+    checks.extend((("psd", -m["psd_relative"], 1e-10), ("jump", m["jump"], 1e-10)))
+    if not shift:
+        checks.append(("kms", m["kms"], 1e-10))
+        if "maximum_current" in m:  # Прежние журналы не запрашивали этот критерий.
+            checks.append(("maximum_current", m["maximum_current"], .05))
+    checks.extend((key, abs(m[key]), .05)
+                  for key in ("spread", "seam_L1", "continuity_L1", "collision_used", "collision_fresh"))
+    if not from_saved_matrices:
+        checks.append(("continuity_max", abs(m["continuity_max"]), .05))
+    checks.extend((key, abs(m[key]), 5e-5)
+                  for key in ("field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power"))
+    if not from_saved_matrices or "window" in m:
         checks.append(("window", m["window"], 1e-3))
+    return checks
+
+
+def _failures(m, maximum):
+    zero = "kms" in m
+    if zero:
+        m = dict(m, maximum_current=maximum)
+    checks = step_checks(m, 0 if zero else 1, from_saved_matrices=True)
     return [k for k, value, limit in checks if value > limit]
 
 
@@ -198,6 +215,9 @@ def replay(t, files, *, final=True):
         metrics["maximum_current"] = currents["max_abs_current_A_cm2"]
     errors["metrics"] = _check(t["metrics"], metrics, gauss["r_P_roundoff_bound"])
     failures = _failures(metrics, currents["max_abs_current_A_cm2"])
+    # Последующие диагностики дополняют список отказов, сохраняя исходный порядок измерений.
+    result = dict(metrics=metrics, replay_errors=errors, diagnostic_failures=failures, direct_failures=failures.copy(),
+                  unverified_metrics=sorted(t["metrics"].keys()-errors["metrics"].keys()))
     unverified = ["retarded_resolvent", "fresh_injections", "outer_face_matrix_elements",
                   "external_spectral_mass", "free_tail", "grid_refinement"]
     if t["model"]["representation"] != "bdd_coordinates":
@@ -206,10 +226,8 @@ def replay(t, files, *, final=True):
         # История содержит максимум по кольцам, только у последнего шага есть весь вектор.
         # Для независимого сравнения мощностей радиальных опор нужны
         # именно пересчитанные величины данного шага.
-        return dict(metrics=metrics, replay_errors=errors, diagnostic_failures=failures)
-    return dict(metrics=metrics, replay_errors=errors, diagnostic_failures=failures, gauss=gauss,
-                window=_window(t, window, reference),
-                unverified_metrics=sorted(t["metrics"].keys()-errors["metrics"].keys()),
+        return result
+    return dict(result, gauss=gauss, window=_window(t, window, reference),
                 profile_N0=profile.tolist(), sheet_cm2=t["passport"]["sheet_cm2"], faces_nm=a["faces_nm"],
                 current_A_cm2=flow["current"], mean_current_A_cm2=mean, current_profile=currents,
                 field_minus_mean_JV_W_cm2=metrics["field"]-mean*t["voltage"]*a["energy_scale_eV"],

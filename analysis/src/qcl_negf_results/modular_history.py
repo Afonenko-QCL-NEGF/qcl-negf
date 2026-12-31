@@ -16,34 +16,13 @@ from .modular_models import DIAGONAL_BDD_IDS, representation_modes
 from .modular_newton_score import direct_mode
 from .modular_radial_history import radial_controls, radial_history
 from .modular_resolved_la import joint_la, resolved_la
-from .modular_observables import _OPTIONAL, _REQUIRED, metric_header
+from .modular_observables import _OPTIONAL, _REQUIRED, metric_header, step_checks
+from .modular_usage import verify_method_usage
 
 _HISTORY = {"request", "preparation", "checks"}
 _FREE = {"step", "mode", "metrics", "mu", "failures", "tail", "current", "profile"}
 _PREPARATION = {"step", "mode", "metrics", "mu", "mixing"}
 _METRICS = _REQUIRED | _OPTIONAL | {"dyson", "continuity_max", "projected_loss"}
-
-
-def step_checks(m, shift, *, from_saved_matrices=False):
-    """Действующие критерии свободного шага в порядке исходных проверок."""
-    checks = [("direct_number", abs(m["I"]-1.), 1e-10), ("poisson", m["rP"], 1e-9),
-              ("mean", abs(m["mean"]), 1e-10), ("dU", m["dU"], 1e-7)]
-    checks.extend((key, m[key], 1e-8) for key in ("wn", "wp", "width"))
-    if not from_saved_matrices:
-        checks.append(("dyson", m["dyson"], 1e-8))
-    checks.extend((("psd", -m["psd_relative"], 1e-10), ("jump", m["jump"], 1e-10)))
-    if not shift:
-        checks.append(("kms", m["kms"], 1e-10))
-        if "maximum_current" in m:  # Прежние журналы не запрашивали этот критерий.
-            checks.append(("maximum_current", m["maximum_current"], .05))
-    checks.extend((key, abs(m[key]), .05)
-                  for key in ("spread", "seam_L1", "continuity_L1", "collision_used", "collision_fresh"))
-    if not from_saved_matrices:
-        checks.append(("continuity_max", abs(m["continuity_max"]), .05))
-    checks.extend((key, abs(m[key]), 5e-5)
-                  for key in ("field_plus_used", "field_plus_fresh", "energy_continuity", "seam_power"))
-    checks.append(("window", m["window"], 1e-3))
-    return checks
 
 
 def solver_failures(m, shift):
@@ -213,6 +192,7 @@ def history(t, files):
     audit = support_mode(t)
     if not (_HISTORY | {"restart_mode", "iteration", "free_files", "newton", "cell_files", "radial_files", "radial_faces"}) & t.keys():
         candidate_limit(t)
+        _require("method_usage" not in t, "modular method usage without history")
         return dict(status="unavailable")
     _require(_HISTORY <= t.keys() and isinstance(t["request"], dict), "modular history fields")
     request, prep, checks = t["request"], t["preparation"], t["checks"]
@@ -294,7 +274,8 @@ def history(t, files):
     _require(identical(t.get("tail", tail), tail) and identical(t.get("steps", i), i),
              "modular history totals")
     report = dict(status="checked", prepare=mode, prepared=prepared, free=free, tail=tail,
-                  last_failures=last["failures"], matrix_steps_checked=1)
+                  last_failures=last["failures"], solver_failures=[row["failures"] for row in checks],
+                  matrix_steps_checked=1, method_usage=verify_method_usage(t))
     from .modular_anderson import verify_anderson
 
     checked = verify_anderson(t)

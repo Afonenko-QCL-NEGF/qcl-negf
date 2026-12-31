@@ -138,3 +138,70 @@ def test_transfer_only_prepares_field_and_preserves_mu(tmp_path):
     _series(card, root, prepare="transfer", steps=1)
     with pytest.raises(ValueError, match="history plan"):
         verify_modular(card, root)
+
+
+def test_impossible_mixing_counts_in_sealed_result(tmp_path):
+    card, root = _sample(tmp_path)
+    t = _advance(card, root)
+    usage = dict(requested_steps=0, inherited=0, preparation_steps=0, free_steps=2,
+                 flux_steps=0, blend_steps=0, history_depth=0, linear_steps=0, history_steps=0,
+                 multi_column_steps=0, combined_steps=0, joint_steps=0)
+    _publish(root, dict(t, method_usage=usage))
+    verify_modular(card, root)
+    for key in usage:
+        _publish(root, dict(t, method_usage=dict(usage, **{key: 77})))
+        with pytest.raises(ValueError, match="method usage"):
+            verify_modular(card, root)
+
+
+def test_usage_counts_only_new_columns_after_inherited_prefix():
+    from qcl_negf_results.modular_usage import verify_method_usage
+
+    rows = [dict(metrics={}, mixing=dict(coeff=c)) for c in ([1.], [.25, .75], [0., 1.], [.5, .5])]
+    usage = dict(requested_steps=4, inherited=2, preparation_steps=2, free_steps=1, flux_steps=0,
+                 blend_steps=2, history_depth=2, linear_steps=0, history_steps=2, multi_column_steps=2,
+                 combined_steps=1, joint_steps=0)
+    t = dict(preparation=rows, checks=[{}], history_window=dict(inherited=2), request=dict(history=2, steps=4))
+    assert verify_method_usage(t) is None
+    assert verify_method_usage(dict(t, method_usage=usage)) == usage
+    for bad in (dict(inherited=0), dict(combined_steps=2), dict(preparation_steps=4), dict(combined_steps=True)):
+        with pytest.raises(ValueError, match="method usage"):
+            verify_method_usage(dict(t, method_usage=usage | bad))
+
+
+def test_field_reports_both_lists_for_every_saved_step(tmp_path):
+    card, root = _sample(tmp_path)
+    t = _advance(card, root)
+    first, last = t["checks"]
+    first["metrics"]["dyson"] = 2.e-8
+    first["failures"].insert(first["failures"].index("width")+1, "dyson")
+    _publish(root, t)
+    report = verify_modular(card, root)
+    assert report["history"]["solver_failures"] == [first["failures"], last["failures"]]
+    for point in [*report["history"]["earlier_free"], report]:
+        assert "dyson" in point["unverified_metrics"] and "continuity_max" in point["unverified_metrics"]
+        assert "dyson" not in point["direct_failures"]
+        assert point["diagnostic_failures"][:len(point["direct_failures"])] == point["direct_failures"]
+
+
+def test_newton_and_radial_usage_have_their_own_keys():
+    from qcl_negf_results.modular_usage import verify_method_usage
+
+    common = dict(requested_steps=0, inherited=0, preparation_steps=0, free_steps=1, flux_steps=0,
+                  blend_steps=0, history_depth=0, linear_steps=0, history_steps=0, multi_column_steps=0,
+                  combined_steps=0, joint_steps=0)
+    newton = dict(status="prepared", calls=7, f_calls=4, jv_calls=3, accepted=2)
+    record = dict(request={}, checks=[{}], newton=dict(newton, outer=2), method_usage=dict(common, newton=newton))
+    verify_method_usage(record)
+    with pytest.raises(ValueError, match="method usage"):
+        verify_method_usage(dict(record, method_usage=dict(common, newton=dict(newton, calls=8))))
+    radial = dict(rank_scope="poles", primary_node_budget=True, preparation_fallback_rings=0,
+                  free_fallback_rings=1, saved_free_steps=1, saved_rational_rings=1, saved_gauss_rings=1,
+                  saved_fallback_rings=1)
+    rings = [dict(rule=dict(mode=m)) for m in ("gauss", "rational", "direct")]
+    plan = dict(modes=0, radial=dict(radial_rule="rational", radial_inertia=True, use_poles=True))
+    record = dict(request={}, checks=[dict(radial=dict(fallback=1))], plan=plan, radial_files=[dict(rings=rings)],
+                  method_usage=dict(common, radial=radial))
+    verify_method_usage(record)
+    with pytest.raises(ValueError, match="method usage"):
+        verify_method_usage(dict(record, method_usage=dict(common, radial=dict(radial, saved_fallback_rings=0))))

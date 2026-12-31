@@ -138,6 +138,8 @@ def charge_usage(t):
             abs(m["I"]-1.), *(m[k] for k in _NORMS)) <= 1.e-11
         _require(c["ready"] == ready and c["exhausted"] == (j == steps and not ready) and
                  c.get("legacy_stop", False) is legacy_stop, "phase charge stopping rule")
+        stop = legacy_stop if method == "anderson" else ready
+        _require((j == len(rows)) == (stop or j == steps), "phase charge first stop")
         derivative = method in _DERIVATIVES
         _require(c["attempted"] == (j > flux and (not derivative or j >= steps-1))
                  and (c["checked"] == (c["raw_calls"] > 0)) and (derivative or c["tangent_calls"] == 0),

@@ -15,8 +15,8 @@ class AuditParser(argparse.ArgumentParser):
                 break
             if arg.startswith("--"):
                 key = arg.partition("=")[0]
-                # assess-bdd принимает список независимых контрольных пар.
-                if key in seen and key != "--control":
+                # assess-bdd принимает список контролей с отдельными каталогами free.
+                if key in seen and key not in ("--control", "--control-free"):
                     self.error(f"duplicate option {key}")
                 seen.add(key)
         return super().parse_args(values, namespace)

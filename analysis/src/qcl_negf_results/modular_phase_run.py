@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,18 +11,19 @@ import numpy as np
 
 from .equilibrium import _E, _HBAR, _KB, _measure, _require, _same
 from .equilibrium_bdd_charge import _document
-from .equilibrium_bdd_checkpoint import identical
+from .equilibrium_bdd_checkpoint import _PACKAGES, identical, source_identity
 from .equilibrium_bdd_measurement import _array
 from .equilibrium_matsubara import _poisson
 from .modular import _base_inputs, _check_discretization_sources, _check_execution_route
-from .modular_history import step_checks
-from .modular_phase_products import continuity, ring_rates, split_power, transferred_pair
 from .modular_kernels import Kernel, _groups
-from .modular_models import DIAGONAL_BDD_IDS, II_IDS, request_model
+from .modular_models import DIAGONAL_BDD_IDS, II_IDS, _UNITS, request_model
+from .modular_observables import step_checks
 from .modular_phase_continuous import continuous_sigma, degree_of
 from .modular_phase_balance import check_phase_audit, phase_collision, phase_transport
 from .modular_phase_charge import _DERIVATIVES, _METHODS, charge_parent, charge_report, charge_usage
+from .modular_phase_products import continuity, ring_rates, split_power, transferred_pair
 from .modular_phase_reference import series_base, series_measure, series_profile
+from .modular_usage import verify_method_usage
 
 
 def _digest(p):
@@ -34,6 +36,47 @@ def _phase_document(path):
     """Разобрать ровно те байты, от которых взят SHA-256."""
     _require(path.is_file() and not path.is_symlink(), "phase file")
     return _document(path.parent, path.name)
+
+
+def _phase_header(t, *, replay=False, expected_packages=None):
+    """Проверить смысл заголовка до чтения ядер и массивов, в том числе у предков."""
+    schema = "qcl-modular-phase-replay/v1" if replay else "qcl-modular-phases/v1"
+    op, req = t["operator"], t["request"]
+    _require(t["schema"] == schema and t["process"] == "completed" and t["mode_endian"] == "little"
+             and t["physical_validation"] == "pending" and t["full_mass_verified"] is False
+             and t["diagnostic_only"] is True and ("replay" in t) == replay, "phase format")
+    _require(op.get("backend") == req.get("backend", "band") == "band"
+             and op.get("dispersion") == req.get("dispersion", "causal") == "causal"
+             and op.get("quadrature") == "fixed_phases"
+             and op["rule"]["transfer"] in ("resolved", "mean", "fixed_width"), "phase operator")
+    _require(t.get("measure") == "spin dE/(2pi) k dk/(2pi)" and t.get("energy_origin") == "Eref"
+             and identical(t.get("units"), _UNITS), "phase units or measure")
+    _require(isinstance(t.get("source_identity"), dict), "phase source identity")
+    source_identity(t)
+    v, src = t["versions"], t["source_identity"]
+    runner = v.get("runner", {})
+
+    def valid_version(s):
+        return isinstance(s, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", s)
+
+    _require(v.get("tree_verified") is True and runner.get("uuid") == _PACKAGES["runner"]
+             and runner.get("version") == src["runner"]["version"]
+             and all(valid_version(s) for s in (v.get("julia"), src["runner"]["version"], src["core"]["version"]))
+             and all(isinstance(s, str) and re.fullmatch("[0-9a-f]{40}", s)
+                     for s in (v.get("core_revision"), v.get("core_git_tree_sha1")))
+             and ("commit" not in runner or (isinstance(runner["commit"], str)
+                  and re.fullmatch("[0-9a-fA-F]{40}", runner["commit"])))
+             and ("toolchain" not in t or v["julia"] == t["toolchain"].get("julia_version")), "phase versions")
+    if expected_packages is not None:
+        _require(all(identical(t[k], expected_packages.get(k)) for k in ("versions", "source_identity")),
+                 "phase packages differ from plan")
+    _phase_card(t)
+    _preparation(t)
+    if "series" in t:
+        _require("method_usage" in t and all(("maximum_current" in row["metrics"]) == (t["shift"] == 0)
+                 for row in t["checks"]), "phase series counters or zero current")
+    for row in t["checks"]:
+        _phase_extrema(row, t["shift"])
 
 
 def _series_entry(cards, stage, t, *, marked):
@@ -380,13 +423,31 @@ def _kms(n, p, energies, mu, kT):
 _LINES = ("wn", "wp", "width")
 
 
+def _phase_extrema(row, shift):
+    """Максимумы выбираются из тех же записанных чисел без дополнительного округления."""
+    metrics = row["metrics"]
+    rings = row["window"]["by_ring"]
+    _require(isinstance(rings, list) and rings
+             and all(type(z) in (float, int) and math.isfinite(z) and z >= 0 for z in rings)
+             and identical(metrics["window"], max(rings)), "phase window maximum")
+    if not shift and "maximum_current" in metrics:
+        faces = row["current"]
+        _require(isinstance(faces, list) and faces
+                 and all(type(j) in (float, int) and math.isfinite(j) for j in faces)
+                 and identical(metrics["maximum_current"], max(map(abs, faces))), "phase zero current maximum")
+
+
 def _phase_decision(row, shift, measured):
     """Сверить решение Solver по его данным и отдельно применить пороги к измерениям.
 
     measured содержит величины уже в соглашении step_checks (например |I−1|).
     Разность двух измерений у порога не задаёт новый допуск.
     """
-    checks = step_checks(row["metrics"], shift)
+    metrics = row["metrics"]
+    _phase_extrema(row, shift)
+    if "window" in measured:
+        _same(measured["window"], metrics["window"], "phase window maximum", atol=1e-10, rtol=0.)
+    checks = step_checks(metrics, shift)
     checks.extend(("phase_"+k, max(r[k] for r in row["rows"]), 1.e-8) for k in _LINES)
     energy = row["energy"]
     b = energy["balance"]
@@ -410,7 +471,9 @@ def _phase_decision(row, shift, measured):
         if (x > limit) != (original > limit):
             differences[k] = dict(reported=original, measured=x, limit=limit,
                                   difference=abs(x-original))
-    return dict(failed=failed, unchecked=unchecked, disagreements=differences)
+    return dict(failed=failed, unchecked=unchecked, disagreements=differences,
+                unchecked_failures=[k for k in expected if k in unchecked],
+                independent_passed=not (failed or unchecked or differences))
 
 
 def _check_step(t, row, v, terms, rule, *, convolve_la=False, reuse_pairs=False):
@@ -527,8 +590,10 @@ def _check_step(t, row, v, terms, rule, *, convolve_la=False, reuse_pairs=False)
     decision = _phase_decision(row, t["shift"], measured)
     if not t["shift"] and "maximum_current" not in row["metrics"] and measured["maximum_current"] > .05:
         decision["failed"].append("maximum_current")
+        decision["independent_passed"] = False
     transport = phase_transport(v, a, row["rows"], collisions)
     return {"number": float(profile.sum()), "current": float(mean_j), "spread": float(np.ptp(j)),
+                "face_current_A_cm2": j.tolist(), "max_abs_current_A_cm2": float(max(abs(j))),
                 "rP": float(gauss["r_P"]), "window": window.tolist(), "channels": channels,
                 "B0": float(field+b0), "Bphi": float(field+bp), "kms": thermal, "failures": row["failures"],
                 "power_split": splits, "balances": {"cell": base, "phase": phases},
@@ -593,12 +658,7 @@ def _phase_usage(t):
     if "method_usage" not in t:
         _require(not have, "missing phase usage summary")
         return
-    usage = t["method_usage"]
-    phase = usage["phase"]
-    counts = dict(requested_steps=t["request"].get("steps", 0), preparation_steps=len(prep),
-                  free_steps=len(t["checks"]), flux_steps=t.get("flux_steps", 0), inherited=0)
-    _require(all(type(usage[k]) is int and usage[k] == v for k, v in counts.items()),
-             "phase schedule counts")
+    phase = verify_method_usage(t, phase=True)["phase"]
     keys = ("common_la_calls", "blocked_la_calls", "reused_pairs")
     if not have:
         _require(phase["operator_counts"] == ("unavailable" if prep else "no_preparation")
@@ -716,6 +776,18 @@ def _preparation(t):
                      "phase flux step")
         else:
             _require(not keys, "phase flux outside preparation")
+        if mode == "thermal":
+            _require(type(m.get("dmu")) in (float, int) and m["dmu"] >= 0 and m.get("I") == m["after"] and
+                     (j == 1 or m["dmu"] == abs(p["mu"]-prep[j-2]["mu"])), "phase thermal dmu")
+        else:
+            _require("dmu" not in m, "unexpected phase dmu")
+        # Участок flux всегда продолжается, а исчерпание бюджета всегда завершает цикл.
+        # При выборе метода заряда действует отдельная проверка в charge_usage.
+        if "charge_method" not in t and flux < j < plan:
+            _require("I" in m, "phase preparation number")
+            ready = abs(m["I"]-1.) <= 1.e-11 and max(
+                m["wn"], m["wp"], m["width"], m["dU"], m["rP"], m.get("dmu", 0.)) <= 1.e-11
+            _require((j == len(prep)) == ready, "phase preparation stop")
     if prep:
         _require(prep[-1]["mu"] == t["mu"], "phase preparation mu")
     _phase_usage(t)
@@ -778,6 +850,7 @@ def _replay_source(t, i, ref):
              t["replay"][i-1] == dict(summary_sha256=digest, step=j), "phase replay digest")
     old, signature = _phase_document(summary)
     _require(signature == digest, "phase replay digest")
+    _phase_header(old, expected_packages=t)
     _check_discretization_sources(t, old)
     charge_parent(t, old, reference=True)
     _require(old["schema"] == "qcl-modular-phases/v1" and old["process"] == "completed"
@@ -793,11 +866,14 @@ def _replay_source(t, i, ref):
     return step
 
 
-def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=None, convolve_la=False, reuse_pairs=False):
+def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=None, convolve_la=False,
+                          reuse_pairs=False, expected_packages=None):
     """Пересчитать свободные шаги. Для квитанции повтора передайте список
     троек из каталога, хеша сводки и номера шага исходной цепочки.
     При convolve_la=True для общей группы LA с тремя и более лагами
     применяется свёртка без заворота. Прямой обход остаётся исходным путём.
+    В expected_packages можно передать сохранённый до запуска план с versions и source_identity.
+    Без него происхождение правильно оформленных ревизий остаётся непроверенным.
     """
     _require(type(convolve_la) is bool, "phase LA convolution flag")
     _require(type(reuse_pairs) is bool, "phase pair reuse flag")
@@ -805,15 +881,8 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
     source = root/"summary.toml"
     t, signature = _phase_document(source)
     request, input_sha = _phase_document(card)
-    schema = "qcl-modular-phases/v1" if replay is None else "qcl-modular-phase-replay/v1"
-    _require(t["schema"] == schema and t["process"] == "completed"
-             and t["versions"]["tree_verified"] is True and t["physical_validation"] == "pending"
-             and t["full_mass_verified"] is False and t["diagnostic_only"] is True
-             and t["mode_endian"] == "little" and t["operator"]["quadrature"] == "fixed_phases"
-             and t["operator"]["rule"]["transfer"] in ("resolved", "mean", "fixed_width")
-             and identical(t["request"], request) and t["input_sha256"] == input_sha
+    _require(identical(t["request"], request) and t["input_sha256"] == input_sha
              and t["base_sha256"] == _digest(card.parent/t["request"]["base"]), "phase input")
-    _phase_card(t)
     _require(("previous_sha256" in t) == ("restart_mode" in t) == (restart is not None) == (digest is not None),
              "phase parent")
     old = None
@@ -823,6 +892,17 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
         _require(prior_sha == t["previous_sha256"] == digest, "phase restart signature")
         _require(old["schema"] == "qcl-modular-phases/v1", "phase restart parent")
     series = _series_card(card, t, old)
+    _phase_header(t, replay=replay is not None, expected_packages=expected_packages)
+    if old is not None:
+        _phase_header(old, expected_packages=t)
+        charge_parent(t, old)
+        for key in ("operator", "model", "configuration", "base_sha256", "axes", "passport", "kernel_witness"):
+            _require(identical(t[key], old[key]), "phase restart "+key)
+    if replay is not None:
+        _require(restart is not None and t["restart_mode"] == "used" and "exchange" not in t
+                 and not t.get("preparation") and t["iteration"]["prepare"] == "none"
+                 and len(t["checks"]) == len(replay) == len(t["replay"]), "phase replay schedule")
+        locations = [_replay_source(t, i, ref) for i, ref in enumerate(replay, 1)]
     _check_execution_route(t, old)
     _base_inputs(card, t, t["request"])
     rule, terms = _rule(t), _kernels(root, t)
@@ -836,27 +916,20 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
     shape = (a["nz"], a["ne"], a["nk"], len(rule[0]))
     _require(len(t["checks"]) == t["request"].get("free", 1) == t["iteration"]["free"] and
              bool(t.get("preparation")) == bool(t["request"].get("steps", 0)), "phase schedule")
-    _preparation(t)
-    _require(("replay" in t) == (replay is not None), "phase replay schema")
-    if replay is not None:
-        _require(restart is not None and t["restart_mode"] == "used" and "exchange" not in t
-                 and not t.get("preparation") and t["iteration"]["prepare"] == "none"
-                 and len(t["checks"]) == len(replay) == len(t["replay"]), "phase replay schedule")
     _require("charge_origin" not in t or (restart is not None and t["iteration"]["prepare"] == "none"),
              "unexpected phase charge origin")
     _require("exchange" not in t or (restart is not None and t["restart_mode"] == "used" and t["shift"] != 0),
              "phase exchange parent")
     previous, mode = None, "fresh"
     if restart is not None:
-        charge_parent(t, old)
-        for key in ("operator", "versions", "model", "configuration", "base_sha256", "measure", "units",
-                    "axes", "passport", "kernel_witness", "source_identity", "mode_endian"):
-            _require(identical(t[key], old[key]), "phase restart "+key)
         mode = t["restart_mode"]
         _require(mode in ("fresh", "used") and (old["shift"] == t["shift"] or
                  (old["shift"] == 0 and mode == "fresh")), "phase parent voltage")
         if t["iteration"]["prepare"] != "thermal":
             _require(t["mu"] == old["mu"], "phase parent mu")
+        else:
+            first = t["preparation"][0]
+            _require(first["metrics"]["dmu"] == abs(first["mu"]-old["mu"]), "phase parent dmu")
         _require(old["shift"] == old["request"]["shift"]*old["request"].get("offgrid", 1),
                  "phase requested restart shift")
         files = _restart_files(path.parent, old, mode, shape)
@@ -876,7 +949,7 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
         location = root/f"step_{i}"
         if replay is not None:
             _require(not location.exists() and not location.is_symlink(), "unexpected phase replay files")
-            location = _replay_source(t, i, replay[i-1])
+            location = locations[i-1]
         v = _arrays(location, row, shape)
         if replay is not None:
             _require(_digest(Path(replay[i-1][0])/"summary.toml") == replay[i-1][1],
@@ -898,10 +971,18 @@ def verify_modular_phases(card, directory, *, restart=None, digest=None, replay=
         _require(_digest(path) == digest, "changed phase parent summary")
     _require(signature == _digest(source), "changed phase summary")
     report = {"steps": measurements, "summary_sha256": signature, "diagnostic_only": True,
+                "packages_matched_to_plan": expected_packages is not None, "method_usage": t.get("method_usage"),
                 "variant": t["operator"]["rule"].get("variant_id", t["model"]["id"]),
                 "pair_reuse": "bitwise" if reuse_pairs else "direct",
                 "la_check": "convolution" if use_band else "direct" if la is not None else "absent",
                 "physical_validation": "pending", "full_mass_verified": False}
+    report["solver_first_failure"] = next(([i, m["failures"][0]] for i, m in enumerate(measurements, 1)
+                                          if m["failures"]), None)
+    report["independent_passed"] = all(m["direct_checks"]["independent_passed"] for m in measurements)
+    report["preparation_stop"] = ("none" if not t.get("preparation") else
+                                  "budget" if len(t["preparation"]) == t["request"]["steps"] else "ready")
+    report["first_failure"] = next(([i, m["direct_checks"]["failed"][0]] for i, m in enumerate(measurements, 1)
+                                   if m["direct_checks"]["failed"]), None)
     if "charge_method" in t:
         report["charge"] = charge_report(t, measurements)
     if t["model"]["id"] in II_IDS:

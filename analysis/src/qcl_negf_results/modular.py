@@ -506,6 +506,7 @@ def _read(card, root, prior, *, green=False, offset=False):
     restart = _restart(root, prior, t, files=files, kernels=kernels)
     earlier = _saved_free(root, t, kernels=kernels, green=green)
     result = replay(t, files)
+    result["independent_passed"] = False
     if t["model"]["id"] in S_IDS - PAIR_IDS:
         result["fresh_identical_by_ring"] = True
     if t["model"]["id"] in II_IDS:
@@ -627,6 +628,11 @@ def _read(card, root, prior, *, green=False, offset=False):
                 result["unverified"].append(key+"_first_free")
     if steps["status"] == "checked":
         result["unverified"].remove("free_tail")
+        # Для промежуточных шагов без сохранённых матриц остаётся только журнал Solver.
+        points = [*earlier, result]
+        for point, failures in zip(points, steps["solver_failures"][-len(points):], strict=True):
+            point["unchecked_failures"] = [k for k in failures if k in point["unverified_metrics"]]
+            point["independent_passed"] = not (point["unverified_metrics"] or point["direct_failures"] or failures)
         if "free_files" in t:
             steps.update(matrix_steps_checked=1+len(earlier), earlier_free=earlier)
         if "newton_acceptance" in t["request"]:

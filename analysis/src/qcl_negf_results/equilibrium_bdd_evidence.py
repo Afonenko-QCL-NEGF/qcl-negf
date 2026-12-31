@@ -9,9 +9,10 @@ from .equilibrium import _measure, _require, _values
 from .equilibrium_bdd_checkpoint import _repeated, identical
 from .equilibrium_bdd_decision import MISSING_BY_CONTRACT, _REFINEMENTS, free_metrics, spectral_metrics
 from .equilibrium_bdd_field import field_options
-from .equilibrium_bdd_free import verify_free_pair
+from .equilibrium_bdd_free import CHAIN_RESIDUALS, verify_free_pair
 from .equilibrium_bdd_history import AMPS, POWER, field_history
 from .equilibrium_bdd_record import _digest, _hash
+from .equilibrium_bdd_refinement import chain_thresholds
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER
 from .resolution import LIMITS, _number
 
@@ -95,7 +96,33 @@ def _replayed(row, decision):
     if "schema" in chain:
         out.update(schema=chain["schema"], first_failure=chain["first_failure"],
                    checked_links=chain["checked_links"])
-    return out
+    return out, metrics
+
+
+def _read_chains(report):
+    """При архивном чтении связываем пики обоих рядов с исходной парой."""
+    decision = report["physical_decision"]
+    primary = report["readings"][0].get("free_chain")
+    by_summary, replayed = {}, {}
+    for row in report["readings"]:
+        _require(("free_chain" in row) == ("free_chain_sha256" in row),
+                 "BDD free chain or digest missing")
+        if "free_chain" not in row:
+            continue
+        out, peaks = _replayed(row, decision)
+        if row["role"] == "control":
+            key = row["summary_sha256"]
+            replayed.setdefault("controls", []).append(dict(out, summary_sha256=key))
+            previous, _ = by_summary.setdefault(key, (row["free_chain"], peaks))
+            _require(identical(previous, row["free_chain"]), "BDD conflicting free control")
+        else:
+            replayed["primary" if row["role"] == "original" else "restart"] = out
+    for pair in decision.get("refinement_consistency", {}).get("pairs", []):
+        trial, peaks = by_summary.get(pair["summaries"][1], (None, {}))
+        if "free_chain" in pair or trial:
+            expected = chain_thresholds(primary, trial, decision["metrics"], peaks)
+            _require(identical(pair.get("free_chain"), expected), "BDD free control thresholds")
+    return replayed
 
 
 def _bounds(data, count):
@@ -208,8 +235,20 @@ def _refinements(data, item, metrics):
                  "BDD refinement axis")
         seen.add(key)
         axes.add("quadrature" if axis.endswith("_quadrature") else axis)
-        resolution = pair["thresholds"]["resolution"]
+        last = pair["thresholds"]["resolution"]
         expected = {k for k in metrics if not k.startswith(("anchor_", "zero_"))}
+        resolution = last
+        residuals = set(CHAIN_RESIDUALS)
+        if residuals & expected:
+            # Эти три невязки требуют соседних шагов. Для общей оценки
+            # худшие по цепочке дополняются только конечными вершинами.
+            chain = pair.get("free_chain", {})
+            vertices = {k for k in expected if k.startswith("vertex_")}
+            peaks = chain.get("thresholds", {}).get("resolution", {})
+            _require(chain.get("status") == "compared" and residuals <= expected
+                     and last.keys() == expected-residuals and peaks.keys() == expected-vertices,
+                     "BDD refinement free chain coverage")
+            resolution = peaks | {k: last[k] for k in vertices}
         _require(resolution and bound["bounds"].keys() == resolution.keys() == expected,
                  "BDD refinement coverage")
         for name, m in resolution.items():
@@ -275,10 +314,7 @@ def audit_attempts(attempts, assessments, summaries, evidence):
         if key in assessments:
             report = assessments[key][0]
             metrics = report["physical_decision"].get("metrics", {})
-            for row in report["readings"]:
-                if row["role"] in ("original", "restart") and "free_chain" in row:
-                    role = "primary" if row["role"] == "original" else "restart"
-                    replayed[role] = _replayed(row, report["physical_decision"])
+            replayed = _read_chains(report)
             verify_free_pair(report, summaries)
         for role in ("primary", "restart"):
             digest = item[role+"_sha256"]

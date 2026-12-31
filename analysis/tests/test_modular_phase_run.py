@@ -442,7 +442,7 @@ def test_phase_decision_checks_report_and_keeps_threshold_disagreements():
                        "seam_power", "window"), 0.)
     m.update(I=1.+2.e-10, rP=1.e-9)
     energy = dict(channel_gap=0., pair_error=0., balance=m)
-    row = dict(i=1, metrics=m, rows=[m], energy=energy, failures=["direct_number"])
+    row = dict(i=1, metrics=m, rows=[m], energy=energy, window=dict(by_ring=[0.]), failures=["direct_number"])
     measured = dict(direct_number=1.e-10, poisson=np.nextafter(1.e-9, np.inf))
     result = _phase_decision(row, 1, measured)
     assert result["failed"] == ["poisson"]

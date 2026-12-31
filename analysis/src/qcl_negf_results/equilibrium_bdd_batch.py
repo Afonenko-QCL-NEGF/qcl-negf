@@ -103,13 +103,13 @@ def _cases(path, batch):
         _require(not case.keys() - {"card", "original", "restart", "controls", "free", "restart_free"},
                  "BDD batch keys")
         controls = case.get("controls", [])
-        _require(isinstance(controls, list) and all(isinstance(c, list) and len(c) == 2 for c in controls),
+        _require(isinstance(controls, list) and all(isinstance(c, list) and len(c) in (2, 3) for c in controls),
                  "BDD batch controls")
         yield assess_bdd(resolve(case["card"]), resolve(case["original"]),
                          restart=resolve(case["restart"]) if "restart" in case else None,
                          free=resolve(case["free"]) if "free" in case else None,
                          restart_free=resolve(case["restart_free"]) if "restart_free" in case else None,
-                         controls=[(resolve(card), resolve(root)) for card, root in controls])
+                         controls=[tuple(resolve(name) for name in c) for c in controls])
 
 
 def _steps(data):

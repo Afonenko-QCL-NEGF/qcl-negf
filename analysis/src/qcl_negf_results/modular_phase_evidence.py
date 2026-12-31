@@ -200,6 +200,7 @@ def phase_step_evidence(row, verified, change, refinement, *, source, at_zero, e
     if "direct_checks" in verified:
         failed.extend(verified["direct_checks"]["failed"])
         pending.extend("direct."+k for k in verified["direct_checks"]["disagreements"])
+        pending.extend("unchecked."+k for k in verified["direct_checks"].get("unchecked", ()))
 
     def test(name, x, limit):
         if not np.isfinite(x):

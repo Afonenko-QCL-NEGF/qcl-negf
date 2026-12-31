@@ -80,6 +80,9 @@ def main() -> None:
     assessment.add_argument("--restart-free", type=Path, help="каталог промежуточных матриц повтора")
     assessment.add_argument("--control", type=Path, action="append", nargs=2, default=[],
                             metavar=("OTHER.toml", "OTHER_OUT"), help="additional control, may be repeated")
+    assessment.add_argument("--control-free", type=Path, action="append", nargs=3, dest="control",
+                            metavar=("OTHER.toml", "OTHER_OUT", "FREE"),
+                            help="контроль с матрицами каждого свободного шага, можно повторять")
     review = commands.add_parser("review-bdd", help="сводка диагностики БДД по архиву и карточкам",
                                  description="Возможны отказ или неопределённость. Текущий формат БДД "
                                              "не подтверждает физический допуск точки.")

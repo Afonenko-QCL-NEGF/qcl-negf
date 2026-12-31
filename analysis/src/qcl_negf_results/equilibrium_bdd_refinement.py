@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 
+from .equilibrium_bdd_decision import classify_metrics, last_step_metrics
 from .equilibrium_bdd_record import comparison_ready
 from .equilibrium_bdd_replay import _CURRENT, _NUMBER, _POWER
 from .equilibrium_bdd_sensitivity import analyze_bdd_pair
@@ -99,17 +100,17 @@ def _resolution(x, y):
 
     a, b = bounds(x), bounds(y)
     change = [_lower(max(a[0]-b[1], b[0]-a[1])), _upper(max(a[1]-b[0], b[1]-a[0]))]
-    return dict(unit=x["unit"], limit=x["limit"], change=change, criterion_intervals=[a, b],
+    return dict(unit=x["unit"], limit=x["limit"], change=change, criterion_intervals=[list(a), list(b)],
                 reference=margin(*a), trial=margin(*b))
 
 
-def _thresholds(a, b):
-    # Только последний независимо воспроизведённый шаг каждой сетки.
-    # Условия нуля и хвостов должны проверяться отдельно.
-    def state(decision, key):
-        if key in decision["confirmed"]:
+def _thresholds(x, y):
+    # Оба множества метрик должны относиться к одному и тому же участку.
+    def state(classification, key):
+        failed, uncertain = classification
+        if key in failed:
             return "above"
-        if key in decision["near_limit"]:
+        if key in uncertain:
             return "unresolved"
         return "below"
 
@@ -117,10 +118,8 @@ def _thresholds(a, b):
               ("below", "above"): "lost", ("above", "below"): "gained"}
     rows = {name: [] for name in (*groups.values(), "unresolved")}
     resolution = {}
-    x, y = a["metrics"], b["metrics"]
+    a, b = classify_metrics(x), classify_metrics(y)
     for key in sorted(x.keys() | y.keys()):
-        if key.startswith(("zero_", "anchor_")):
-            continue
         group = "unresolved"
         if key in x and key in y and all(x[key][k] == y[key][k] for k in ("limit", "unit")):
             group = groups.get((state(a, key), state(b, key)), "unresolved")
@@ -131,6 +130,21 @@ def _thresholds(a, b):
                                           if v["reference"]["observed_change"] == "exceeds"],
                 exceeds_trial_margin=[k for k, v in resolution.items()
                                       if v["trial"]["observed_change"] == "exceeds"])
+
+
+def chain_thresholds(left, right, x, y):
+    """Сравнить худшие значения только при двух полных рядах одинаковой длины."""
+    missing = [name for name, chain in (("reference", left), ("trial", right))
+               if not chain or len(chain["rows"]) != chain["target"]]
+    if missing:
+        return dict(status="incomplete", missing=missing)
+    if left["target"] != right["target"]:
+        return dict(status="incomplete", reason="different_free_targets")
+    # Вершины J и мощности восстановлены только для конечных состояний.
+    def peaks(metrics):
+        return {k: m for k, m in metrics.items() if not k.startswith(("vertex_", "zero_", "anchor_"))}
+
+    return dict(status="compared", target=left["target"], thresholds=_thresholds(peaks(x), peaks(y)))
 
 
 def _category(axis, projection):
@@ -181,23 +195,26 @@ def refinement_consistency(reference, trials, pairs, checked, entries):
     rows, levels, changes, exhausted = [], [base], [], []
     if _ready(reference):
         for trial, pair, other, entry in zip(trials, pairs, checked, entries, strict=True):
-            if (other is None or not entry["measured"] or pair["kind"] != "single"
+            if (other is None or not (entry["measured"] or entry.get("reverse")) or pair["kind"] != "single"
                     or pair["axes"] == ["zero_seed"] or not _ready(trial)):
                 continue
             axis, = pair["axes"]
             b = trial["comparison_record"]
             category = _category(axis, pair["projection"])
-            tests = _thresholds(reference["physical_decision"], other)
+            left, right = reference["continuation"], trial["continuation"]
+            tests = _thresholds(last_step_metrics(left), last_step_metrics(right))
+            chain = chain_thresholds(left.get("free_chain"), right.get("free_chain"),
+                                     reference["physical_decision"]["metrics"], other["metrics"])
             if tests["lost"] or tests["gained"]:
                 changes.append(b["summary_sha256"])
             if tests["exceeds_reference_margin"] or tests["exceeds_trial_margin"]:
                 exhausted.append(b["summary_sha256"])
             distances = _distances(base, b, pair["differences"])
             rows.append(dict(axis=axis, category=category, summaries=pair["summaries"],
-                             thresholds=tests, distances=distances,
+                             thresholds=tests, free_chain=chain, distances=distances,
                              disjoint_replay=sorted(k for k, d in distances.items()
                                                     if d["replay_interval"][0] > 0)))
-            if axis == "k" and base["axes"]["radial"] == b["axes"]["radial"] == "annular":
+            if entry["measured"] and axis == "k" and base["axes"]["radial"] == b["axes"]["radial"] == "annular":
                 levels.append(b)
     # Отвергается лишь утверждение о сохранении классификации всех измеренных
     # условий. Нельзя перенести отказ другого расчёта на исходный.

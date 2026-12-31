@@ -8,7 +8,7 @@ import numpy as np
 from .equilibrium import _require, _same, _values
 from .equilibrium_bdd_chain import _minimum
 from .equilibrium_bdd_checkpoint import identical
-from .equilibrium_bdd_free import verify_free_field, verify_free_metrics, verify_free_record
+from .equilibrium_bdd_free import CHAIN_RESIDUALS, verify_free_field, verify_free_metrics, verify_free_record
 from .equilibrium_bdd_history import AMPS, POWER
 from .equilibrium_bdd_record import _hash
 from .equilibrium_bdd_replay import _CURRENT, _MATRIX, _NUMBER, _POWER
@@ -146,6 +146,13 @@ def _last(f, evidence, missing):
         missing.add("power_vertex")
 
 
+def last_step_metrics(field):
+    """Сравнение сеток по последнему шагу не использует максимумы из истории."""
+    measurements = {}
+    _last(field, measurements, set())
+    return measurements
+
+
 def _mass(field):
     """Граница верхней линии условна. Полюса и занятость нижней линии остаются открыты."""
     m = field.get("mass")
@@ -202,7 +209,8 @@ def _free_reading(chain):
         _require(type(r["step"]) is int and r["step"] == step and step > 1, "BDD free order")
         _step(r, step, evidence, missing)
         _check(evidence, "psd", max(0., -psd[step-start]), 1e-10, _MATRIX, "relative", step)
-        for key in ("r_green", "r_l", "r_u"):
+        for key in CHAIN_RESIDUALS:
+            _require(key in r, f"BDD missing free residual {key} at step {step}")
             _check(evidence, key, r[key], 1e-8, _MATRIX, "relative", step)
         if first is None:
             failed, _ = classify_metrics(evidence)
@@ -365,6 +373,9 @@ def decide_controls(reference, trials, pairs):
             if _direction(axis, base, trial):
                 refinements.add("quadrature" if axis.endswith("_quadrature") else axis)
                 entry["measured"] = True
+            elif _direction(axis, trial, base):
+                # Пороги сравнимы в обе стороны. Обратная пара не закрывает ось.
+                entry["reverse"] = True
         # same_input без другого проверенного старта остаётся обычным повтором.
     if conflicts:
         missing.add("restart")

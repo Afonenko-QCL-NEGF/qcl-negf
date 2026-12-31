@@ -13,6 +13,49 @@ from graph import TOOLS, require, sha, shell, write
 from hook import verified, verify_receipt
 
 
+def step_result(point, check, history, i):
+    """Сохранить отказ каждого источника, сверив привязку к свободному шагу."""
+    solver = check["failures"]
+    actual = point["diagnostic_failures"]
+    direct = point["direct_failures"]
+    missing = point["unverified_metrics"]
+    current = point["metrics"]["current_mean"]
+    require(
+        check["mode"] == "free"
+        and check["step"] == history["prepared"] + i
+        and (i == history["free"] or point["step"] == check["step"])
+        and solver == history["solver_failures"][i - 1]
+        and actual[: len(direct)] == direct,
+        "free step or failures",
+    )
+    # Тот же абсолютный допуск в А/см², что в Analysis при чтении матриц.
+    difference = abs(current - check["metrics"]["current_mean"])
+    require(
+        math.isfinite(current)
+        and difference == point["replay_errors"]["metrics"]["current_mean"] <= 1.0e-6,
+        "free current",
+    )
+    return {
+        "free": i,
+        "step": check["step"],
+        "J_mean_A_cm2": current,
+        "first_failure": actual[0] if actual else None,
+        "violations": actual,
+        "solver_first_failure": solver[0] if solver else None,
+        "solver_violations": solver,
+        "unverified_metrics": missing,
+        "unverified_violations": [k for k in solver if k in missing],
+        "extra_diagnostics": actual[len(direct) :],
+        "solver_only": [k for k in solver if k not in direct and k not in missing],
+        "analysis_only": [k for k in direct if k not in solver],
+        "tail": check["tail"],
+    }
+
+
+def first_failure(steps, name):
+    return next(([s["free"], s[name]] for s in steps if s[name]), None)
+
+
 def read_card(out, args, tags, *, zero=False, reading=None):
     reading = out / "read.json" if reading is None else reading
     v = json.loads(reading.read_text())
@@ -60,9 +103,19 @@ def read_card(out, args, tags, *, zero=False, reading=None):
     )
     if zero:
         return zero_result(v, summary, args, sha(reading))
-    (first,) = v["history"]["earlier_free"]
-    a, b = first["metrics"]["current_mean"], v["mean_current_A_cm2"]
-    require(math.isfinite(a) and math.isfinite(b), "current")
+    history = v["history"]
+    (first,) = history["earlier_free"]
+    require(
+        history["status"] == "checked"
+        and history["prepared"] == 0
+        and history["free"] == len(summary["checks"]) == len(history["solver_failures"]) == 2
+        and v["metrics"]["current_mean"] == v["mean_current_A_cm2"],
+        "field steps",
+    )
+    steps = [
+        step_result(point, check, history, i)
+        for i, (point, check) in enumerate(zip((first, v), summary["checks"], strict=True), 1)
+    ]
     return {
         "model": args["model"],
         "point": args["point"],
@@ -70,11 +123,16 @@ def read_card(out, args, tags, *, zero=False, reading=None):
         "axis": args["axis"],
         "control": args["control"],
         "secondary_control": args.get("secondary_control"),
-        "J1_A_cm2": a,
-        "J2_A_cm2": b,
+        "J1_A_cm2": steps[0]["J_mean_A_cm2"],
+        "J2_A_cm2": steps[1]["J_mean_A_cm2"],
+        "free_steps": steps,
+        "first_failure": first_failure(steps, "first_failure"),
+        "solver_first_failure": first_failure(steps, "solver_first_failure"),
         "violations": v["diagnostic_failures"],
         "first_violations": first["diagnostic_failures"],
         "unverified": v["unverified"],
+        "unverified_metrics": v["unverified_metrics"],
+        "physical_validation": "pending",
         "matrix_steps_checked": 2,
         "analysis_sha256": sha(reading),
         "discretization": summary["discretization"],
@@ -113,7 +171,7 @@ def zero_result(v, summary, args, digest):
     points = [*history["earlier_free"], v]
     checks = summary["checks"]
     require(
-        len(points) == len(checks) == 5
+        len(points) == len(checks) == len(history["solver_failures"]) == 5
         and v["metrics"]["current_mean"] == v["mean_current_A_cm2"],
         "zero steps",
     )
@@ -141,27 +199,20 @@ def zero_result(v, summary, args, digest):
         )
         # Analysis сверяет вектор токов каждой грани с матрицами. Для
         # нуля сохраняем также максимум, который средний ток может скрыть.
-        bad, solver = point["diagnostic_failures"], check["failures"]
+        status = step_result(point, check, history, i)
         # Хвост Solver учитывает также критерии, для которых в Analysis
         # нет независимого измерения. Не смешиваем его с приёмкой.
-        tail = 0 if solver else tail + 1
+        tail = 0 if status["solver_violations"] else tail + 1
         require(check["tail"] == tail, "zero solver tail")
         steps.append(
             {
-                "free": i,
-                "step": check["step"],
+                **status,
                 "number_ratio": number,
                 "rP": metrics["rP"],
                 "kms": metrics["kms"],
                 "dU": metrics["dU"],
                 "dU_meV": metrics["dU"] * e0 * 1000,
-                "J_mean_A_cm2": current,
                 "max_abs_J_A_cm2": max(map(abs, check["current"])),
-                "first_failure": bad[0] if bad else None,
-                "violations": bad,
-                "solver_first_failure": solver[0] if solver else None,
-                "solver_violations": solver,
-                "tail": tail,
             }
         )
     require(history["tail"] == tail, "zero history tail")
@@ -169,9 +220,6 @@ def zero_result(v, summary, args, digest):
     def bounds(name):
         values = [step[name] for step in steps]
         return [min(values), max(values)]
-
-    def first(name):
-        return next(([s["free"], s[name]] for s in steps if s[name]), None)
 
     return {
         "model": args["model"],
@@ -186,8 +234,8 @@ def zero_result(v, summary, args, digest):
         "matrix_steps_checked": 5,
         "free_steps": steps,
         "tail": tail,
-        "first_failure": first("first_failure"),
-        "solver_first_failure": first("solver_first_failure"),
+        "first_failure": first_failure(steps, "first_failure"),
+        "solver_first_failure": first_failure(steps, "solver_first_failure"),
         "number_ratio_range": bounds("number_ratio"),
         "J_mean_range_A_cm2": bounds("J_mean_A_cm2"),
         "max_abs_J_range_A_cm2": bounds("max_abs_J_A_cm2"),
